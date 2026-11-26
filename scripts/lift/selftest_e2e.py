@@ -6,12 +6,13 @@ No game image is needed. Hand-encoded snippets are lifted and built into a
 runner, and the same job file goes through the reference debugger and the
 runner. For every trial that is comparable the two result lines must be the
 same text (terminal, digest, steps), and the two traces must be the same apart
-from page lines. Three suites run:
+from page lines. Five suites run:
 
   events    snippets written for this test: one per kind of event, terminal
             and memory record, including the cases that once differed between
             the sides;
-  core, fp  the lifted side's own synthetic suites (selftest_lift.py), here
+  core, fp, avx, x87env
+            the lifted side's own synthetic suites (selftest_lift.py), here
             checked against the reference instead of against expectations.
 
 Every fast trial also runs in step mode. At the end the test requires that
@@ -60,6 +61,7 @@ REQUIRED = (
     + ["fault:gp", "leave:sentinel", "leave:elsewhere", "call", "call:fp_ret", "call:fast", "call:step"]
     + [f"insn:{k}" for k in (1, 2, 4, 5)]
     + ["mem:arena", "mem:image", "mem:teb"]
+    + ["model:ymm", "model:x87env", "call:ymmh", "term:ymmh"]
 )
 
 
@@ -301,6 +303,18 @@ def call_sites(job_file: Path) -> dict[int, int]:
     return out
 
 
+def job_features(job_file: Path) -> dict[int, int]:
+    """Model features (M line) of each function of a job file, by entry."""
+    out = {}
+    entry = 0
+    for line in job_file.read_text(encoding="ascii").splitlines():
+        if line.startswith("F "):
+            entry = int(line.split()[1], 16)
+        elif line.startswith("M "):
+            out[entry] = int(line.split()[1], 16)
+    return out
+
+
 def note_kinds(seen: collections.Counter, mode: int, fields: list[str], trace: list[str], sites: dict[int, int],
                image_range: tuple[int, int]) -> None:
     tkind, a, b = int(fields[4]), int(fields[5], 16), int(fields[6], 16)
@@ -320,6 +334,10 @@ def note_kinds(seen: collections.Counter, mode: int, fields: list[str], trace: l
             seen[f"call:{prefix}"] += 1
             if sites.get(site):
                 seen["call:fp_ret"] += 1
+            if any(t.startswith("ymmh=") for t in tok[2:]):
+                seen["call:ymmh"] += 1
+        elif tok[0] == "ymmh0":
+            seen["term:ymmh"] += 1
         elif tok[0] == "insn":
             seen["insn:" + tok[2].split("=")[1]] += 1
         elif tok[0] == "mem":
@@ -355,6 +373,7 @@ def run_suite(c: Checker, suite: Suite, ref_dbg: Path, seen: collections.Counter
         c.eq(f"{name} {names[info.entry]}: untranslated instructions", info.unsupported, [])
     order = [(entry, t, exp) for entry in sorted(trials) for t, exp in zip(trials[entry], expectations[entry])]
     sites = call_sites(batch.job_file)
+    features = job_features(batch.job_file)
 
     env = work / "env.txt"
     common = ["--image", synth.path, "--jobs", batch.job_file]
@@ -413,6 +432,9 @@ def run_suite(c: Checker, suite: Suite, ref_dbg: Path, seen: collections.Counter
         if same:
             stats["matched"] += 1
             note_kinds(seen, mode, ref, traces["ref"][n], sites, image_range)
+            for bit, kind in ((sl.meta_mod.F_YMM, "model:ymm"), (sl.meta_mod.F_X87_ENV, "model:x87env")):
+                if features.get(entry, 0) & bit:
+                    seen[kind] += 1
     return dict(stats)
 
 
@@ -421,7 +443,7 @@ def main() -> int:
     ref_dbg, _ = build_ref.build()
     c = Checker()
     seen: collections.Counter = collections.Counter()
-    for build in (build_events_suite, sl.build_core_suite, sl.build_fp_suite):
+    for build in (build_events_suite, sl.build_core_suite, sl.build_fp_suite, sl.build_avx_suite, sl.build_x87env_suite):
         since = len(c.failures)
         suite = build()
         stats = run_suite(c, suite, ref_dbg, seen)

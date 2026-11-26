@@ -41,6 +41,7 @@ typedef struct trial {
 typedef struct job {
     uint32_t entry;
     uint32_t want_ranges, want_calls; /* counts announced by the F line */
+    uint32_t features;                /* LM_F_* (M line) */
     lift_range *ranges;
     uint32_t n_ranges, cap_ranges;
     lift_callsite *calls;
@@ -238,6 +239,7 @@ static void run_job(job *j) {
 
     qsort(j->calls, j->n_calls, sizeof *j->calls, cmp_callsite);
     lift_set_function(g_ctx, j->ranges, j->n_ranges, j->calls, j->n_calls);
+    lift_set_features(g_ctx, j->features);
     if (n_insn + 1u > g_cov_cap) {
         g_cov_cap = n_insn + 1u;
         g_cov_trial = xrealloc(g_cov_trial, g_cov_cap);
@@ -302,8 +304,15 @@ static void run_jobs(void) {
             j.entry = a;
             j.want_ranges = b;
             j.want_calls = c;
+            j.features = 0u;
             j.n_ranges = j.n_calls = j.n_trials = 0u;
             open = 1;
+            break;
+        case 'M': /* model features of the function */
+            if (!open || sscanf(line + 1, "%x", &a) != 1 || (a & ~(LM_F_YMM | LM_F_X87_ENV)) != 0u) {
+                bad_line(line_no);
+            }
+            j.features = a;
             break;
         case 'R':
             if (!open || sscanf(line + 1, "%x %x", &a, &b) != 2) {

@@ -61,7 +61,9 @@ would lay it out, with no relocation or import processing.
 Setup for `(function, seed)`:
 
 - General registers from `lm_init_gpr`; `EIP` = entry; `EFLAGS` =
-  `LM_EFLAGS_INIT`; x87/SSE state from `lm_init_fx`.
+  `LM_EFLAGS_INIT`; x87/SSE state from `lm_init_fx`; the upper halves of
+  `YMM0..7` from `lm_init_ymm_hi` for a function with `LM_F_YMM` and zero for
+  every other (see "Model features").
 - Memory: image pages hold image bytes; arena pages hold `lm_fill_page(seed)`;
   the TEB page at `fs_base` holds the page given in the environment file (zeros
   when `fs_base == 0`). Arena and image pages materialise on first access. `FS`
@@ -76,7 +78,8 @@ Running:
    only when model-valid). If `w` is the return address of a `call` instruction
    in the body (a *call site*), this is a **call event**: hash `lm_hash_call`
    (with `r[ESP]` as it is now, and the eight stack words above the return
-   address), then apply the stub: `EAX/ECX/EDX` from `lm_stub_call_regs`,
+   address) and, for a function with `LM_F_YMM`, `lm_hash_ymm_hi`, then apply
+   the stub: `EAX/ECX/EDX` from `lm_stub_call_regs`,
    `ESP += 4 + pop_bytes(site)`, `lm_fx_push(lm_stub_call_st0)` when
    `fp_ret(site)`, `EIP = w`, stub counter `n += 1`. Otherwise the trial ends
    with `LM_T_LEAVE(T)`. The classification depends only on `(T, [ESP])`, so
@@ -87,14 +90,21 @@ Running:
    instruction, `n += 1`. `int n` (other than `int3`), `syscall` and
    `sysenter` end the trial with `LM_T_EXC(LM_X_TRAP)`; they are never executed.
 4. **Faults**: an access to a page that is not model-valid ends the trial with
-   `LM_T_FAULT(eip, lm_access_fault address)`. A general-protection fault (for
+   `LM_T_FAULT(eip, lm_access_fault address)`: the first byte of the access
+   when its page is invalid, otherwise the start of the next page. The x87
+   environment and state images are the exception (`lm_env_access_fault`): the
+   CPU checks an image's last byte first, so an image that starts on a valid
+   page and ends on an invalid one faults at the address of its last byte
+   (measured for `fnstenv`, `fldenv`, `fnsave` and `frstor`). A
+   general-protection fault (for
    example an aligned SSE access to an unaligned address) is
    `LM_T_FAULT(eip, 0xffffffff)`. Instructions are atomic: a faulting
    instruction changes nothing (a `rep` instruction keeps completed
    iterations). Divide errors, `int3` in the body, illegal and privileged
    instructions and unmasked FP exceptions end the trial with `LM_T_EXC`.
-5. At the end: hash `lm_hash_terminal`, then the memory record over all bytes
-   that differ from their pristine value, ascending by address.
+5. At the end: hash `lm_hash_terminal`, for a function with `LM_F_YMM`
+   `lm_hash_ymm_hi`, then the memory record over all bytes that differ from
+   their pristine value, ascending by address.
 
 **Step mode** runs the same protocol with a step budget `B`. Every completed
 instruction counts one step (each `rep` iteration is one step; a `rep` with
@@ -120,7 +130,94 @@ Computed once by the lifter and given to both sides:
 - stubbed instructions: address, length, kind (`LM_INSN_*`);
 - data windows: ranges on the body's pages, outside the body, that the function
   addresses through an absolute memory-operand displacement (jump and lookup
-  tables in `.text`), each extended to the next function start or 1024 bytes.
+  tables in `.text`), each extended to the next function start or 1024 bytes;
+- model features (`LM_F_*`, `meta.features_of`): `LM_F_YMM` when an
+  instruction of the body is VEX-encoded, `LM_F_X87_ENV` when the body has
+  `fnstenv` or `fnsave`.
+
+### Model features: YMM state and x87 environment images
+
+Model version 2 adds two pieces of state that only a few functions can
+observe. Each is switched on per function by a bit of the mask on the job's
+`M` line. A function without the bit runs exactly as under version 1 and has
+the same digests, so nothing changes for the rest of the inventory.
+
+**`LM_F_YMM` (1): the body has a VEX-encoded instruction.** Only VEX-encoded
+instructions read or change the upper halves of `YMM0..7`; a legacy SSE
+instruction leaves them alone. So only such a function can observe them, and
+only for such a function are they part of the trial:
+
+- at the start of a trial they are `lm_init_ymm_hi(seed)`; for every other
+  function they are zero and no translated instruction can tell;
+- `lm_hash_ymm_hi` (128 bytes, register order) follows every call record and
+  the terminal record;
+- callee and instruction stubs leave them alone.
+
+The inventory has 5 such functions with 22 VEX-encoded instructions, of eight
+mnemonics: `vmovdqu`, `vpshufd`, `vpcmpeqb`, `vpcmpeqw`, `vpxor`, `vpmovmskb`
+(128- and 256-bit forms), `vpermq` and `vzeroupper`. These are the translated
+set; any other VEX-encoded instruction is untranslated. A VEX-128 form zeroes
+the upper half of its destination and `vzeroupper` all of them, as the CPU
+does.
+
+**`LM_F_X87_ENV` (2): the body stores an x87 environment image** (`fnstenv`,
+28 bytes, or `fnsave`, 108 bytes; layout at "x87 environment image" in
+`lift_model.h`). Control, status and tag words and the registers are plain x87
+state. The last-instruction fields are not, and for them the model is what the
+reference CPU does (measured on the development machine, the same in fast and
+step mode):
+
+- FIP is the address (of the first prefix byte) of the last executed x87
+  instruction that is not a control instruction. Control instructions are
+  `fnstcw`, `fldcw`, `fnstsw`, `fnclex`, `fninit`, `fnstenv`, `fldenv`,
+  `fnsave`, `frstor`, `wait` and the no-ops `feni`, `fdisi`, `fsetpm`; MMX
+  instructions and `emms` do not count either. `fnop`, `ffree`, `fincstp`,
+  `fxam`, `fcomi` and the like do;
+- FOP and FDP change only when such an instruction leaves an unmasked
+  exception pending: FOP becomes the low three bits of its first opcode byte
+  followed by its ModRM byte (`d8 76 10` gives `076`, `de f9` gives `6f9`),
+  FDP the offset of its memory operand without the segment base
+  (`fs:[0x700]` gives `700`); a register form leaves FDP alone;
+- the selectors FCS and FDS are stored as zero and the upper words of the
+  FCW, FSW, FTW and FDS dwords as `ffff`;
+- all three fields are zero at the start of a trial (the image there is
+  `7f02ffff 0000ffff ffffffff 00000000 00000000 00000000 0000ffff`); `fninit`
+  and `fnsave` zero them, `fldenv` and `frstor` load them from the image (FOP
+  from its low 11 bits), callee stubs leave them alone.
+
+A function can only observe these fields by storing an image, which the
+memory record then covers; that is why they are tracked for functions with
+this bit only and are not in `lm_hash_fx`. `fldenv` and `frstor` are
+translated in every function. The masking that `fnstenv` and `fnsave` do, the
+reinitialisation after `fnsave` and the re-evaluation of the summary bits
+after `fldenv` and `frstor` are the CPU's own on both sides. The forms with an
+operand-size prefix (14- and 94-byte images) are not translated; neither are
+`fxsave`, `fxrstor` and the `xsave` family.
+
+Processors differ in these fields: older ones update FDP with every memory
+operand and store the selectors. CPUID does not settle it (on the development
+machine `CPUID.(EAX=7,ECX=0):EBX` is `239c27a9`: bit 13, "FCS and FDS
+deprecated", is set and bit 6, "FDP updated only on exceptions", is clear,
+while FDP is in fact only updated on exceptions on both core classes), so the
+reference decides by experiment (see "Reference side").
+
+The inventory has 4 functions with these instructions (`fnstenv`/`fldenv` in
+three, `fnsave`/`frstor` in one). 7,218 functions contain an x87 instruction
+at all; they are unaffected.
+
+Seeded trials hardly reach the new instructions in the image: the AVX2 paths
+of the five functions sit behind CPU-feature variables in the image's data,
+which hold their file value in every trial, and the `fnsave` path needs
+special operands (measured with 16 seeds: none of the 22 VEX-encoded
+instructions and neither `fnsave` nor `frstor` is reached; the three
+`fnstenv`/`fldenv` pairs are). Their semantics are pinned by the hand-encoded
+cases of `selftest_e2e.py` instead, which put every translated form through
+both sides, and `selftest_lift.py` checks that every thunk the lifter makes
+for a VEX-encoded or environment instruction of the image (16 thunks) is one
+of those the cases run. A one-off check outside the tools, with the two
+variables (`[0x1212564c]` = 5, bit 5 of `[0x119ebd90]`) set in a scratch copy
+of the image, reached all 22 VEX-encoded instructions and matched in 597 of
+597 comparable trials of the five functions (64 seeds, fast and step mode).
 
 ### Job, result and environment files
 
@@ -130,6 +227,7 @@ Job file:
 
 ```
 F <entry> <n_ranges> <n_calls> <n_stubs> <n_windows>
+M <features>                     LM_F_* mask; only written when it is not 0
 R <lo> <hi_exclusive>
 C <return_addr> <pop_bytes_dec> <fp_ret 0|1>
 I <addr> <len_dec> <kind_dec>
@@ -138,7 +236,9 @@ T <seed> <mode 0=fast 1=step> <budget_dec>
 E
 ```
 
-`F` opens a function, `E` closes it, `T` lines are its trials.
+`F` opens a function, `E` closes it, `T` lines are its trials. The `M` line
+follows the `F` line directly; a mask with an unknown bit is an error on both
+sides.
 
 Result line, same on both sides:
 
@@ -167,13 +267,16 @@ term kind=<dec> a=%08x b=%08x eax=... df=
 fx fcw=%04x fsw=%04x ftw=%02x mxcsr=%08x
 st<0..7> <20 hex>                              FXSAVE register slots, in image order
 xmm<0..7> <32 hex>
+ymmh<0..7> <32 hex>                            upper halves (function with LM_F_YMM only)
 mem <addr %08x> <byte %02x>                    one per differing byte, ascending
 end status=<dec> digest=<16 hex> steps=<dec>
 ```
 
 `n` is the stub counter before the event, `site` the return address, `esp` on
 a `call` line the value hashed by `lm_hash_call`, and `fx=` the FNV-1a 64 of
-`lm_hash_fx` over the x87/SSE state alone. Registers on the `term` line are the
+`lm_hash_fx` over the x87/SSE state alone. A `call` line of a function with
+`LM_F_YMM` ends with ` ymmh=<16 hex>`, the FNV-1a 64 of the 128 bytes of the
+upper halves. Registers on the `term` line are the
 ones hashed by `lm_hash_terminal`. For a trial without `LM_S_OK` the lines
 between `trial` and `end` are whatever happened before it was given up. Both
 sides print `page` lines, but when a page materialises is a detail of each
@@ -270,6 +373,25 @@ code again. It then:
 - checks once per child that an x87/SSE state from `lm_init_fx` survives a
   resume unchanged (the hashed FXSAVE fields round-trip bit for bit through
   `CONTEXT_EXTENDED_REGISTERS`);
+- reads and writes the upper halves of `YMM0..7` through the extended-state
+  part of the thread context (`CONTEXT_XSTATE` with the AVX feature, in a
+  context of its own that carries nothing else), which works for a 32-bit
+  debugger and a 32-bit child, and checks once per child that a pattern
+  written there survives a resume bit for bit, that writing it leaves the
+  FXSAVE image alone, that writing the FXSAVE image leaves it alone, and that
+  the child ends the probe with all upper halves zero. Before a trial of a
+  function with `LM_F_YMM` it writes `lm_init_ymm_hi`; before any other trial
+  it writes zeros when a function with `LM_F_YMM` has run in this child since
+  they were last zero (nothing else changes them). It reads them at every
+  call event and terminal of a function with `LM_F_YMM`. Measured cost: 37
+  microseconds per write and 23 per read. A function with `LM_F_YMM` on a
+  machine without AVX2, or whose system does not keep YMM state, ends the run
+  with an error;
+- before the first trial of a function with `LM_F_X87_ENV`, stores two x87
+  environment images in its own process, one after an instruction that raised
+  nothing and one after an instruction that left an unmasked exception
+  pending, and ends the run with an error unless both follow the rules of
+  "Model features";
 - writes the model TEB page over the child's real TEB page, which is where
   `FS`-relative accesses land. The real page is at a different address in
   every child; the address `fs_base` itself is only reserved, and a trial that
@@ -321,9 +443,7 @@ excluded trial rather than silently:
   next to its real TEB (foreign on the lifted side when it is within the high
   zone of `fs_base`); a write there is not undone;
 - `popfd` that sets `AC` makes later unaligned accesses raise an alignment
-  exception (`LM_X_OTHER`);
-- the upper halves of `YMM` registers are not reset between trials (the image
-  has no VEX code).
+  exception (`LM_X_OTHER`).
 
 The reference CPU is the host CPU. Undefined-flag behaviour and the results of
 approximate instructions are therefore the host's; `manifest.json` records the
@@ -363,6 +483,25 @@ jumps are `goto` and indirect transfers re-enter the dispatch. Requirements:
   register) back. Thunks are leaf code in an executable section and keep `rsp`
   unchanged; host faults inside a thunk are caught and reported as the guest
   fault at `c->eip`;
+- VEX-encoded instructions run through thunks of the same kind that first
+  join guest `YMM0..7` from the context's `XMM` and upper-half arrays and
+  split them again afterwards, and execute `vzeroupper` before the host's own
+  SSE code runs again. The instruction is re-encoded with a three-byte VEX
+  prefix and its memory operand at `[r8]`. Only the encoding 32-bit code
+  normally has is taken: the prefix bits that would name a register above 7 on
+  the host (which a 32-bit CPU ignores) must be clear, and there is no
+  operand-size, repeat or lock prefix in front. The runner ends with an error
+  before the first trial when a batch has such a thunk, or a function
+  `LM_F_YMM`, and the host lacks AVX2 or a system that keeps YMM state;
+- `fnstenv`, `fnsave`, `fldenv` and `frstor` run as x87 leaf thunks. In a
+  function with `LM_F_X87_ENV` the generated code reports every x87
+  instruction that is not a control instruction to the runtime
+  (`lift_x87_track`), which keeps the guest's FIP, FOP and FDP: the host's own
+  are host addresses. It writes them over the host's in a stored image and
+  takes them from a loaded one. Whether an instruction left an unmasked
+  exception pending is read from the status word afterwards: every instruction
+  that counts raises a pending exception instead of executing, so a summary
+  bit that is set after one was set by it;
 - guest pages are host allocations aligned to 4096 so alignment-sensitive
   instructions fault exactly when they would natively;
 - when a trial ends, check whether a changed byte lies in the function's own
@@ -465,5 +604,7 @@ ran last before the traces part and the first field that differs.
 
 `python scripts/lift/selftest_e2e.py` is the end-to-end test that needs no game
 image: hand-encoded snippets for every kind of event, terminal and memory
-record go through both sides, and result lines and traces must be equal.
+record, every translated VEX-encoded form and the x87 environment instructions
+(with operands that straddle a page and operands that fault) go through both
+sides, and result lines and traces must be equal.
 `scripts/test_lift_driver.py` covers the comparison and status rules.

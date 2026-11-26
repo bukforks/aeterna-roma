@@ -119,6 +119,16 @@ def init_fx(seed: int) -> bytearray:
     return fx
 
 
+def init_ymm_hi(seed: int) -> bytes:
+    """Upper halves of YMM0..7 at the start of a trial of a function with LM_F_YMM."""
+    return b"".join(struct.pack("<I", shape(hash2(seed ^ 0x594D4D48, i))) for i in range(32))
+
+
+def env_image(fcw: int, fsw: int, ftw: int, fip: int = 0, fop: int = 0, fdp: int = 0) -> bytes:
+    """The 28-byte x87 environment image as lift_model.h defines it."""
+    return struct.pack("<HHHHHHIHHIHH", fcw, 0xFFFF, fsw, 0xFFFF, ftw, 0xFFFF, fip, 0, fop, fdp, 0, 0xFFFF)
+
+
 def stub_call_regs(seed: int, n: int) -> tuple[int, int, int]:
     return tuple(shape(hash2(seed ^ 0x43414C4C, 4 * n + k)) for k in range(3))
 
@@ -187,6 +197,11 @@ class Digest:
         self.u32(b)
         self.state(r, df, fx)
 
+    def ymm_hi(self, hi: bytes) -> None:
+        """Follows a call or terminal record of a function with LM_F_YMM."""
+        self.u32(0x59)
+        self.raw(hi)
+
     def mem(self, changed: dict[int, int]) -> None:
         self.u32(0x4D)
         for addr in sorted(changed):
@@ -217,9 +232,12 @@ class Fn:
     stubs: list[tuple[int, int, int]] = field(default_factory=list)    # (address, length, kind)
     windows: list[tuple[int, int]] = field(default_factory=list)
     trials: list[tuple[int, int, int]] = field(default_factory=list)   # (seed, mode, budget)
+    features: int = 0                                                  # LM_F_* mask (M line)
 
     def job_lines(self) -> list[str]:
         out = [f"F {self.entry:x} {len(self.ranges)} {len(self.calls)} {len(self.stubs)} {len(self.windows)}"]
+        if self.features:
+            out.append(f"M {self.features:x}")
         out += [f"R {lo:x} {hi:x}" for lo, hi in self.ranges]
         out += [f"C {site:x} {pop} {fp}" for site, pop, fp in self.calls]
         out += [f"I {addr:x} {length} {kind}" for addr, length, kind in self.stubs]
@@ -322,7 +340,8 @@ def read_env(path: Path) -> dict:
 
 def parse_trace(text: str) -> dict:
     """Trace of one trial: lists of call/insn/page/step/mem lines and the term/fx/end fields."""
-    t = {"call": [], "insn": [], "page": [], "step": [], "mem": {}, "term": None, "end": None, "st": {}, "xmm": {}}
+    t = {"call": [], "insn": [], "page": [], "step": [], "mem": {}, "term": None, "end": None, "st": {}, "xmm": {},
+         "ymmh": {}}
     for line in text.splitlines():
         if not line.strip():
             continue
@@ -341,6 +360,8 @@ def parse_trace(text: str) -> dict:
             t["st"][int(head[2:])] = bytes.fromhex(rest[0])
         elif head.startswith("xmm"):
             t["xmm"][int(head[3:])] = bytes.fromhex(rest[0])
+        elif head.startswith("ymmh"):
+            t["ymmh"][int(head[4:])] = bytes.fromhex(rest[0])
     return t
 
 
@@ -350,14 +371,17 @@ SEEDS = (0x1, 0x2, 0x5EED1234)
 
 
 def expected_leave(seed: int, *, target: int = SENTINEL, regs: dict[int, int] | None = None, esp: int = STACK_TOP + 4,
-                   df: int = 0, fx: bytes | None = None, mem: dict[int, int] | None = None, pre=None) -> int:
-    """Digest of a trial that ends by leaving the body."""
+                   df: int = 0, fx: bytes | None = None, mem: dict[int, int] | None = None, pre=None,
+                   ymm_hi: bytes | None = None) -> int:
+    """Digest of a trial that ends by leaving the body (ymm_hi: of a function with LM_F_YMM)."""
     d = pre or Digest()
     r = init_gpr(seed)
     r[ESP] = esp
     for k, v in (regs or {}).items():
         r[k] = v
     d.terminal(T_LEAVE, target, 0, r, df, fx if fx is not None else init_fx(seed))
+    if ymm_hi is not None:
+        d.ymm_hi(ymm_hi)
     d.mem(mem or {})
     return d.h
 
@@ -696,6 +720,50 @@ def build_synthetic():
         fx[FX_XMM + 96:FX_XMM + 112] = b"".join(u32le(fill_dword(s, ptr + 4 * k)) for k in range(4))
         return expected_leave(s, fx=fx)
     expect(f, movups_load_digest, steps=2)
+
+    # A function with VEX code (M 1): vmovdqu [ecx], ymm0; vpcmpeqb ymm0, ymm0, ymm0; vpxor xmm1, xmm1, xmm1; ret.
+    # Its upper halves start as the model shapes them and follow the terminal record.
+    f_ymm = syn.fn("ymm_marked", b"\xc5\xfe\x7f\x01\xc5\xfd\x74\xc0\xc5\xf1\xef\xc9\xc3", trials=both, features=1)
+
+    def ymm_marked_digest(s: int) -> int:
+        fx, hi = init_fx(s), bytearray(init_ymm_hi(s))
+        stored = bytes(fx[FX_XMM:FX_XMM + 16]) + bytes(hi[0:16])
+        fx[FX_XMM:FX_XMM + 16] = b"\xff" * 16
+        fx[FX_XMM + 16:FX_XMM + 32] = bytes(16)
+        hi[0:16] = b"\xff" * 16
+        hi[16:32] = bytes(16)  # a VEX-128 result clears the upper half
+        return expected_leave(s, fx=fx, ymm_hi=bytes(hi), mem=arena_diff(s, init_gpr(s)[ECX], stored))
+    expect(f_ymm, ymm_marked_digest, steps=4)
+    traced.append((f_ymm.entry, SEEDS[0], FAST))
+
+    def check_ymm_trace(res, traces, env, c):
+        t = traces[(f_ymm.entry, SEEDS[0], FAST)]
+        hi = init_ymm_hi(SEEDS[0])
+        c.eq("ymm trace: upper halves", [t["ymmh"].get(n) for n in range(8)],
+             [b"\xff" * 16, bytes(16)] + [hi[16 * n:16 * n + 16] for n in range(2, 8)])
+    checks.append(check_ymm_trace)
+    # The same store in a function without the M line (the tools never write
+    # such a job): the upper halves are zero at the start of every trial, also
+    # right after the trials above left ones in YMM0, and nothing follows the
+    # terminal record.
+    f = syn.fn("ymm_unmarked", b"\xc5\xfe\x7f\x01\xc3", trials=both)
+    expect(f, lambda s: expected_leave(
+        s, mem=arena_diff(s, init_gpr(s)[ECX], bytes(init_fx(s)[FX_XMM:FX_XMM + 16]) + bytes(16))), steps=2)
+
+    # A function that stores an x87 environment image (M 2): fld1; fnstenv [ecx]; ret.
+    f_env = syn.fn("fnstenv", b"\xd9\xe8\xd9\x31\xc3", trials=both, features=2)
+
+    def fnstenv_digest(s: int) -> int:
+        fx = init_fx(s)
+        fx[FX_ST:FX_ST + 10] = ST0_VALUES[0]
+        struct.pack_into("<H", fx, 2, 0x3800)
+        fx[4] = 0x80
+        return expected_leave(s, fx=fx, mem=arena_diff(s, init_gpr(s)[ECX], env_image(0x027F, 0x3800, 0x3FFF, f_env.entry)))
+    expect(f_env, fnstenv_digest, steps=3)
+    # fnstenv [0x5ffffff0]: the image ends past the arena; the fault names its last byte.
+    f7 = syn.fn("fnstenv_past_arena", b"\xd9\x35\xf0\xff\xff\x5f\xc3", trials=both, features=2)
+    expect(f7, lambda s: expected_stop(s, T_FAULT, f7.entry, ARENA_HI + 0xB), tkind=T_FAULT, a=f7.entry, b=ARENA_HI + 0xB,
+           steps=0)
 
     # std; ret   (direction flag is part of the state)
     f = syn.fn("std", b"\xfd\xc3", trials=both)

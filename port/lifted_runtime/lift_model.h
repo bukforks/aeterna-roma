@@ -16,7 +16,11 @@
 #include <stdint.h>
 #include <string.h>
 
-#define LM_MODEL_VERSION 1u
+#define LM_MODEL_VERSION 2u
+
+/* Per-function model features: the hex mask of a job's M line (no line: 0). */
+#define LM_F_YMM 1u     /* the body has VEX-encoded instructions: the upper halves of YMM0..7 are trial state */
+#define LM_F_X87_ENV 2u /* the body stores an x87 environment image (FNSTENV, FNSAVE) */
 
 /* ---- guest address space ------------------------------------------------ */
 
@@ -61,6 +65,19 @@ static inline int lm_access_fault(const lm_env *env, uint32_t addr, uint32_t len
         return 1;
     }
     return 0;
+}
+
+/* The same for the x87 environment and state images (FNSTENV, FLDENV, FNSAVE,
+ * FRSTOR; len 28 or 108): the CPU checks the last byte of the image before it
+ * starts on the first, so when only the far page is invalid the address it
+ * reports is that of the last byte. */
+static inline int lm_env_access_fault(const lm_env *env, uint32_t addr, uint32_t len, uint32_t *fault_addr) {
+    uint32_t last = addr + (len - 1u);
+    if (lm_valid_page(env, addr) && !lm_valid_page(env, last)) {
+        *fault_addr = last;
+        return 1;
+    }
+    return lm_access_fault(env, addr, len, fault_addr);
 }
 
 /* ---- deterministic inputs ----------------------------------------------- */
@@ -147,6 +164,9 @@ static inline void lm_init_gpr(uint32_t seed, uint32_t r[LM_GPR_COUNT]) {
 #define LM_FX_FCW 0u
 #define LM_FX_FSW 2u
 #define LM_FX_FTW 4u /* abridged: bit i set when physical register i is not empty */
+#define LM_FX_FOP 6u /* opcode of the last x87 instruction that raised an unmasked exception, 11 bits */
+#define LM_FX_FIP 8u /* address of the last x87 instruction other than a control instruction */
+#define LM_FX_FDP 16u /* operand address of the instruction FOP names */
 #define LM_FX_MXCSR 24u
 #define LM_FX_ST 32u   /* ST(i) at LM_FX_ST + 16 * i, 10 significant bytes, stack order */
 #define LM_FX_XMM 160u /* XMM(i) at LM_FX_XMM + 16 * i; only XMM0..XMM7 are modelled */
@@ -174,7 +194,9 @@ static inline uint32_t lm_get32(const uint8_t *p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
-/* Initial x87/SSE state: empty x87 stack, default control words, shaped XMM0..7. */
+/* Initial x87/SSE state: empty x87 stack, default control words, shaped
+ * XMM0..7. The last-instruction fields (FOP, FIP, FDP and the two selectors)
+ * start at zero. */
 static inline void lm_init_fx(uint32_t seed, uint8_t fx[LM_FX_SIZE]) {
     uint32_t i;
     memset(fx, 0, LM_FX_SIZE);
@@ -183,6 +205,59 @@ static inline void lm_init_fx(uint32_t seed, uint8_t fx[LM_FX_SIZE]) {
     for (i = 0u; i < 32u; ++i) {
         lm_put32(fx + LM_FX_XMM + 4u * i, lm_shape(lm_hash2(seed ^ 0x584d4d30u, i)));
     }
+}
+
+/* Upper halves of YMM0..7, 16 bytes each, register order. They are trial
+ * state only for a function with LM_F_YMM: shaped at the start of a trial,
+ * left alone by every stub, and hashed after each call and terminal record.
+ * For any other function they are zero at the start of a trial and no
+ * translated instruction can read or change them. */
+#define LM_YMM_HI_SIZE 128u
+
+static inline void lm_init_ymm_hi(uint32_t seed, uint8_t hi[LM_YMM_HI_SIZE]) {
+    uint32_t i;
+    for (i = 0u; i < 32u; ++i) {
+        lm_put32(hi + 4u * i, lm_shape(lm_hash2(seed ^ 0x594d4d48u, i)));
+    }
+}
+
+/* ---- x87 environment image ----------------------------------------------------
+ * FNSTENV writes and FLDENV reads 28 bytes; FNSAVE and FRSTOR append the
+ * eight registers in stack order, 10 bytes each (108 bytes):
+ *
+ *    +0 FCW   +4 FSW   +8 FTW (two bits per physical register)
+ *   +12 FIP   +16 FCS (low word), FOP (high word)   +20 FDP   +24 FDS (low word)
+ *
+ * The upper words of the FCW, FSW, FTW and FDS dwords are stored as 0xffff
+ * and ignored on load. FIP is the address of the last executed x87
+ * instruction that is not a control instruction (its first prefix byte when
+ * it has prefixes). The control instructions are FNSTCW, FLDCW, FNSTSW,
+ * FNCLEX, FNINIT, FNSTENV, FLDENV, FNSAVE, FRSTOR, WAIT and the 8087/287
+ * no-ops FENI, FDISI and FSETPM; MMX instructions and EMMS do not count
+ * either. FOP and FDP change only when such an instruction leaves an unmasked
+ * exception pending: FOP becomes the low three bits of its first opcode byte
+ * and its ModRM byte, FDP the offset of its memory operand without a segment
+ * base (unchanged when it has none). FCS and FDS are always stored as zero.
+ * FNINIT and FNSAVE zero FIP, FOP and FDP; FLDENV and FRSTOR load them from
+ * the image (FOP from its low 11 bits); callee stubs leave them alone.
+ *
+ * Processors differ here: older ones update FDP with every memory operand and
+ * store the two selectors. The reference takes two images in its own process
+ * and refuses a function with LM_F_X87_ENV on a machine that does not follow
+ * the rules above. */
+#define LM_ENV_SIZE 28u
+#define LM_ENV_STATE_SIZE 108u
+#define LM_ENV_FIP 12u
+#define LM_ENV_FCS_FOP 16u
+#define LM_ENV_FDP 20u
+#define LM_ENV_FDS 24u
+
+/* Writes the last-instruction fields of an environment image. */
+static inline void lm_env_put_pointers(uint8_t *image, uint32_t fip, uint32_t fop, uint32_t fdp) {
+    lm_put32(image + LM_ENV_FIP, fip);
+    lm_put32(image + LM_ENV_FCS_FOP, (fop & 0x7ffu) << 16);
+    lm_put32(image + LM_ENV_FDP, fdp);
+    lm_put32(image + LM_ENV_FDS, 0xffff0000u);
 }
 
 /* ---- stubs ---------------------------------------------------------------
@@ -316,7 +391,8 @@ static inline void lm_hash_u32(lm_hash *s, uint32_t v) {
 }
 
 /* x87 control/status/tag, ST(0..7), MXCSR and XMM0..7. Last-instruction
- * pointers and reserved bytes are left out. */
+ * pointers and reserved bytes are left out: a function can only observe the
+ * pointers by storing an environment image, which the memory record covers. */
 static inline void lm_hash_fx(lm_hash *s, const uint8_t fx[LM_FX_SIZE]) {
     uint32_t i;
     lm_hash_bytes(s, fx + LM_FX_FCW, 2u);
@@ -340,6 +416,12 @@ static inline void lm_hash_state(lm_hash *s, const uint32_t r[LM_GPR_COUNT], uin
     }
     lm_hash_u32(s, (eflags & LM_EFLAGS_DF) != 0u);
     lm_hash_fx(s, fx);
+}
+
+/* Follows every call and terminal record of a function with LM_F_YMM. */
+static inline void lm_hash_ymm_hi(lm_hash *s, const uint8_t hi[LM_YMM_HI_SIZE]) {
+    lm_hash_u32(s, 0x59u);
+    lm_hash_bytes(s, hi, LM_YMM_HI_SIZE);
 }
 
 #define LM_CALL_STACK_WORDS 8u

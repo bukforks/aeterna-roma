@@ -29,6 +29,7 @@
 #define LIFT_OFF_XMM 0x40
 #define LIFT_OFF_SAVE_XMM 0xc0
 #define LIFT_OFF_SAVE_GPR 0xe0
+#define LIFT_OFF_YMM_HI 0x100
 
 /* Safety budgets; a trial that exceeds one ends with LM_S_BUDGET. The page and
  * event limits are far beyond what the reference can serve within its
@@ -55,6 +56,7 @@ typedef struct lift_callsite {
 #define LIFT_TF_RBP 0x04u
 #define LIFT_TF_RSI 0x08u
 #define LIFT_TF_RDI 0x10u
+#define LIFT_TF_YMM 0x20u /* VEX-encoded: the host needs AVX2 (nothing to restore: upper halves are volatile) */
 
 typedef struct lift_thunk_desc {
     const unsigned char *code;
@@ -80,7 +82,7 @@ extern const uint32_t lift_batch_thunk_count;
 #pragma warning(push)
 #pragma warning(disable : 4324) /* jmp_buf is 16-byte aligned; the padding before it is intended */
 struct lift_ctx {
-    /* ---- guest CPU state; the first 0x100 bytes are addressed by thunks ---- */
+    /* ---- guest CPU state; the first 0x180 bytes are addressed by thunks ---- */
     uint32_t r[LM_GPR_COUNT];           /* 0x00 general registers, x86 encoding order */
     uint32_t eip;                       /* 0x20 address of the instruction being executed */
     uint8_t cf, pf, af, zf, sf, of, df; /* 0x24 each flag is 0 or 1 */
@@ -93,9 +95,14 @@ struct lift_ctx {
     uint8_t xmm[8][16];                 /* 0x40 guest XMM0..7 (the context is 64-byte aligned) */
     uint8_t save_xmm[2][16];            /* 0xc0 host xmm6, xmm7 while a SIMD thunk runs */
     uint64_t save_gpr[4];               /* 0xe0 host rbx, rbp, rsi, rdi while a SIMD thunk runs */
+    uint8_t ymm_hi[8][16];              /* 0x100 upper halves of guest YMM0..7 (see lm_init_ymm_hi) */
+
+    /* ---- x87 last-instruction state (see the environment image in lift_model.h) ---- */
+    uint32_t x87_fip, x87_fdp, x87_fop;
+    uint32_t features; /* LM_F_* of the current function */
 
     /* ---- accounting ---- */
-    uint64_t steps;  /* 0x100 instructions started; a faulting instruction is un-counted on exit */
+    uint64_t steps;  /* instructions started; a faulting instruction is un-counted on exit */
     uint64_t budget; /* step count at which LIFT_I calls lift_step_limit */
     uint64_t limit;  /* step budget (step mode) or safety budget (fast mode) */
     uint8_t *cov;    /* one byte per instruction of the current function, set when reached */
@@ -143,6 +150,7 @@ _Static_assert(offsetof(lift_ctx, r) == LIFT_OFF_R, "thunk offset: r");
 _Static_assert(offsetof(lift_ctx, xmm) == LIFT_OFF_XMM, "thunk offset: xmm");
 _Static_assert(offsetof(lift_ctx, save_xmm) == LIFT_OFF_SAVE_XMM, "thunk offset: save_xmm");
 _Static_assert(offsetof(lift_ctx, save_gpr) == LIFT_OFF_SAVE_GPR, "thunk offset: save_gpr");
+_Static_assert(offsetof(lift_ctx, ymm_hi) == LIFT_OFF_YMM_HI, "thunk offset: ymm_hi");
 
 /* ---- runner interface ------------------------------------------------------ */
 
@@ -169,6 +177,9 @@ void lift_set_env(lift_ctx *c, uint32_t fs_base, const uint8_t *teb_page, const 
 void lift_set_thunks(lift_ctx *c, const lift_thunk_desc *thunks, uint32_t n);
 void lift_set_function(lift_ctx *c, const lift_range *ranges, uint32_t n_ranges, const lift_callsite *calls,
                        uint32_t n_calls);
+/* LM_F_* of the function set last (a job's M line; 0 without one). Ends the
+ * process when the host cannot run what a feature needs. */
+void lift_set_features(lift_ctx *c, uint32_t features);
 /* Runs one trial. cov points at n_insn bytes (cleared by the caller). */
 void lift_run_trial(lift_ctx *c, lift_fn fn, uint32_t entry, uint32_t seed, uint32_t mode, uint64_t budget,
                     uint8_t *cov, lift_result *out);
@@ -248,6 +259,8 @@ void lift_probe(lift_ctx *c, uint32_t addr, uint32_t len);
  * as the CPU orders it before the page check. */
 uint8_t *lift_mptr(lift_ctx *c, uint32_t addr, uint32_t len);
 uint8_t *lift_mptr_a16(lift_ctx *c, uint32_t addr, uint32_t len);
+/* x87 environment or state image: faults as lm_env_access_fault says. */
+uint8_t *lift_mptr_env(lift_ctx *c, uint32_t addr, uint32_t len);
 void lift_bounce_commit(lift_ctx *c);
 #define LIFT_MDONE() \
     if (c->bounce_len) lift_bounce_commit(c)
@@ -396,6 +409,20 @@ typedef uint32_t (*lift_ts_fn)(lift_ctx *c, uint32_t flags, void *mem);
 #define LIFT_TX(t) ((lift_tx_fn)(void *)(t))
 #define LIFT_TXR(t) ((lift_txr_fn)(void *)(t))
 #define LIFT_TS(t) ((lift_ts_fn)(void *)(t))
+
+/* x87 last-instruction state. Thunks run on the host, whose own pointers are
+ * host addresses, so the runtime keeps the guest's; the lifter emits these
+ * calls only in a function that stores an environment image (LM_F_X87_ENV).
+ * lift_x87_track follows every x87 instruction that is not a control
+ * instruction: fop is the 11-bit opcode, fdp the offset of its memory operand
+ * when has_mem. */
+void lift_x87_track(lift_ctx *c, uint32_t fop, uint32_t has_mem, uint32_t fdp);
+/* After the FNSTENV/FNSAVE thunk wrote the image at host address image:
+ * replaces the host's last-instruction fields with the guest's. reinit is set
+ * for FNSAVE, which also clears them. */
+void lift_x87_env_stored(lift_ctx *c, uint8_t *image, uint32_t reinit);
+/* After the FLDENV/FRSTOR thunk loaded the image. */
+void lift_x87_env_loaded(lift_ctx *c, const uint8_t *image);
 
 /* A batch defines each thunk once with LIFT_THUNK and declares it to its other
  * translation units with LIFT_THUNK_DECL. */

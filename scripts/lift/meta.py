@@ -36,6 +36,9 @@ X87_NON_CONSUMERS = frozenset({
 })
 WINDOW_MAX = 1024
 SEED_BASE = 0x5EED0000
+# Model features of a function (LM_F_* in lift_model.h, the job's M line).
+F_YMM, F_X87_ENV = 1, 2
+LEGACY_PREFIXES = frozenset((0x26, 0x2E, 0x36, 0x3E, 0x64, 0x65, 0x66, 0x67, 0xF0, 0xF2, 0xF3))
 
 
 def mix32(x: int) -> int:
@@ -60,6 +63,7 @@ class Meta:
     stubs: dict[int, tuple[int, int]] = field(default_factory=dict)   # addr -> (length, kind)
     windows: list[tuple[int, int]] = field(default_factory=list)      # (lo, hi_exclusive)
     undecoded: int = 0  # bytes in the body ranges capstone could not decode
+    features: int = 0   # F_* mask
 
 
 @lru_cache(maxsize=1)
@@ -99,9 +103,31 @@ def decode(fn: Function) -> tuple[list, int]:
     return insns, undecoded
 
 
+def is_vex(ins) -> bool:
+    """The instruction has a VEX prefix (C4/C5 where it is not LES/LDS)."""
+    raw = ins.bytes
+    n = 0
+    while n < len(raw) and raw[n] in LEGACY_PREFIXES:
+        n += 1
+    return n < len(raw) and raw[n] in (0xC4, 0xC5) and ins.id not in (X.X86_INS_LES, X.X86_INS_LDS)
+
+
+def features_of(insns) -> int:
+    """F_YMM when the body has a VEX-encoded instruction (only those reach the
+    upper halves of the YMM registers), F_X87_ENV when it stores an x87
+    environment image."""
+    out = 0
+    for ins in insns:
+        if is_vex(ins):
+            out |= F_YMM
+        if ins.id in (X.X86_INS_FNSTENV, X.X86_INS_FNSAVE):
+            out |= F_X87_ENV
+    return out
+
+
 def build_meta(fn: Function) -> Meta:
     insns, undecoded = decode(fn)
-    meta = Meta(fn=fn, insns=insns, undecoded=undecoded)
+    meta = Meta(fn=fn, insns=insns, undecoded=undecoded, features=features_of(insns))
     index = function_index()
     by_addr = {ins.address: ins for ins in insns}
     pages = {a & ~(PAGE - 1) for lo, hi in fn.ranges for a in range(lo & ~(PAGE - 1), hi, PAGE)}
@@ -137,6 +163,8 @@ def job_lines(meta: Meta, trials: list[tuple[int, int, int]]) -> list[str]:
     """trials: (seed, mode, budget). mode 0 = fast, 1 = step."""
     fn = meta.fn
     out = [f"F {fn.addr:x} {len(fn.ranges)} {len(meta.calls)} {len(meta.stubs)} {len(meta.windows)}"]
+    if meta.features:
+        out.append(f"M {meta.features:x}")
     out += [f"R {lo:x} {hi:x}" for lo, hi in fn.ranges]
     out += [f"C {site:x} {pop} {int(fp)}" for site, (pop, fp) in sorted(meta.calls.items())]
     out += [f"I {addr:x} {length} {kind}" for addr, (length, kind) in sorted(meta.stubs.items())]

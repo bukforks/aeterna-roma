@@ -21,6 +21,8 @@
 #define _CRT_SECURE_NO_WARNINGS
 #include <windows.h>
 
+#include <intrin.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -100,6 +102,7 @@ typedef struct trial {
 typedef struct function {
     uint32_t entry;
     int valid;
+    uint32_t features; /* LM_F_* (M line) */
     range *ranges;
     size_t n_ranges, cap_ranges;
     call_site *calls;
@@ -136,6 +139,7 @@ typedef struct child {
     int alive;
     int at_event;     /* the guest thread is stopped in a debug event that has not been continued */
     uint32_t teb;     /* address of the thread's real 32-bit TEB page */
+    int ymm_dirty;    /* the upper halves of the thread's YMM registers may be nonzero */
     CONTEXT base_ctx; /* context at the loader breakpoint; source of the segment registers */
 } child;
 
@@ -694,6 +698,105 @@ static int probe_fx(void) {
     return GetThreadContext(g_child.thread, &back) && fx_model_equal(back.ExtendedRegisters, fx);
 }
 
+/* ---- YMM upper halves ---------------------------------------------------------
+ * The upper halves of YMM0..7 are not in the FXSAVE image. They are read and
+ * written through the extended-state part of the thread context (the AVX
+ * feature of CONTEXT_XSTATE), in a context of their own, so the legacy parts
+ * and these never overwrite each other. */
+
+static struct {
+    int usable;   /* the CPU has AVX2 and the system keeps YMM state */
+    PCONTEXT ctx; /* CONTEXT_XSTATE only */
+} g_ymm;
+
+static void init_ymm(void) {
+    int regs[4];
+    DWORD len = 0u;
+    void *buf;
+
+    __cpuid(regs, 0);
+    if (regs[0] < 7 || (GetEnabledXStateFeatures() & XSTATE_MASK_AVX) == 0u) {
+        return;
+    }
+    __cpuidex(regs, 7, 0);
+    if ((regs[1] & (1 << 5)) == 0) { /* AVX2 */
+        return;
+    }
+    InitializeContext(NULL, CONTEXT_XSTATE, NULL, &len);
+    buf = len != 0u ? calloc(1u, len) : NULL;
+    if (buf == NULL || !InitializeContext(buf, CONTEXT_XSTATE, &g_ymm.ctx, &len)) {
+        die("cannot set up an extended-state context", "");
+    }
+    g_ymm.usable = 1;
+}
+
+static uint8_t *ymm_area(void) {
+    DWORD len = 0u;
+    uint8_t *area;
+    if (!SetXStateFeaturesMask(g_ymm.ctx, XSTATE_MASK_AVX)) {
+        return NULL;
+    }
+    area = (uint8_t *)LocateXStateFeature(g_ymm.ctx, XSTATE_AVX, &len);
+    return len >= LM_YMM_HI_SIZE ? area : NULL;
+}
+
+static int ymm_set(const uint8_t hi[LM_YMM_HI_SIZE]) {
+    uint8_t *area = ymm_area();
+    if (area == NULL) {
+        return 0;
+    }
+    memcpy(area, hi, LM_YMM_HI_SIZE);
+    return SetThreadContext(g_child.thread, g_ymm.ctx);
+}
+
+static int ymm_get(uint8_t hi[LM_YMM_HI_SIZE]) {
+    uint8_t *area = ymm_area();
+    DWORD64 mask = 0u;
+    if (area == NULL || !GetThreadContext(g_child.thread, g_ymm.ctx) || !GetXStateFeaturesMask(g_ymm.ctx, &mask)) {
+        return 0;
+    }
+    /* A feature that is absent from the mask is in its initial state: all zero. */
+    if ((mask & XSTATE_MASK_AVX) != 0u) {
+        memcpy(hi, area, LM_YMM_HI_SIZE);
+    } else {
+        memset(hi, 0, LM_YMM_HI_SIZE);
+    }
+    return 1;
+}
+
+/* The upper halves must survive a set, a resume and a get bit for bit and
+ * independently of the FXSAVE image, in both directions, and the child must
+ * end the probe with all of them zero. */
+static int probe_ymm(void) {
+    uint8_t hi[LM_YMM_HI_SIZE], back[LM_YMM_HI_SIZE];
+    CONTEXT before, after;
+    uint32_t i;
+
+    if (!g_ymm.usable) {
+        return 1; /* nothing can change them; a function that needs them ends the run (trial_features) */
+    }
+    for (i = 0u; i < LM_YMM_HI_SIZE; ++i) {
+        hi[i] = (uint8_t)(0x41u + 3u * i);
+    }
+    before.ContextFlags = GUEST_CONTEXT;
+    after.ContextFlags = GUEST_CONTEXT;
+    if (!GetThreadContext(g_child.thread, &before) || !ymm_set(hi) || !ymm_get(back) ||
+        memcmp(back, hi, sizeof hi) != 0 || !park_guest(0) || !GetThreadContext(g_child.thread, &after) ||
+        !fx_model_equal(after.ExtendedRegisters, before.ExtendedRegisters)) {
+        return 0;
+    }
+    /* Writing the legacy parts must leave the upper halves alone. */
+    for (i = 0u; i < 128u; ++i) {
+        after.ExtendedRegisters[LM_FX_XMM + i] ^= 0xffu;
+    }
+    if (!SetThreadContext(g_child.thread, &after) || !park_guest(0) || !ymm_get(back) ||
+        memcmp(back, hi, sizeof hi) != 0 || !SetThreadContext(g_child.thread, &before)) {
+        return 0;
+    }
+    memset(hi, 0, sizeof hi);
+    return ymm_set(hi) && park_guest(0) && ymm_get(back) && memcmp(back, hi, sizeof hi) == 0;
+}
+
 static uint32_t selector_base(DWORD selector) {
     LDT_ENTRY e;
     if (!GetThreadSelectorEntry(g_child.thread, selector, &e)) {
@@ -785,7 +888,7 @@ static int spawn_child(void) {
     g_n_touched = 0u;
     g_n_fills = 0u;
 
-    if (!lock_down() || !park_guest(0) || !probe_dep() || !probe_fx()) {
+    if (!lock_down() || !park_guest(0) || !probe_dep() || !probe_fx() || !probe_ymm()) {
         goto fail;
     }
     if (!child_write(teb, g_teb, LM_PAGE) || !child_write(LM_IMAGE_BASE, g_image, g_env.image_size) ||
@@ -1124,18 +1227,107 @@ static void trace_fx(const uint8_t *fx) {
 
 /* ---- trial ------------------------------------------------------------------ */
 
+/* Processors differ in what they put into the last-instruction fields of an
+ * x87 environment image, and CPUID does not say reliably which way a machine
+ * goes. This takes two images in this process, which runs on the same class of
+ * core as the child, and compares them with the rules at the environment image
+ * in lift_model.h: one after an instruction that raised nothing, one after an
+ * instruction that left an unmasked exception pending. */
+static int x87_env_as_modelled(void) {
+    uint8_t env[2u * LM_ENV_SIZE];
+    uint16_t saved_cw = 0u, unmask_zero_divide = 0x027bu;
+    float one = 1.0f, zero = 0.0f;
+    uint32_t fip0, fip1;
+
+    __asm {
+        fnstcw saved_cw
+        fninit
+        lea edx, env
+        lea eax, one
+        fld dword ptr [eax]
+        fnstenv [edx]
+        fldcw unmask_zero_divide
+        lea eax, zero
+        fdiv dword ptr [eax]
+        fnstenv [edx + 28]
+        fninit
+        fldcw saved_cw
+    }
+    fip0 = lm_get32(env + LM_ENV_FIP);
+    fip1 = lm_get32(env + LM_ENV_SIZE + LM_ENV_FIP);
+    return fip0 != 0u && lm_get32(env + LM_ENV_FCS_FOP) == 0u && lm_get32(env + LM_ENV_FDP) == 0u &&
+           lm_get32(env + LM_ENV_FDS) == 0xffff0000u && fip1 > fip0 && fip1 - fip0 < 32u &&
+           lm_get32(env + LM_ENV_SIZE + LM_ENV_FCS_FOP) == 0x00300000u && /* d8 /6 with ModRM 30 */
+           lm_get32(env + LM_ENV_SIZE + LM_ENV_FDP) == (uint32_t)(uintptr_t)&zero &&
+           lm_get32(env + LM_ENV_SIZE + LM_ENV_FDS) == 0xffff0000u;
+}
+
+/* What the function's model features (M line) need before a trial starts: a
+ * machine that behaves as the model says, and the upper halves of the YMM
+ * registers. Those get the model's values for a function with VEX code and
+ * are zero for any other; only VEX code changes them, so the zeros are
+ * written again only after a function with VEX code ran in this child. */
+static int trial_features(const trial_state *ts) {
+    uint8_t hi[LM_YMM_HI_SIZE];
+    uint32_t features = ts->fn->features;
+
+    if ((features & LM_F_X87_ENV) != 0u) {
+        static int checked;
+        if (!checked && !x87_env_as_modelled()) {
+            die("this machine does not store x87 environment images the way lift_model.h defines them", "");
+        }
+        checked = 1;
+    }
+    if ((features & LM_F_YMM) != 0u) {
+        if (!g_ymm.usable) {
+            die("a function with VEX-encoded instructions needs AVX2 and a system that keeps YMM state", "");
+        }
+        lm_init_ymm_hi(ts->seed, hi);
+        g_child.ymm_dirty = 1;
+        return ymm_set(hi);
+    }
+    if (g_child.ymm_dirty) {
+        memset(hi, 0, sizeof hi);
+        if (!ymm_set(hi)) {
+            return 0;
+        }
+        g_child.ymm_dirty = 0;
+    }
+    return 1;
+}
+
+/* The record of the upper halves that follows a call or terminal record of a
+ * function with LM_F_YMM. The guest thread is stopped at a debug event. */
+static int hash_ymm(trial_state *ts, uint8_t hi[LM_YMM_HI_SIZE]) {
+    if (!ymm_get(hi)) {
+        return 0;
+    }
+    lm_hash_ymm_hi(&ts->h, hi);
+    return 1;
+}
+
 static void set_terminal(trial_state *ts, uint32_t kind, uint32_t a, uint32_t b, const CONTEXT *ctx) {
     uint32_t r[LM_GPR_COUNT];
+    uint8_t hi[LM_YMM_HI_SIZE];
+    int ymm = (ts->fn->features & LM_F_YMM) != 0u;
     ctx_regs(ctx, r);
     lm_hash_terminal(&ts->h, kind, a, b, r, ctx->EFlags, ctx->ExtendedRegisters);
+    if (ymm && !hash_ymm(ts, hi)) {
+        ts->out.status = LM_S_HARNESS;
+        return;
+    }
     ts->out.tkind = kind;
     ts->out.a = a;
     ts->out.b = b;
     if (ts->tracing) {
+        uint32_t i;
         printf("term kind=%u a=%08x b=%08x", kind, a, b);
         trace_regs(r, ctx->EFlags);
         printf("\n");
         trace_fx(ctx->ExtendedRegisters);
+        for (i = 0u; ymm && i < 8u; ++i) {
+            trace_hex("ymmh", i, hi + 16u * i, 16u);
+        }
     }
 }
 
@@ -1154,8 +1346,10 @@ static int leave_body(trial_state *ts, CONTEXT *ctx, uint32_t target) {
     uint32_t esp = ctx->Esp;
     uint32_t words[1u + LM_CALL_STACK_WORDS];
     uint32_t r[LM_GPR_COUNT];
+    uint8_t hi[LM_YMM_HI_SIZE];
     uint32_t i, eax, ecx, edx;
     const call_site *site;
+    int ymm = (ts->fn->features & LM_F_YMM) != 0u;
     int have_all = 0;
     int rc;
 
@@ -1191,6 +1385,9 @@ static int leave_body(trial_state *ts, CONTEXT *ctx, uint32_t target) {
     }
     ctx_regs(ctx, r);
     lm_hash_call(&ts->h, target, site->ret, r, ctx->EFlags, ctx->ExtendedRegisters, words + 1);
+    if (ymm && !hash_ymm(ts, hi)) {
+        return -1;
+    }
     if (ts->tracing) {
         lm_hash fxh;
         lm_hash_init(&fxh);
@@ -1200,6 +1397,11 @@ static int leave_body(trial_state *ts, CONTEXT *ctx, uint32_t target) {
         printf(" fx=%016llx stack=", (unsigned long long)fxh.h);
         for (i = 1u; i <= LM_CALL_STACK_WORDS; ++i) {
             printf("%s%08x", i > 1u ? "," : "", words[i]);
+        }
+        if (ymm) {
+            lm_hash_init(&fxh);
+            lm_hash_bytes(&fxh, hi, sizeof hi);
+            printf(" ymmh=%016llx", (unsigned long long)fxh.h);
         }
         printf("\n");
     }
@@ -1282,6 +1484,9 @@ static int run_guest(trial_state *ts) {
     int rc;
 
     lm_hash_init(&ts->h);
+    if (!trial_features(ts)) {
+        return -1;
+    }
     lm_init_gpr(ts->seed, r);
     ctx.Eax = r[LM_EAX];
     ctx.Ecx = r[LM_ECX];
@@ -1762,8 +1967,13 @@ static void run_jobs(FILE *jobs, FILE *out, totals *tot) {
         case 'F':
             ok = !open && sscanf(line + 1, "%x %u %u %u %u", &a, &b, &c, &d, &e) == 5;
             fn.entry = a;
+            fn.features = 0u;
             fn.n_ranges = fn.n_calls = fn.n_stubs = fn.n_windows = fn.n_trials = 0u;
             open = 1;
+            break;
+        case 'M':
+            ok = open && sscanf(line + 1, "%x", &a) == 1 && (a & ~(LM_F_YMM | LM_F_X87_ENV)) == 0u;
+            fn.features = a;
             break;
         case 'R':
         case 'W': {
@@ -1949,6 +2159,7 @@ int main(int argc, char **argv) {
 
     keep_to_one_core_class();
     init_model_teb();
+    init_ymm();
     if (!ensure_child()) {
         return 2;
     }

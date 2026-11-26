@@ -44,6 +44,7 @@ for _i, _names in enumerate((("EAX", "AX", "AL", "AH"), ("ECX", "CX", "CL", "CH"
 
 EAX, ECX, EDX, EBX, ESP, EBP, ESI, EDI = range(8)
 XMM = {getattr(X, f"X86_REG_XMM{n}"): n for n in range(8)}
+YMM = {getattr(X, f"X86_REG_YMM{n}"): n for n in range(8)}
 MMX = {getattr(X, f"X86_REG_MM{n}"): n for n in range(8)}
 SEG_PREFIX_FS = 0x64
 SIZE_SUFFIX = {1: "8", 2: "16", 4: "32"}
@@ -151,8 +152,9 @@ def wr(i: Ins, o, val: str, size: int | None = None, addr: str | None = None) ->
 class Emitter:
     """Collects the C statements of one function."""
 
-    def __init__(self, starts):
+    def __init__(self, starts, x87_env: bool = False):
         self.starts = starts          # instruction start addresses inside the body
+        self.x87_env = x87_env        # the function stores an x87 environment image (meta.F_X87_ENV)
         self.thunks: dict[str, tuple[bytes, int]] = {}
         self.body: list[str] = []     # statements of the instruction being emitted
         self.block = False            # the statements declare a local and need braces

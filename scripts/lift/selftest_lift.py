@@ -15,12 +15,16 @@ No reference debugger is involved. The stages:
   synthetic  hand-encoded snippets in a synthetic image, with expected
              terminals, registers, memory bytes, call/stub events, coverage and
              step counts: fault atomicity, rep strings, x87/SIMD thunks, FS,
-             step mode. Every digest is recomputed from the trace with the
-             Python port of lift_model.h below.
+             step mode, VEX-encoded instructions with the YMM upper halves,
+             x87 environment images. Every digest is recomputed from the
+             trace with the Python port of lift_model.h below. Encodings the
+             lifter must refuse are checked to come out as untranslated.
   real       a spread of functions of the game image, several seeds each:
              no harness failures, two identical runs; reports lifting and
              compile speed and, over the whole inventory, which instructions
-             the lifter does not translate.
+             the lifter does not translate; every thunk around a VEX-encoded
+             or x87 environment instruction of the image must be one the
+             synthetic suites run.
 
 Everything is written under generated/lifted/selftest/.
 """
@@ -44,6 +48,7 @@ import capstone  # noqa: E402
 
 import build_batch  # noqa: E402
 import image as image_mod  # noqa: E402
+import lifter as lifter_mod  # noqa: E402
 import meta as meta_mod  # noqa: E402
 import toolchain  # noqa: E402
 from image import GENERATED, Function  # noqa: E402
@@ -127,6 +132,11 @@ def init_fx(seed: int) -> bytearray:
     return fx
 
 
+def init_ymm_hi(seed: int) -> bytes:
+    """Upper halves of YMM0..7 at the start of a trial of a function with VEX code."""
+    return b"".join(struct.pack("<I", shape(hash2(seed ^ 0x594D4D48, i))) for i in range(32))
+
+
 def stub_call_regs(seed: int, n: int) -> tuple[int, int, int]:
     return tuple(shape(hash2(seed ^ 0x43414C4C, 4 * n + k)) for k in range(3))
 
@@ -186,6 +196,11 @@ class Digest:
             self.u32(v)
         self.state(regs, df, fx)
 
+    def ymm_hi(self, hi: bytes) -> None:
+        """Follows a call or terminal record of a function with VEX code."""
+        self.u32(0x59)
+        self.raw(hi)
+
     def mem(self, changed: dict[int, int]) -> None:
         self.u32(0x4D)
         for addr in sorted(changed):
@@ -198,6 +213,12 @@ class Digest:
 def fx_hash(fx: bytes) -> int:
     d = Digest()
     d.fx(fx)
+    return d.h
+
+
+def raw_hash(data: bytes) -> int:
+    d = Digest()
+    d.raw(data)
     return d.h
 
 
@@ -407,7 +428,7 @@ def parse_trace(text: str) -> list[dict]:
         kind = tok[0]
         if kind == "trial":
             cur = {"entry": int(tok[1], 16), "seed": int(tok[2], 16), "mode": int(tok[3]), "events": [], "mem": {},
-                   "pages": [], "step_lines": [], "term": None, "fx": None, "end": None}
+                   "pages": [], "step_lines": [], "term": None, "fx": None, "ymmh": None, "end": None}
             trials.append(cur)
         elif cur is None:
             raise ValueError(f"trace line outside a trial: {line}")
@@ -415,6 +436,7 @@ def parse_trace(text: str) -> list[dict]:
             cur["events"].append({"type": "call", "n": int(tok[1]), "target": int(kv["target"], 16),
                                   "site": int(kv["site"], 16), "regs": [int(kv[r], 16) for r in REGS],
                                   "df": int(kv["df"]), "fx": int(kv["fx"], 16),
+                                  "ymmh": int(kv["ymmh"], 16) if "ymmh" in kv else None,
                                   "stack": [int(w, 16) for w in kv["stack"].split(",")]})
         elif kind == "insn":
             cur["events"].append({"type": "insn", "n": int(tok[1]), "kind": int(kv["kind"]), "addr": int(kv["addr"], 16)})
@@ -433,6 +455,10 @@ def parse_trace(text: str) -> list[dict]:
             cur["fx"][32 + 16 * int(kind[2:]):42 + 16 * int(kind[2:])] = bytes.fromhex(tok[1])
         elif kind.startswith("xmm"):
             cur["fx"][160 + 16 * int(kind[3:]):176 + 16 * int(kind[3:])] = bytes.fromhex(tok[1])
+        elif kind.startswith("ymmh"):  # functions with VEX code only
+            if cur["ymmh"] is None:
+                cur["ymmh"] = bytearray(128)
+            cur["ymmh"][16 * int(kind[4:]):16 * int(kind[4:]) + 16] = bytes.fromhex(tok[1])
         elif kind == "mem":
             cur["mem"][int(tok[1], 16)] = int(tok[2], 16)
         elif kind == "end":
@@ -444,18 +470,24 @@ def parse_trace(text: str) -> list[dict]:
 
 def trace_digest(tr: dict) -> int | None:
     """Digest recomputed from a trial's trace, or None when a call event's
-    x87/SSE state is not the initial one (the trace only carries its hash)."""
+    x87/SSE state or YMM upper halves are not the initial ones (the trace only
+    carries their hashes)."""
     d = Digest()
     fx0 = init_fx(tr["seed"])
+    hi0 = init_ymm_hi(tr["seed"])
     for ev in tr["events"]:
         if ev["type"] == "insn":
             d.insn(ev["kind"], ev["addr"])
-        elif ev["fx"] != fx_hash(fx0):
+        elif ev["fx"] != fx_hash(fx0) or ev["ymmh"] not in (None, raw_hash(hi0)):
             return None
         else:
             d.call(ev["target"], ev["site"], ev["regs"], ev["df"], fx0, ev["stack"])
+            if ev["ymmh"] is not None:
+                d.ymm_hi(hi0)
     t = tr["term"]
     d.terminal(t["kind"], t["a"], t["b"], t["regs"], t["df"], tr["fx"])
+    if tr["ymmh"] is not None:
+        d.ymm_hi(bytes(tr["ymmh"]))
     d.mem(tr["mem"])
     return d.h
 
@@ -894,6 +926,10 @@ class Suite:
             else:
                 got, want = bytes(fx[160 + 16 * int(key[3:]):176 + 16 * int(key[3:])]).hex(), want.replace(" ", "")
             c.eq(f"{what}: {key}", got, want)
+        if "ymmh" in exp:  # register index -> hex of its upper half; the function must have VEX code
+            if c.ok(f"{what}: the trace has the YMM upper halves", tr["ymmh"] is not None):
+                for n, want in exp["ymmh"].items():
+                    c.eq(f"{what}: ymmh{n}", bytes(tr["ymmh"][16 * n:16 * n + 16]).hex(), want.replace(" ", ""))
         if "covered" in exp:
             bits = bytes.fromhex(cov)
             got = [k for k in range(len(f.lines)) if bits[k // 8] >> (k % 8) & 1]
@@ -1571,6 +1607,802 @@ def build_fp_suite() -> Suite:
     return s
 
 
+def arena(seed: int, addr: int, n: int) -> bytes:
+    """Pristine arena bytes."""
+    return bytes((fill_dword(seed, (addr + k) & ~3) >> (8 * ((addr + k) & 3))) & 0xFF for k in range(n))
+
+
+def xor_bytes(a: bytes, b: bytes) -> bytes:
+    return bytes(x ^ y for x, y in zip(a, b))
+
+
+def pshufd(v: bytes, order: int) -> bytes:
+    """PSHUFD/VPSHUFD: within each 16-byte lane, dword j comes from dword (order >> 2j) & 3."""
+    out = b""
+    for lane in range(0, len(v), 16):
+        out += b"".join(v[lane + 4 * ((order >> (2 * j)) & 3):][:4] for j in range(4))
+    return out
+
+
+def permq(v: bytes, order: int) -> bytes:
+    """VPERMQ: qword j comes from qword (order >> 2j) & 3."""
+    return b"".join(v[8 * ((order >> (2 * j)) & 3):][:8] for j in range(4))
+
+
+def build_avx_suite() -> Suite:
+    """VEX-encoded instructions (the forms of thunks.VEX_FORMS) and the YMM upper halves."""
+    s = Suite("avx", min_thunks=40)
+    seed = 1
+    gpr = init_gpr(seed)
+    fx0, hi0 = init_fx(seed), init_ymm_hi(seed)
+    lo = [bytes(fx0[160 + 16 * n:176 + 16 * n]) for n in range(8)]
+    hi = [hi0[16 * n:16 * n + 16] for n in range(8)]
+    ymm = [lo[n] + hi[n] for n in range(8)]
+    zero = bytes(16)
+    ones = b"\xff" * 16
+
+    def state(**regs: bytes) -> dict:
+        """Expectations for whole registers given as ymmN=<32 bytes> (the others keep their initial halves)."""
+        want = {n: ymm[n] for n in range(8)}
+        want.update({int(name[3:]): value for name, value in regs.items()})
+        return {"fx": {f"xmm{n}": v[:16].hex() for n, v in want.items()}, "ymmh": {n: v[16:].hex() for n, v in want.items()}}
+
+    # The initial upper halves are the model's, in every trial, and the store forms see them.
+    f = s.fn("ymm_initial", """
+        bf 00 01 00 30    | mov edi, 0x30000100
+        c5 fe 7f 07       | vmovdqu ymmword ptr [edi], ymm0
+        c5 fe 7f 7f 20    | vmovdqu ymmword ptr [edi + 0x20], ymm7
+        c5 fa 7f 5f 40    | vmovdqu xmmword ptr [edi + 0x40], xmm3
+        c3                | ret
+    """)
+    for sd in (1, 2, 3):
+        fx, up = init_fx(sd), init_ymm_hi(sd)
+        s.expect(f, seed=sd, kind=T_LEAVE, a=SENTINEL, steps=5,
+                 mem={0x30000100: bytes(fx[160:176]) + up[0:16] + bytes(fx[272:288]) + up[112:128] + bytes(fx[208:224])},
+                 ymmh={n: up[16 * n:16 * n + 16].hex() for n in range(8)})
+
+    f = s.fn("vmovdqu_load", """
+        bf 00 02 00 30          | mov edi, 0x30000200
+        c7 07 11 22 33 44       | mov dword ptr [edi], 0x44332211
+        c7 47 10 55 66 77 88    | mov dword ptr [edi + 0x10], 0x88776655
+        c7 47 1c 99 aa bb cc    | mov dword ptr [edi + 0x1c], 0xccbbaa99
+        c5 fe 6f 0f             | vmovdqu ymm1, ymmword ptr [edi]
+        c5 fa 6f 17             | vmovdqu xmm2, xmmword ptr [edi]
+        c4 e1 7e 6f 1f          | vmovdqu ymm3, ymmword ptr [edi]
+        c4 e1 fe 6f 67 10       | vmovdqu ymm4, ymmword ptr [edi + 0x10]
+        c3                      | ret
+    """)
+    m = bytearray(arena(seed, 0x30000200, 48))
+    m[0:4], m[0x10:0x14], m[0x1C:0x20] = le32(0x44332211), le32(0x88776655), le32(0xCCBBAA99)
+    m = bytes(m)
+    s.expect(f, kind=T_LEAVE, steps=9, **state(ymm1=m[:32], ymm2=m[:16] + zero, ymm3=m[:32], ymm4=m[16:48]))
+
+    f = s.fn("vmovdqu_regs", """
+        c5 fe 6f e3       | vmovdqu ymm4, ymm3
+        c5 fe 7f fe       | vmovdqu ymm6, ymm7
+        c5 fa 6f c1       | vmovdqu xmm0, xmm1
+        c5 fa 7f d5       | vmovdqu xmm5, xmm2
+        c3                | ret
+    """)
+    s.expect(f, kind=T_LEAVE, steps=5, **state(ymm4=ymm[3], ymm6=ymm[7], ymm0=lo[1] + zero, ymm5=lo[2] + zero))
+
+    f = s.fn("vpxor", """
+        c5 f1 ef c9       | vpxor xmm1, xmm1, xmm1
+        c5 e5 ef d4       | vpxor ymm2, ymm3, ymm4
+        bf 00 03 00 30    | mov edi, 0x30000300
+        c5 dd ef 2f       | vpxor ymm5, ymm4, ymmword ptr [edi]
+        c5 c9 ef 37       | vpxor xmm6, xmm6, xmmword ptr [edi]
+        c3                | ret
+    """)
+    m = arena(seed, 0x30000300, 32)
+    s.expect(f, kind=T_LEAVE, steps=6, mem={},
+             **state(ymm1=zero + zero, ymm2=xor_bytes(ymm[3], ymm[4]), ymm5=xor_bytes(ymm[4], m),
+                     ymm6=xor_bytes(lo[6], m[:16]) + zero))
+
+    # Compare and mask, with every general register VPMOVMSKB can name as its destination.
+    f = s.fn("vpcmpeq_mask", """
+        bf 00 04 00 30    | mov edi, 0x30000400
+        c5 fe 7f 07       | vmovdqu ymmword ptr [edi], ymm0
+        80 77 03 ff       | xor byte ptr [edi + 3], 0xff
+        80 77 1e ff       | xor byte ptr [edi + 0x1e], 0xff
+        89 f9             | mov ecx, edi
+        c5 fd 74 09       | vpcmpeqb ymm1, ymm0, ymmword ptr [ecx]
+        c5 fd d7 c1       | vpmovmskb eax, ymm1
+        c5 fd 75 17       | vpcmpeqw ymm2, ymm0, ymmword ptr [edi]
+        c5 fd d7 da       | vpmovmskb ebx, ymm2
+        c5 f9 74 d8       | vpcmpeqb xmm3, xmm0, xmm0
+        c5 f9 d7 f3       | vpmovmskb esi, xmm3
+        c5 fd 75 e0       | vpcmpeqw ymm4, ymm0, ymm0
+        c5 fd d7 ec       | vpmovmskb ebp, ymm4
+        c5 fd d7 fc       | vpmovmskb edi, ymm4
+        c5 fd d7 d1       | vpmovmskb edx, ymm1
+        c5 fd d7 c9       | vpmovmskb ecx, ymm1
+        c3                | ret
+    """)
+    m = bytearray(ymm[0])
+    m[3] ^= 0xFF
+    m[0x1E] ^= 0xFF
+    eq_b = bytes(0xFF if k not in (3, 30) else 0 for k in range(32))
+    eq_w = bytes(0xFF if k // 2 not in (1, 15) else 0 for k in range(32))
+    s.expect(f, kind=T_LEAVE, steps=17, mem={0x30000400: bytes(m)},
+             regs={"eax": 0xBFFFFFF7, "ebx": 0x3FFFFFF3, "esi": 0xFFFF, "ebp": 0xFFFFFFFF, "edi": 0xFFFFFFFF,
+                   "edx": 0xBFFFFFF7, "ecx": 0xBFFFFFF7, "esp": STACK_TOP + 4},
+             **state(ymm1=eq_b, ymm2=eq_w, ymm3=ones + zero, ymm4=ones + ones))
+
+    # The remaining register/memory and width combinations of the two compares.
+    f = s.fn("vpcmpeq_forms", """
+        bf 00 04 00 30    | mov edi, 0x30000400
+        c5 fe 7f 0f       | vmovdqu ymmword ptr [edi], ymm1
+        c6 47 05 00       | mov byte ptr [edi + 5], 0
+        c5 f5 74 d1       | vpcmpeqb ymm2, ymm1, ymm1
+        c5 f1 74 1f       | vpcmpeqb xmm3, xmm1, xmmword ptr [edi]
+        c5 f1 75 27       | vpcmpeqw xmm4, xmm1, xmmword ptr [edi]
+        c5 d1 75 ee       | vpcmpeqw xmm5, xmm5, xmm6
+        c4 e1 75 74 37    | vpcmpeqb ymm6, ymm1, ymmword ptr [edi]
+        c4 e1 f5 75 3f    | vpcmpeqw ymm7, ymm1, ymmword ptr [edi]
+        c3                | ret
+    """)
+    changed = ymm[1][5] != 0  # the shaped byte may be zero already
+    eq_b = bytes(0 if k == 5 and changed else 0xFF for k in range(32))
+    eq_w = bytes(0 if k // 2 == 2 and changed else 0xFF for k in range(32))
+    s.expect(f, kind=T_LEAVE, steps=10,
+             **state(ymm2=ones + ones, ymm3=eq_b[:16] + zero, ymm4=eq_w[:16] + zero,
+                     ymm5=b"".join(b"\xff\xff" if lo[5][k:k + 2] == lo[6][k:k + 2] else b"\0\0" for k in range(0, 16, 2)) + zero,
+                     ymm6=eq_b, ymm7=eq_w))
+
+    f = s.fn("vpshufd", """
+        c5 fd 70 c8 1b    | vpshufd ymm1, ymm0, 0x1b
+        bf 00 05 00 30    | mov edi, 0x30000500
+        c5 fd 70 17 4e    | vpshufd ymm2, ymmword ptr [edi], 0x4e
+        c5 f9 70 df 93    | vpshufd xmm3, xmm7, 0x93
+        c5 f9 70 27 00    | vpshufd xmm4, xmmword ptr [edi], 0
+        c3                | ret
+    """)
+    m = arena(seed, 0x30000500, 32)
+    s.expect(f, kind=T_LEAVE, steps=6, mem={},
+             **state(ymm1=pshufd(ymm[0], 0x1B), ymm2=pshufd(m, 0x4E), ymm3=pshufd(lo[7], 0x93) + zero,
+                     ymm4=pshufd(m[:16], 0) + zero))
+
+    f = s.fn("vpermq", """
+        ba 00 06 00 30          | mov edx, 0x30000600
+        c4 e3 fd 00 02 4e       | vpermq ymm0, ymmword ptr [edx], 0x4e
+        c4 e3 fd 00 c8 1b       | vpermq ymm1, ymm0, 0x1b
+        c4 e3 fd 00 52 20 1b    | vpermq ymm2, ymmword ptr [edx + 0x20], 0x1b
+        c3                      | ret
+    """)
+    m = arena(seed, 0x30000600, 64)
+    s.expect(f, kind=T_LEAVE, steps=5, mem={},
+             **state(ymm0=permq(m[:32], 0x4E), ymm1=permq(permq(m[:32], 0x4E), 0x1B), ymm2=permq(m[32:], 0x1B)))
+
+    f = s.fn("vzeroupper", """
+        c5 f8 77          | vzeroupper
+        c3                | ret
+    """)
+    for sd in (1, 2, 3):
+        fx = init_fx(sd)
+        s.expect(f, seed=sd, kind=T_LEAVE, steps=2, ymmh={n: zero.hex() for n in range(8)},
+                 fx={f"xmm{n}": bytes(fx[160 + 16 * n:176 + 16 * n]).hex() for n in range(8)})
+
+    f = s.fn("vzeroupper_3byte", """
+        c4 e1 78 77       | vzeroupper
+        c5 fe 7f 05 00 07 00 30 | vmovdqu ymmword ptr [0x30000700], ymm0
+        c3                | ret
+    """)
+    s.expect(f, kind=T_LEAVE, steps=3, mem={0x30000700: lo[0] + zero}, ymmh={n: zero.hex() for n in range(8)})
+
+    # Legacy SSE instructions leave the upper halves alone.
+    f = s.fn("sse_keeps_upper", """
+        0f 28 c1          | movaps xmm0, xmm1
+        66 0f ef d2       | pxor xmm2, xmm2
+        bf 00 08 00 30    | mov edi, 0x30000800
+        c5 fe 7f 07       | vmovdqu ymmword ptr [edi], ymm0
+        c5 fe 7f 57 20    | vmovdqu ymmword ptr [edi + 0x20], ymm2
+        c3                | ret
+    """)
+    s.expect(f, kind=T_LEAVE, steps=6, mem={0x30000800: lo[1] + hi[0] + zero + hi[2]},
+             **state(ymm0=lo[1] + hi[0], ymm2=zero + hi[2]))
+
+    # The AVX2 paths of the image's functions, instruction for instruction.
+    f = s.fn("real_reverse_dwords", """
+        ba 00 09 00 30          | mov edx, 0x30000900
+        be 40 09 00 30          | mov esi, 0x30000940
+        c4 e3 fd 00 02 4e       | vpermq ymm0, ymmword ptr [edx], 0x4e
+        c5 fd 70 c8 1b          | vpshufd ymm1, ymm0, 0x1b
+        c4 e3 fd 00 06 4e       | vpermq ymm0, ymmword ptr [esi], 0x4e
+        c5 fd 70 c0 1b          | vpshufd ymm0, ymm0, 0x1b
+        c5 fe 7f 02             | vmovdqu ymmword ptr [edx], ymm0
+        c5 fe 7f 0e             | vmovdqu ymmword ptr [esi], ymm1
+        c5 f8 77                | vzeroupper
+        c3                      | ret
+    """)
+    for sd in (1, 2, 3):
+        a, b = arena(sd, 0x30000900, 32), arena(sd, 0x30000940, 32)
+        s.expect(f, seed=sd, kind=T_LEAVE, steps=10,
+                 mem={0x30000900: pshufd(permq(b, 0x4E), 0x1B), 0x30000940: pshufd(permq(a, 0x4E), 0x1B)},
+                 ymmh={n: zero.hex() for n in range(8)})
+
+    f = s.fn("real_reverse_qwords", """
+        be 00 0a 00 30          | mov esi, 0x30000a00
+        bf 40 0a 00 30          | mov edi, 0x30000a40
+        c4 e3 fd 00 0e 1b       | vpermq ymm1, ymmword ptr [esi], 0x1b
+        c4 e3 fd 00 07 1b       | vpermq ymm0, ymmword ptr [edi], 0x1b
+        c5 fe 7f 06             | vmovdqu ymmword ptr [esi], ymm0
+        c5 fe 7f 0f             | vmovdqu ymmword ptr [edi], ymm1
+        c3                      | ret
+    """)
+    a, b = arena(seed, 0x30000A00, 32), arena(seed, 0x30000A40, 32)
+    s.expect(f, kind=T_LEAVE, steps=7, mem={0x30000A00: permq(b, 0x1B), 0x30000A40: permq(a, 0x1B)},
+             **state(ymm0=permq(b, 0x1B), ymm1=permq(a, 0x1B)))
+
+    f = s.fn("real_strnlen", """
+        b9 00 0b 00 30          | mov ecx, 0x30000b00
+        c6 41 15 00             | mov byte ptr [ecx + 0x15], 0
+        c5 f1 ef c9             | vpxor xmm1, xmm1, xmm1
+        c5 f5 74 01             | vpcmpeqb ymm0, ymm1, ymmword ptr [ecx]
+        c5 fd d7 c0             | vpmovmskb eax, ymm0
+        c5 f8 77                | vzeroupper
+        c3                      | ret
+    """)
+    m = bytearray(arena(seed, 0x30000B00, 32))
+    m[0x15] = 0
+    s.expect(f, kind=T_LEAVE, steps=7, regs={"eax": sum(1 << k for k in range(32) if m[k] == 0)},
+             ymmh={n: zero.hex() for n in range(8)})
+
+    f = s.fn("real_wcslen", """
+        bf 00 0c 00 30          | mov edi, 0x30000c00
+        66 c7 47 0a 00 00       | mov word ptr [edi + 0xa], 0
+        c5 f1 ef c9             | vpxor xmm1, xmm1, xmm1
+        c5 f5 75 07             | vpcmpeqw ymm0, ymm1, ymmword ptr [edi]
+        c5 fd d7 c0             | vpmovmskb eax, ymm0
+        c5 f8 77                | vzeroupper
+        c3                      | ret
+    """)
+    m = bytearray(arena(seed, 0x30000C00, 32))
+    m[10:12] = b"\0\0"
+    s.expect(f, kind=T_LEAVE, steps=7,
+             regs={"eax": sum(3 << (2 * k) for k in range(16) if m[2 * k:2 * k + 2] == b"\0\0")})
+
+    # Operands that straddle a page: stores go through the bounce buffer and are written back.
+    f = s.fn("ymm_straddle", """
+        c5 fe 7f 05 f0 0f 00 30         | vmovdqu ymmword ptr [0x30000ff0], ymm0
+        c5 fe 6f 0d f0 0f 00 30         | vmovdqu ymm1, ymmword ptr [0x30000ff0]
+        c5 fa 7f 15 f8 2f 00 30         | vmovdqu xmmword ptr [0x30002ff8], xmm2
+        c5 ed 74 1d ff 4f 00 30         | vpcmpeqb ymm3, ymm2, ymmword ptr [0x30004fff]
+        c5 fd d7 c3                     | vpmovmskb eax, ymm3
+        c4 e3 fd 00 25 e1 6f 00 30 1b   | vpermq ymm4, ymmword ptr [0x30006fe1], 0x1b
+        c5 fd 70 2d f0 8f 00 30 4e      | vpshufd ymm5, ymmword ptr [0x30008ff0], 0x4e
+        c5 cd ef 35 fc af 00 30         | vpxor ymm6, ymm6, ymmword ptr [0x3000affc]
+        c5 c5 75 3d fe cf 00 30         | vpcmpeqw ymm7, ymm7, ymmword ptr [0x3000cffe]
+        c3                              | ret
+    """)
+    for sd in (1, 2, 3):
+        fx, up = init_fx(sd), init_ymm_hi(sd)
+        y = [bytes(fx[160 + 16 * n:176 + 16 * n]) + up[16 * n:16 * n + 16] for n in range(8)]
+        m = arena(sd, 0x30004FFF, 32)
+        eq = [y[2][k] == m[k] for k in range(32)]
+        w = arena(sd, 0x3000CFFE, 32)
+        want = {1: y[0], 3: bytes(0xFF if e else 0 for e in eq), 4: permq(arena(sd, 0x30006FE1, 32), 0x1B),
+                5: pshufd(arena(sd, 0x30008FF0, 32), 0x4E), 6: xor_bytes(y[6], arena(sd, 0x3000AFFC, 32)),
+                7: b"".join(b"\xff\xff" if y[7][k:k + 2] == w[k:k + 2] else b"\0\0" for k in range(0, 32, 2))}
+        s.expect(f, seed=sd, kind=T_LEAVE, steps=10, mem={0x30000FF0: y[0], 0x30002FF8: y[2][:16]},
+                 regs={"eax": sum(1 << k for k in range(32) if eq[k])},
+                 fx={f"xmm{n}": v[:16].hex() for n, v in want.items()}, ymmh={n: v[16:].hex() for n, v in want.items()})
+
+    # A straddling operand that was only read is not written back over a later store.
+    f = s.fn("ymm_straddling_load", """
+        bf f0 0f 00 30                  | mov edi, 0x30000ff0
+        c5 fe 6f 07                     | vmovdqu ymm0, ymmword ptr [edi]
+        c7 07 44 33 22 11               | mov dword ptr [edi], 0x11223344
+        c5 fe 7f 05 00 20 00 30         | vmovdqu ymmword ptr [0x30002000], ymm0
+        8b 07                           | mov eax, dword ptr [edi]
+        c3                              | ret
+    """)
+    m = arena(seed, 0x30000FF0, 32)
+    s.expect(f, kind=T_LEAVE, steps=6, regs={"eax": 0x11223344}, mem={0x30000FF0: le32(0x11223344), 0x30002000: m})
+
+    # A VEX-encoded access through FS reaches the TEB page.
+    f = s.fn("ymm_fs", """
+        64 89 0d 00 07 00 00            | mov dword ptr fs:[0x700], ecx
+        64 c5 fe 6f 05 00 07 00 00      | vmovdqu ymm0, ymmword ptr fs:[0x700]
+        c3                              | ret
+    """)
+    s.expect(f, kind=T_LEAVE, steps=3, **state(ymm0=le32(gpr[1]) + bytes(28)))
+
+    # Faults: nothing is stored and the state is the one before the instruction.
+    for name, code, text, addr in (
+            ("load_far_page", "c5 fe 6f 05 f0 ff ff 5f", "vmovdqu ymm0, ymmword ptr [0x5ffffff0]", 0x60000000),
+            ("store_far_page", "c5 fe 7f 05 f0 ff ff 5f", "vmovdqu ymmword ptr [0x5ffffff0], ymm0", 0x60000000),
+            ("load_near_page", "c5 fe 6f 05 f0 ff ff 1f", "vmovdqu ymm0, ymmword ptr [0x1ffffff0]", 0x1FFFFFF0),
+            ("store_near_page", "c5 fe 7f 05 f0 ff ff 1f", "vmovdqu ymmword ptr [0x1ffffff0], ymm0", 0x1FFFFFF0),
+            ("load_both_pages", "c5 fe 6f 05 f0 ff ff 6f", "vmovdqu ymm0, ymmword ptr [0x6ffffff0]", 0x6FFFFFF0),
+            ("store_both_pages", "c5 fe 7f 05 f0 ff ff 6f", "vmovdqu ymmword ptr [0x6ffffff0], ymm0", 0x6FFFFFF0),
+            ("store_one_over", "c5 fe 7f 05 e1 ff ff 5f", "vmovdqu ymmword ptr [0x5fffffe1], ymm0", 0x60000000),
+            ("xmm_load", "c5 fa 6f 05 f8 ff ff 5f", "vmovdqu xmm0, xmmword ptr [0x5ffffff8]", 0x60000000),
+            ("xmm_store", "c5 fa 7f 05 f8 ff ff 5f", "vmovdqu xmmword ptr [0x5ffffff8], xmm0", 0x60000000),
+            ("vpcmpeqb", "c5 f5 74 05 f0 ff ff 5f", "vpcmpeqb ymm0, ymm1, ymmword ptr [0x5ffffff0]", 0x60000000),
+            ("vpcmpeqw", "c5 f5 75 05 ff ff ff 1f", "vpcmpeqw ymm0, ymm1, ymmword ptr [0x1fffffff]", 0x1FFFFFFF),
+            ("vpermq", "c4 e3 fd 00 05 f0 ff ff 5f 4e", "vpermq ymm0, ymmword ptr [0x5ffffff0], 0x4e", 0x60000000),
+            ("vpshufd", "c5 fd 70 05 f0 ff ff 5f 1b", "vpshufd ymm0, ymmword ptr [0x5ffffff0], 0x1b", 0x60000000),
+            ("vpxor", "c5 f5 ef 05 f0 ff ff 5f", "vpxor ymm0, ymm1, ymmword ptr [0x5ffffff0]", 0x60000000)):
+        f = s.fn("ymm_fault_" + name, f"""
+            c5 f1 ef c9     | vpxor xmm1, xmm1, xmm1
+            @f: {code}      | {text}
+            c3              | ret
+        """)
+        s.expect(f, kind=T_FAULT, a=f.at("@f"), b=addr, steps=1, mem={}, **state(ymm1=zero + zero))
+    # A 16-bit address: the prefix belongs to the original operand, not to the thunk's.
+    f = s.fn("ymm_fault_addr16", """
+        66 bb 00 02         | mov bx, 0x200
+        @f: 67 c5 fe 6f 07  | vmovdqu ymm0, ymmword ptr [bx]
+        c3                  | ret
+    """)
+    s.expect(f, kind=T_FAULT, a=f.at("@f"), b=0x200, steps=1, mem={}, **state())
+    f = s.fn("ymm_store_fits", """
+        c5 fe 7f 05 e0 ff ff 5f     | vmovdqu ymmword ptr [0x5fffffe0], ymm0
+        c3                          | ret
+    """)
+    s.expect(f, kind=T_LEAVE, steps=2, mem={0x5FFFFFE0: ymm[0]})
+
+    # Call events carry the upper halves; stubs leave them alone.
+    callee = s.fn("avx_callee", "c3 | ret")
+    s.fn("avx_callee_fp", "c3 | ret", fp_ret=True)
+    f = s.fn("ymm_call_first", """
+        bf 00 0d 00 30              | mov edi, 0x30000d00
+        e8 {rel32:avx_callee}       | call {avx_callee}
+        @r: c5 fe 7f 0f             | vmovdqu ymmword ptr [edi], ymm1
+        c3                          | ret
+    """)
+    for sd in (1, 2, 3):
+        fx, up = init_fx(sd), init_ymm_hi(sd)
+        s.expect(f, seed=sd, kind=T_LEAVE, a=SENTINEL, steps=4,
+                 calls=[{"target": callee.addr, "site": f.at("@r")}],
+                 mem={0x30000D00: bytes(fx[176:192]) + up[16:32], STACK_TOP - 4: le32(f.at("@r"))})
+    f = s.fn("ymm_calls", """
+        bf 00 0e 00 30              | mov edi, 0x30000e00
+        c5 fd 70 c8 1b              | vpshufd ymm1, ymm0, 0x1b
+        e8 {rel32:avx_callee}       | call {avx_callee}
+        @r: c5 fe 7f 0f             | vmovdqu ymmword ptr [edi], ymm1
+        c5 f8 77                    | vzeroupper
+        e8 {rel32:avx_callee_fp}    | call {avx_callee_fp}
+        @s: dd d8                   | fstp st(0)
+        c5 fe 7f 57 20              | vmovdqu ymmword ptr [edi + 0x20], ymm2
+        c3                          | ret
+    """)
+    s.expect(f, kind=T_LEAVE, a=SENTINEL, steps=9,
+             mem={0x30000E00: pshufd(ymm[0], 0x1B), 0x30000E20: lo[2] + zero, STACK_TOP - 4: le32(f.at("@s"))},
+             ymmh={n: zero.hex() for n in range(8)})
+    return s
+
+
+def env_image(fcw: int, fsw: int, ftw: int, fip: int = 0, fop: int = 0, fdp: int = 0) -> bytes:
+    """The 28-byte x87 environment image as lift_model.h defines it."""
+    return struct.pack("<HHHHHHIHHIHH", fcw, 0xFFFF, fsw, 0xFFFF, ftw, 0xFFFF, fip, 0, fop, fdp, 0, 0xFFFF)
+
+
+ST_ONE = bytes.fromhex("0000000000000080ff3f")
+
+
+def build_x87env_suite() -> Suite:
+    """FNSTENV, FLDENV, FNSAVE and FRSTOR, and the last-instruction fields of their images."""
+    s = Suite("x87env", min_thunks=20)
+    seed = 1
+    gpr = init_gpr(seed)
+    setup = """
+        bf 00 01 00 30          | mov edi, 0x30000100
+        be 00 04 00 30          | mov esi, 0x30000400
+    """
+
+    def unmask(cw: int) -> str:
+        return f"""
+        66 c7 46 40 {cw & 0xFF:02x} {cw >> 8:02x}   | mov word ptr [esi + 0x40], {cw:#x}
+        d9 6e 40                | fldcw word ptr [esi + 0x40]
+        """
+
+    f = s.fn("env_start", """
+        bf 00 01 00 30    | mov edi, 0x30000100
+        d9 37             | fnstenv [edi]
+        c3                | ret
+    """)
+    for sd in (1, 2, 3):
+        s.expect(f, seed=sd, kind=T_LEAVE, a=SENTINEL, steps=3, mem={0x30000100: env_image(0x027F, 0, 0xFFFF)},
+                 fx={"fcw": 0x027F, "fsw": 0, "ftw": 0})
+
+    # FIP follows every x87 instruction that is not a control instruction; FOP and FDP stay.
+    f = s.fn("env_fip", setup + """
+        c7 06 00 00 80 3f       | mov dword ptr [esi], 0x3f800000
+        d9 e8                   | fld1
+        @a: 3e d9 06            | fld dword ptr ds:[esi]
+        d9 7e 40                | fnstcw word ptr [esi + 0x40]
+        df e0                   | fnstsw ax
+        9b                      | wait
+        dd 7e 44                | fnstsw word ptr [esi + 0x44]
+        d9 6e 40                | fldcw word ptr [esi + 0x40]
+        db e2                   | fnclex
+        d9 37                   | fnstenv [edi]
+        @b: d9 d0               | fnop
+        d9 77 20                | fnstenv [edi + 0x20]
+        @c: dd c0               | ffree st(0)
+        d9 77 40                | fnstenv [edi + 0x40]
+        @d: d9 f7               | fincstp
+        d9 77 60                | fnstenv [edi + 0x60]
+        c3                      | ret
+    """)
+    s.expect(f, kind=T_LEAVE, steps=19, regs={"eax": (gpr[0] & 0xFFFF0000) | 0x3000},
+             mem={0x30000100: env_image(0x027F, 0x3000, 0x0FFF, f.at("@a")),
+                  0x30000120: env_image(0x027F, 0x3000, 0x0FFF, f.at("@b")),
+                  0x30000140: env_image(0x027F, 0x3000, 0x3FFF, f.at("@c")),
+                  0x30000160: env_image(0x027F, 0x3800, 0x3FFF, f.at("@d")),
+                  0x30000400: f32(1.0), 0x30000440: b"\x7f\x02", 0x30000444: b"\x00\x30"},
+             fx={"fcw": 0x027F, "fsw": 0x3800, "ftw": 0x80})
+
+    # An instruction that leaves an unmasked exception pending sets FOP and FDP; they stay afterwards.
+    f = s.fn("env_unmasked", setup + unmask(0x27B) + """
+        c7 46 10 00 00 00 00    | mov dword ptr [esi + 0x10], 0
+        d9 e8                   | fld1
+        @d: d8 76 10            | fdiv dword ptr [esi + 0x10]
+        d9 37                   | fnstenv [edi]
+        @n: d9 e8               | fld1
+        d9 77 20                | fnstenv [edi + 0x20]
+        c3                      | ret
+    """)
+    s.expect(f, kind=T_LEAVE, steps=11,
+             mem={0x30000100: env_image(0x027B, 0xB884, 0x3FFF, f.at("@d"), 0x076, 0x30000410),
+                  0x30000120: env_image(0x027F, 0x3004, 0x0FFF, f.at("@n"), 0x076, 0x30000410),
+                  0x30000410: le32(0), 0x30000440: b"\x7b\x02"},
+             fx={"fcw": 0x027F, "fsw": 0x3004, "ftw": 0xC0})
+
+    f = s.fn("env_unmasked_register", setup + unmask(0x27B) + """
+        d9 e8                   | fld1
+        d9 ee                   | fldz
+        @d: de f9               | fdivp st(1)
+        d9 37                   | fnstenv [edi]
+        c3                      | ret
+    """)
+    s.expect(f, kind=T_LEAVE, steps=9,
+             mem={0x30000100: env_image(0x027B, 0xB084, 0x1FFF, f.at("@d"), 0x6F9, 0), 0x30000440: b"\x7b\x02"},
+             fx={"fcw": 0x027F, "fsw": 0x3004, "ftw": 0xC0})
+
+    # A register form that raises replaces FOP and leaves the FDP of an earlier instruction.
+    f = s.fn("env_unmasked_register_keeps_fdp", setup + unmask(0x27B) + """
+        c7 46 10 00 00 00 00    | mov dword ptr [esi + 0x10], 0
+        d9 e8                   | fld1
+        d8 76 10                | fdiv dword ptr [esi + 0x10]
+        db e2                   | fnclex
+        d9 ee                   | fldz
+        @d: de f9               | fdivp st(1)
+        d9 37                   | fnstenv [edi]
+        c3                      | ret
+    """)
+    s.expect(f, kind=T_LEAVE, steps=12,
+             mem={0x30000100: env_image(0x027B, 0xB084, 0x1FFF, f.at("@d"), 0x6F9, 0x30000410),
+                  0x30000410: le32(0), 0x30000440: b"\x7b\x02"},
+             fx={"fcw": 0x027F, "fsw": 0x3004, "ftw": 0xC0})
+
+    # FDP is the operand's offset, without the segment base.
+    f = s.fn("env_unmasked_fs", setup + unmask(0x27B) + """
+        d9 e8                           | fld1
+        @d: 64 d8 35 00 07 00 00        | fdiv dword ptr fs:[0x700]
+        d9 37                           | fnstenv [edi]
+        c3                              | ret
+    """)
+    s.expect(f, kind=T_LEAVE, steps=8,
+             mem={0x30000100: env_image(0x027B, 0xB884, 0x3FFF, f.at("@d"), 0x035, 0x700), 0x30000440: b"\x7b\x02"})
+
+    # An unmasked invalid operation keeps the store from happening.
+    f = s.fn("env_unmasked_store", setup + unmask(0x27E) + """
+        @s: dd 5e 20            | fstp qword ptr [esi + 0x20]
+        d9 37                   | fnstenv [edi]
+        c3                      | ret
+    """)
+    s.expect(f, kind=T_LEAVE, steps=7,
+             mem={0x30000100: env_image(0x027E, 0x80C1, 0xFFFF, f.at("@s"), 0x55E, 0x30000420), 0x30000440: b"\x7e\x02"},
+             fx={"fcw": 0x027F, "fsw": 0x0041, "ftw": 0})
+
+    # Precision is raised after the result is delivered: the instruction completes and is recorded.
+    f = s.fn("env_unmasked_precision", setup + unmask(0x25F) + """
+        c7 46 08 03 00 00 00    | mov dword ptr [esi + 8], 3
+        d9 e8                   | fld1
+        @i: da 76 08            | fidiv dword ptr [esi + 8]
+        d9 37                   | fnstenv [edi]
+        c3                      | ret
+    """)
+    s.expect(f, kind=T_LEAVE, steps=9,
+             mem={0x30000100: env_image(0x025F, 0xB8A0, 0x3FFF, f.at("@i"), 0x276, 0x30000408),
+                  0x30000408: le32(3), 0x30000440: b"\x5f\x02"})
+    f = s.fn("env_unmasked_twice", setup + unmask(0x25F) + """
+        c7 46 08 03 00 00 00    | mov dword ptr [esi + 8], 3
+        d9 e8                   | fld1
+        da 76 08                | fidiv dword ptr [esi + 8]
+        db e2                   | fnclex
+        @s: d9 5e 30            | fstp dword ptr [esi + 0x30]
+        d9 37                   | fnstenv [edi]
+        c3                      | ret
+    """)
+    s.expect(f, kind=T_LEAVE, steps=11,
+             mem={0x30000100: env_image(0x025F, 0x82A0, 0xFFFF, f.at("@s"), 0x15E, 0x30000430),
+                  0x30000408: le32(3), 0x30000430: f32(1.0 / 3.0), 0x30000440: b"\x5f\x02"},
+             fx={"fcw": 0x027F, "fsw": 0x0220, "ftw": 0})
+
+    # FLDENV loads the three fields (FOP from 11 bits) and drops the selectors.
+    image = le32(0x12340A7F, 0x56782800, 0x9ABCFFFF, 0x12345678, 0xFFFFABCD, 0x9ABCDEF0, 0x87654321)
+    load = """
+        c7 06 7f 0a 34 12               | mov dword ptr [esi], 0x12340a7f
+        c7 46 04 00 28 78 56            | mov dword ptr [esi + 4], 0x56782800
+        c7 46 08 ff ff bc 9a            | mov dword ptr [esi + 8], 0x9abcffff
+        c7 46 0c 78 56 34 12            | mov dword ptr [esi + 0xc], 0x12345678
+        c7 46 10 cd ab ff ff            | mov dword ptr [esi + 0x10], 0xffffabcd
+        c7 46 14 f0 de bc 9a            | mov dword ptr [esi + 0x14], 0x9abcdef0
+        c7 46 18 21 43 65 87            | mov dword ptr [esi + 0x18], 0x87654321
+        d9 26                           | fldenv [esi]
+    """
+    f = s.fn("env_fldenv", setup + load + """
+        d9 37                           | fnstenv [edi]
+        @n: d9 e8                       | fld1
+        d9 77 20                        | fnstenv [edi + 0x20]
+        c3                              | ret
+    """)
+    s.expect(f, kind=T_LEAVE, steps=14,
+             mem={0x30000400: image, 0x30000100: env_image(0x0A7F, 0x2800, 0xFFFF, 0x12345678, 0x7FF, 0x9ABCDEF0),
+                  0x30000120: env_image(0x0A7F, 0x2000, 0xFCFF, f.at("@n"), 0x7FF, 0x9ABCDEF0)},
+             fx={"fcw": 0x0A7F, "fsw": 0x2000, "ftw": 0x10})
+
+    # MMX instructions, EMMS and callee stubs leave the fields alone.
+    s.fn("env_callee", "c3 | ret")
+    s.fn("env_callee_fp", "c3 | ret", fp_ret=True)
+    f = s.fn("env_fldenv_mmx_call", setup + load + """
+        0f 6f 46 60                     | movq mm0, qword ptr [esi + 0x60]
+        0f 77                           | emms
+        e8 {rel32:env_callee}           | call {env_callee}
+        @r: bf 00 01 00 30              | mov edi, 0x30000100
+        d9 37                           | fnstenv [edi]
+        c3                              | ret
+    """)
+    s.expect(f, kind=T_LEAVE, steps=16,
+             mem={0x30000400: image, 0x30000100: env_image(0x0A7F, 0x0000, 0xFFFF, 0x12345678, 0x7FF, 0x9ABCDEF0),
+                  STACK_TOP - 4: le32(f.at("@r"))})
+
+    f = s.fn("env_mmx", setup + """
+        @a: d9 e8               | fld1
+        0f 6f 06                | movq mm0, qword ptr [esi]
+        d9 37                   | fnstenv [edi]
+        0f 77                   | emms
+        d9 77 20                | fnstenv [edi + 0x20]
+        c3                      | ret
+    """)
+    s.expect(f, kind=T_LEAVE, steps=8,
+             mem={0x30000100: env_image(0x027F, 0, 0x1556, f.at("@a")), 0x30000120: env_image(0x027F, 0, 0xFFFF, f.at("@a"))},
+             fx={"fsw": 0, "ftw": 0})
+
+    f = s.fn("env_call_fp", """
+        bf 00 01 00 30                  | mov edi, 0x30000100
+        @a: d9 e8                       | fld1
+        e8 {rel32:env_callee_fp}        | call {env_callee_fp}
+        @r: bf 00 01 00 30              | mov edi, 0x30000100
+        d9 37                           | fnstenv [edi]
+        c3                              | ret
+    """)
+    for sd in (1, 2, 3, 4):
+        tag = 1 if stub_call_st0(sd, 0) == 0.0 else 0
+        s.expect(f, seed=sd, kind=T_LEAVE, a=SENTINEL, steps=6,
+                 mem={0x30000100: env_image(0x027F, 0x3000, 0x0FFF | (tag << 12), f.at("@a")),
+                      STACK_TOP - 4: le32(f.at("@r"))})
+
+    # Loading an image whose exception is unmasked makes it pending at once.
+    pending = """
+        c7 06 7b 02 ff ff               | mov dword ptr [esi], 0xffff027b
+        c7 46 04 04 00 ff ff            | mov dword ptr [esi + 4], 0xffff0004
+        c7 46 08 ff ff ff ff            | mov dword ptr [esi + 8], 0xffffffff
+        c7 46 0c 11 11 00 00            | mov dword ptr [esi + 0xc], 0x1111
+        c7 46 10 00 00 23 01            | mov dword ptr [esi + 0x10], 0x1230000
+        c7 46 14 22 22 00 00            | mov dword ptr [esi + 0x14], 0x2222
+        c7 46 18 00 00 00 00            | mov dword ptr [esi + 0x18], 0
+        d9 26                           | fldenv [esi]
+    """
+    pending_image = le32(0xFFFF027B, 0xFFFF0004, 0xFFFFFFFF, 0x1111, 0x1230000, 0x2222, 0)
+    f = s.fn("env_fldenv_pending", setup + pending + """
+        d9 37                           | fnstenv [edi]
+        d9 e8                           | fld1
+        c3                              | ret
+    """)
+    s.expect(f, kind=T_LEAVE, steps=13,
+             mem={0x30000400: pending_image, 0x30000100: env_image(0x027B, 0x8084, 0xFFFF, 0x1111, 0x123, 0x2222)},
+             fx={"fcw": 0x027F, "fsw": 0x3804, "ftw": 0x80})
+    f = s.fn("env_fldenv_raises", setup + pending + """
+        @w: d9 e8                       | fld1
+        c3                              | ret
+    """)
+    s.expect(f, kind=T_EXC, a=f.at("@w"), b=X_FP, steps=10, mem={0x30000400: pending_image},
+             fx={"fcw": 0x027B, "fsw": 0x8084, "ftw": 0})
+
+    # FNSAVE stores the registers too and reinitialises the FPU, fields included.
+    f = s.fn("env_fnsave", """
+        bf 00 01 00 30          | mov edi, 0x30000100
+        d9 e8                   | fld1
+        @z: d9 ee               | fldz
+        dd 37                   | fnsave dword ptr [edi]
+        d9 b7 80 00 00 00       | fnstenv [edi + 0x80]
+        @o: d9 e8               | fld1
+        d9 b7 a0 00 00 00       | fnstenv [edi + 0xa0]
+        c3                      | ret
+    """)
+    saved = env_image(0x027F, 0x3000, 0x1FFF, f.at("@z")) + bytes(10) + ST_ONE + bytes(60)
+    s.expect(f, kind=T_LEAVE, steps=8,
+             mem={0x30000100: saved, 0x30000180: env_image(0x037F, 0, 0xFFFF),
+                  0x300001A0: env_image(0x037F, 0x3800, 0x3FFF, f.at("@o"))},
+             fx={"fcw": 0x037F, "fsw": 0x3800, "ftw": 0x80})
+
+    f = s.fn("env_fninit", """
+        bf 00 01 00 30          | mov edi, 0x30000100
+        d9 e8                   | fld1
+        db e3                   | fninit
+        d9 37                   | fnstenv [edi]
+        c3                      | ret
+    """)
+    s.expect(f, kind=T_LEAVE, steps=5, mem={0x30000100: env_image(0x037F, 0, 0xFFFF)})
+
+    # FRSTOR loads the fields from the image, also after the program changed them.
+    f = s.fn("env_frstor", """
+        bf 00 01 00 30          | mov edi, 0x30000100
+        d9 e8                   | fld1
+        @z: d9 ee               | fldz
+        dd 37                   | fnsave dword ptr [edi]
+        dd 27                   | frstor dword ptr [edi]
+        d9 b7 80 00 00 00       | fnstenv [edi + 0x80]
+        c7 47 0c 22 22 11 11    | mov dword ptr [edi + 0xc], 0x11112222
+        c7 47 14 44 44 33 33    | mov dword ptr [edi + 0x14], 0x33334444
+        c7 47 10 00 00 ad fb    | mov dword ptr [edi + 0x10], 0xfbad0000
+        dd 27                   | frstor dword ptr [edi]
+        d9 b7 a0 00 00 00       | fnstenv [edi + 0xa0]
+        @s: d9 c0               | fld st(0)
+        d9 b7 c0 00 00 00       | fnstenv [edi + 0xc0]
+        c3                      | ret
+    """)
+    saved = bytearray(env_image(0x027F, 0x3000, 0x1FFF, f.at("@z")) + bytes(10) + ST_ONE + bytes(60))
+    saved[12:24] = le32(0x11112222, 0xFBAD0000, 0x33334444)
+    s.expect(f, kind=T_LEAVE, steps=14,
+             mem={0x30000100: bytes(saved), 0x30000180: env_image(0x027F, 0x3000, 0x1FFF, f.at("@z")),
+                  0x300001A0: env_image(0x027F, 0x3000, 0x1FFF, 0x11112222, 0x3AD, 0x33334444),
+                  0x300001C0: env_image(0x027F, 0x2800, 0x17FF, f.at("@s"), 0x3AD, 0x33334444)},
+             fx={"fcw": 0x027F, "fsw": 0x2800, "ftw": 0xE0})
+
+    # With an unmasked exception pending, the loading instructions raise it
+    # and the storing ones do not: they record it in the image.
+    pending_divide = setup + unmask(0x27B) + """
+        c7 46 10 00 00 00 00    | mov dword ptr [esi + 0x10], 0
+        d9 e8                   | fld1
+        @d: d8 76 10            | fdiv dword ptr [esi + 0x10]
+    """
+    for name, code, text in (("fldenv", "d9 26", "fldenv [esi]"), ("frstor", "dd 26", "frstor dword ptr [esi]")):
+        f = s.fn("env_pending_" + name, pending_divide + f"""
+            @f: {code}              | {text}
+            c3                      | ret
+        """)
+        s.expect(f, kind=T_EXC, a=f.at("@f"), b=X_FP, steps=7, fx={"fcw": 0x027B, "fsw": 0xB884, "ftw": 0x80})
+    f = s.fn("env_pending_fnsave", pending_divide + """
+        dd 37                   | fnsave dword ptr [edi]
+        d9 e8                   | fld1
+        c3                      | ret
+    """)
+    s.expect(f, kind=T_LEAVE, steps=10,
+             mem={0x30000100: env_image(0x027B, 0xB884, 0x3FFF, f.at("@d"), 0x076, 0x30000410) + ST_ONE + bytes(70),
+                  0x30000410: le32(0), 0x30000440: b"\x7b\x02"},
+             fx={"fcw": 0x037F, "fsw": 0x3800, "ftw": 0x80})
+
+    # Images that straddle a page.
+    f = s.fn("env_straddle", """
+        @a: d9 e8                       | fld1
+        d9 35 f0 0f 00 30               | fnstenv [0x30000ff0]
+        d9 25 f0 0f 00 30               | fldenv [0x30000ff0]
+        @b: d9 ee                       | fldz
+        dd 35 c0 2f 00 30               | fnsave dword ptr [0x30002fc0]
+        dd 25 c0 2f 00 30               | frstor dword ptr [0x30002fc0]
+        d9 35 00 50 00 30               | fnstenv [0x30005000]
+        c3                              | ret
+    """)
+    s.expect(f, kind=T_LEAVE, steps=8,
+             mem={0x30000FF0: env_image(0x027F, 0x3800, 0x3FFF, f.at("@a")),
+                  0x30002FC0: env_image(0x027F, 0x3000, 0x1FFF, f.at("@b")) + bytes(10) + ST_ONE + bytes(60),
+                  0x30005000: env_image(0x027F, 0x3000, 0x1FFF, f.at("@b"))},
+             fx={"fcw": 0x027F, "fsw": 0x3000, "ftw": 0xC0})
+
+    # The sequence of the image's pow(): save, call, restore, go on.
+    f = s.fn("real_pow_save_restore", """
+        d9 e8                   | fld1
+        d9 ee                   | fldz
+        83 ec 74                | sub esp, 0x74
+        8b cc                   | mov ecx, esp
+        51                      | push ecx
+        83 ec 10                | sub esp, 0x10
+        dd 1c 24                | fstp qword ptr [esp]
+        @p: dd 5c 24 08         | fstp qword ptr [esp + 8]
+        9b                      | wait
+        dd 71 08                | fnsave dword ptr [ecx + 8]
+        e8 {rel32:env_callee}   | call {env_callee}
+        @r: 83 c4 10            | add esp, 0x10
+        59                      | pop ecx
+        dd 61 08                | frstor dword ptr [ecx + 8]
+        d9 35 00 02 00 30       | fnstenv [0x30000200]
+        dd 01                   | fld qword ptr [ecx]
+        83 c4 74                | add esp, 0x74
+        c3                      | ret
+    """)
+    for sd in (1, 2, 3):
+        restored = env_image(0x027F, 0, 0xFFFF, f.at("@p"))
+        s.expect(f, seed=sd, kind=T_LEAVE, a=SENTINEL, steps=18,
+                 mem={STACK_TOP - 0x6C: restored + bytes(70) + ST_ONE, 0x30000200: restored,
+                      STACK_TOP - 0x78: le32(STACK_TOP - 0x74), STACK_TOP - 0x88: struct.pack("<dd", 0.0, 1.0),
+                      STACK_TOP - 0x8C: le32(f.at("@r"))})
+
+    # Faults. The image's last byte is checked first: with only the far page
+    # missing, that is the address reported. Nothing is stored and FNSAVE has
+    # not reinitialised anything.
+    for name, code, text, addr in (
+            ("fnstenv_far_page", "d9 35 f0 ff ff 5f", "fnstenv [0x5ffffff0]", 0x6000000B),
+            ("fnsave_far_page", "dd 35 c0 ff ff 5f", "fnsave dword ptr [0x5fffffc0]", 0x6000002B),
+            ("fldenv_far_page", "d9 25 f0 ff ff 5f", "fldenv [0x5ffffff0]", 0x6000000B),
+            ("frstor_far_page", "dd 25 c0 ff ff 5f", "frstor dword ptr [0x5fffffc0]", 0x6000002B),
+            ("fnstenv_one_over", "d9 35 e5 ff ff 5f", "fnstenv [0x5fffffe5]", 0x60000000),
+            ("fnstenv_near_page", "d9 35 f0 ff ff 1f", "fnstenv [0x1ffffff0]", 0x1FFFFFF0),
+            ("fnsave_near_page", "dd 35 c0 ff ff 1f", "fnsave dword ptr [0x1fffffc0]", 0x1FFFFFC0),
+            ("fldenv_near_page", "d9 25 f0 ff ff 1f", "fldenv [0x1ffffff0]", 0x1FFFFFF0),
+            ("frstor_near_page", "dd 25 c0 ff ff 1f", "frstor dword ptr [0x1fffffc0]", 0x1FFFFFC0),
+            ("fnstenv_both_pages", "d9 35 f0 ff ff 6f", "fnstenv [0x6ffffff0]", 0x6FFFFFF0),
+            ("fnsave_both_pages", "dd 35 c0 ff ff 6f", "fnsave dword ptr [0x6fffffc0]", 0x6FFFFFC0),
+            ("fldenv_both_pages", "d9 25 f0 ff ff 6f", "fldenv [0x6ffffff0]", 0x6FFFFFF0),
+            ("frstor_both_pages", "dd 25 c0 ff ff 6f", "frstor dword ptr [0x6fffffc0]", 0x6FFFFFC0),
+            ("fnstenv_one_page", "d9 35 00 00 00 70", "fnstenv [0x70000000]", 0x70000000)):
+        f = s.fn("env_fault_" + name, f"""
+            d9 e8           | fld1
+            @f: {code}      | {text}
+            c3              | ret
+        """)
+        s.expect(f, kind=T_FAULT, a=f.at("@f"), b=addr, steps=1, mem={}, fx={"fcw": 0x027F, "fsw": 0x3800, "ftw": 0x80})
+    f = s.fn("env_fits", """
+        @a: d9 e8               | fld1
+        d9 35 e4 ff ff 5f       | fnstenv [0x5fffffe4]
+        c3                      | ret
+    """)
+    s.expect(f, kind=T_LEAVE, steps=3, mem={0x5FFFFFE4: env_image(0x027F, 0x3800, 0x3FFF, f.at("@a"))})
+    return s
+
+
+# Encodings the lifter must refuse: (bytes, why the CPU or the model does not take them as translated).
+UNTRANSLATED_FORMS = (
+    ("66 d9 37", "FNSTENV with the 14-byte image"),
+    ("66 dd 37", "FNSAVE with the 94-byte image"),
+    ("66 d9 27", "FLDENV with the 14-byte image"),
+    ("66 dd 27", "FRSTOR with the 94-byte image"),
+    ("0f ae 07", "FXSAVE"),
+    ("c5 fc 77", "VZEROALL"),
+    ("66 c5 fe 6f 00", "operand-size prefix before VEX"),
+    ("f3 c5 fe 6f 00", "repeat prefix before VEX"),
+    ("c4 c1 7e 6f 00", "VEX.B set"),
+    ("c5 fd d7 e0", "VPMOVMSKB into ESP"),
+    ("c5 fd fe c1", "VPADDD: outside the translated set"),
+    ("c5 fd 6f c1", "VMOVDQA: outside the translated set"),
+    ("c5 fc 28 00", "VMOVAPS: outside the translated set"),
+    ("c4 e2 7d 18 00", "VBROADCASTSS: outside the translated set"),
+    ("c4 e2 71 f7 c2", "SHLX: VEX-encoded general-register instruction"),
+)
+
+
+def check_untranslated_forms(c: Checker) -> None:
+    """Each form above must come out of the lifter as unsupported, and mark its function as VEX code where it is."""
+    md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_32)
+    md.detail = True
+    for hexbytes, what in UNTRANSLATED_FORMS:
+        code = bytes.fromhex(hexbytes.replace(" ", "")) + b"\xc3"
+        insns = list(md.disasm(code, IMAGE_BASE + 0x1000))
+        if not c.ok(f"untranslated form {what}: decodes as one instruction", len(insns) == 2 and insns[1].mnemonic == "ret"):
+            continue
+        fn = Function(addr=IMAGE_BASE + 0x1000, name="probe", ranges=((IMAGE_BASE + 0x1000, IMAGE_BASE + 0x1000 + len(code)),),
+                      sha256="", pop_bytes=0, fp_ret=False)
+        meta = meta_mod.Meta(fn=fn, insns=insns, features=meta_mod.features_of(insns))
+        lifted = lifter_mod.lift_function(meta)
+        c.eq(f"untranslated form {what} ({hexbytes}): reported unsupported", [u[0] for u in lifted.unsupported], [fn.addr])
+        c.ok(f"untranslated form {what}: the function body stops there", "LIFT_UNSUPPORTED" in lifted.code)
+
+
 def build_noenv_suite() -> Suite:
     """Without an environment file there is no TEB page and nothing is foreign."""
     s = Suite("noenv")
@@ -1587,16 +2419,37 @@ def build_noenv_suite() -> Suite:
     return s
 
 
+ENV_THUNKS = frozenset(("lx_d921", "lx_d931", "lx_dd21", "lx_dd31"))  # fldenv, fnstenv, frstor, fnsave at [rcx]
+
+
+def is_new_state_thunk(name: str) -> bool:
+    """A thunk around a VEX-encoded or an x87 environment instruction."""
+    return name.startswith("lv_") or name in ENV_THUNKS
+
+
+def suite_thunks(c: Checker, suite: Suite) -> set[str]:
+    """Names of the thunks the lifter makes for a suite's functions. A thunk is
+    named after its bytes, so equal names are the same host code."""
+    suite.synth.finish(c)
+    names: set[str] = set()
+    with suite.synth.installed() as meta_for:
+        for f in suite.synth.fns.values():
+            names.update(lifter_mod.lift_function(meta_for(f.addr)).thunks)
+    return names
+
+
 def stage_synthetic(c: Checker, args, report: dict) -> None:
     WORK.mkdir(parents=True, exist_ok=True)
     n_cases = 0
-    for build, with_env in ((build_core_suite, True), (build_fp_suite, True), (build_noenv_suite, False)):
+    for build, with_env in ((build_core_suite, True), (build_fp_suite, True), (build_avx_suite, True),
+                            (build_x87env_suite, True), (build_noenv_suite, False)):
         suite = build()
         env = WORK / f"{suite.synth.name}.env"
         teb = write_env(env, len(suite.synth.buf)) if with_env else None
         suite.run(c, env if with_env else None, teb)
         n_cases += len(suite.cases)
         print(f"  {suite.synth.name}: {len(suite.synth.fns)} functions, {len(suite.cases)} trials")
+    check_untranslated_forms(c)
     report["synthetic_trials"] = n_cases
 
 
@@ -1682,6 +2535,16 @@ def stage_real(c: Checker, args, report: dict) -> None:
     print(f"  inventory: {len(functions)} functions, {n_insn} instructions lifted in {seconds:.1f}s; "
           f"{clean} ({100.0 * clean / len(functions):.3f}%) fully translated")
     print(f"  not translated: {dict(hist.most_common())}")
+
+    # Seeded trials rarely reach the image's VEX-encoded and x87 environment
+    # instructions (they sit behind CPU-feature globals and special operands),
+    # so each of their thunks must be one that a synthetic case runs.
+    in_image = {name for name in thunks if is_new_state_thunk(name)}
+    in_suites = suite_thunks(c, build_avx_suite()) | suite_thunks(c, build_x87env_suite())
+    c.eq("real: VEX and environment thunks of the image that no synthetic case runs", sorted(in_image - in_suites), [])
+    report["population"]["vex_and_environment_thunks"] = sorted(in_image)
+    print(f"  VEX and environment thunks of the image: {len(in_image)}, all in the synthetic suites: "
+          f"{in_image <= in_suites}")
 
 
 STAGES = {"flags": stage_flags, "vectors": stage_vectors, "synthetic": stage_synthetic, "real": stage_real}

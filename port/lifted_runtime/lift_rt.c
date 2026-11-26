@@ -4,6 +4,7 @@
 #include "lift_rt.h"
 
 #include <immintrin.h>
+#include <intrin.h>
 #include <malloc.h>
 #include <stdlib.h>
 #include <string.h>
@@ -311,6 +312,14 @@ uint8_t *lift_mptr(lift_ctx *c, uint32_t addr, uint32_t len) {
 uint8_t *lift_mptr_a16(lift_ctx *c, uint32_t addr, uint32_t len) {
     if ((addr & 15u) != 0u) {
         lift_fault_gp(c);
+    }
+    return lift_mptr(c, addr, len);
+}
+
+uint8_t *lift_mptr_env(lift_ctx *c, uint32_t addr, uint32_t len) {
+    uint32_t fault_addr;
+    if (lm_env_access_fault(&c->env, addr, len, &fault_addr)) {
+        lift_fault(c, fault_addr);
     }
     return lift_mptr(c, addr, len);
 }
@@ -988,6 +997,36 @@ void lift_cmps(lift_ctx *c, uint32_t size, uint32_t rep, uint32_t seg_base) {
     }
 }
 
+/* ---- x87 last-instruction state ------------------------------------------------------------ */
+
+void lift_x87_track(lift_ctx *c, uint32_t fop, uint32_t has_mem, uint32_t fdp) {
+    __declspec(align(16)) uint8_t area[LM_FX_SIZE];
+    c->x87_fip = c->eip;
+    /* An x87 instruction other than a control instruction only runs with no
+     * unmasked exception pending, so a summary bit that is set now was set by
+     * this one. */
+    _fxsave64(area);
+    if ((lm_get16(area + LM_FX_FSW) & 0x80u) != 0u) {
+        c->x87_fop = fop;
+        if (has_mem) {
+            c->x87_fdp = fdp;
+        }
+    }
+}
+
+void lift_x87_env_stored(lift_ctx *c, uint8_t *image, uint32_t reinit) {
+    lm_env_put_pointers(image, c->x87_fip, c->x87_fop, c->x87_fdp);
+    if (reinit) {
+        c->x87_fip = c->x87_fdp = c->x87_fop = 0u;
+    }
+}
+
+void lift_x87_env_loaded(lift_ctx *c, const uint8_t *image) {
+    c->x87_fip = lm_get32(image + LM_ENV_FIP);
+    c->x87_fop = (lm_get32(image + LM_ENV_FCS_FOP) >> 16) & 0x7ffu;
+    c->x87_fdp = lm_get32(image + LM_ENV_FDP);
+}
+
 /* ---- events ----------------------------------------------------------------------------- */
 
 /* Trace lines have the same text as the reference debugger's, so the two
@@ -1079,6 +1118,9 @@ void lift_leave(lift_ctx *c) {
     }
     fx_capture(c);
     lm_hash_call(&c->hash, target, site, c->r, eflags, c->fx, stack);
+    if (c->features & LM_F_YMM) {
+        lm_hash_ymm_hi(&c->hash, c->ymm_hi[0]);
+    }
     if (c->trace != NULL) {
         lm_hash fxh;
         lm_hash_init(&fxh);
@@ -1088,6 +1130,11 @@ void lift_leave(lift_ctx *c) {
         fprintf(c->trace, " fx=%016llx stack=", (unsigned long long)fxh.h);
         for (i = 0u; i < LM_CALL_STACK_WORDS; ++i) {
             fprintf(c->trace, i == 0u ? "%08x" : ",%08x", stack[i]);
+        }
+        if (c->features & LM_F_YMM) {
+            lm_hash_init(&fxh);
+            lm_hash_bytes(&fxh, c->ymm_hi[0], LM_YMM_HI_SIZE);
+            fprintf(c->trace, " ymmh=%016llx", (unsigned long long)fxh.h);
         }
         fputc('\n', c->trace);
     }
@@ -1350,9 +1397,35 @@ void lift_set_env(lift_ctx *c, uint32_t fs_base, const uint8_t *teb_page, const 
     }
 }
 
+/* VEX-encoded thunks and the YMM state need AVX2 and a system that keeps the
+ * upper halves; on any other host they would end trials with an
+ * illegal-instruction terminal that says nothing about the function. */
+static void require_avx2(void) {
+    int regs[4];
+    __cpuid(regs, 0);
+    if (regs[0] >= 7) {
+        __cpuid(regs, 1);
+        if ((regs[2] & (1 << 27)) != 0 && (regs[2] & (1 << 28)) != 0 && (_xgetbv(0u) & 6u) == 6u) {
+            __cpuidex(regs, 7, 0);
+            if ((regs[1] & (1 << 5)) != 0) {
+                return;
+            }
+        }
+    }
+    fprintf(stderr, "lift_rt: VEX-encoded instructions need a host with AVX2 and YMM state enabled\n");
+    exit(3);
+}
+
 void lift_set_thunks(lift_ctx *c, const lift_thunk_desc *thunks, uint32_t n) {
+    uint32_t i;
     c->thunks = thunks;
     c->n_thunks = n;
+    for (i = 0u; i < n; ++i) {
+        if (thunks[i].flags & LIFT_TF_YMM) {
+            require_avx2();
+            break;
+        }
+    }
 }
 
 void lift_set_function(lift_ctx *c, const lift_range *ranges, uint32_t n_ranges, const lift_callsite *calls,
@@ -1361,6 +1434,25 @@ void lift_set_function(lift_ctx *c, const lift_range *ranges, uint32_t n_ranges,
     c->n_ranges = n_ranges;
     c->calls = calls;
     c->n_calls = n_calls;
+}
+
+void lift_set_features(lift_ctx *c, uint32_t features) {
+    if (features & LM_F_YMM) {
+        require_avx2();
+    }
+    c->features = features;
+}
+
+/* Trial-start values of the state that lies outside the FXSAVE image's hashed fields. */
+static void init_extended_state(lift_ctx *c) {
+    c->x87_fip = lm_get32(c->fx + LM_FX_FIP);
+    c->x87_fdp = lm_get32(c->fx + LM_FX_FDP);
+    c->x87_fop = lm_get16(c->fx + LM_FX_FOP);
+    if (c->features & LM_F_YMM) {
+        lm_init_ymm_hi(c->seed, c->ymm_hi[0]);
+    } else {
+        memset(c->ymm_hi, 0, sizeof c->ymm_hi);
+    }
 }
 
 static int cmp_u32(const void *a, const void *b) {
@@ -1440,6 +1532,7 @@ void lift_run_trial(lift_ctx *c, lift_fn fn, uint32_t entry, uint32_t seed, uint
         ((_JUMP_BUFFER *)c->jb)->Frame = 0u;
         lm_init_fx(seed, c->fx);
         memcpy(c->xmm, c->fx + LM_FX_XMM, sizeof c->xmm);
+        init_extended_state(c);
         c->in_trial = 1u;
         _mm_setcsr(lm_get32(c->fx + LM_FX_MXCSR));
         x87_load(c->fx);
@@ -1450,11 +1543,17 @@ void lift_run_trial(lift_ctx *c, lift_fn fn, uint32_t entry, uint32_t seed, uint
 
     if (c->status == LM_S_OK) {
         lm_hash_terminal(&c->hash, c->tkind, c->ta, c->tb, c->r, c->df ? LM_EFLAGS_DF : 0u, c->fx);
+        if (c->features & LM_F_YMM) {
+            lm_hash_ymm_hi(&c->hash, c->ymm_hi[0]);
+        }
         if (c->trace != NULL) {
             fprintf(c->trace, "term kind=%u a=%08x b=%08x", c->tkind, c->ta, c->tb);
             trace_regs(c->trace, c);
             fputc('\n', c->trace);
             trace_fx(c->trace, c->fx);
+            for (i = 0u; (c->features & LM_F_YMM) && i < 8u; ++i) {
+                trace_hex(c->trace, "ymmh", i, c->ymm_hi[i], 16u);
+            }
         }
         if (hash_memory(c)) {
             /* The trial rewrote instructions of the function itself. The

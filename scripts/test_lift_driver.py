@@ -223,5 +223,50 @@ class TraceTest(unittest.TestCase):
         self.assertEqual(driver.coverage_bucket(0, 0), "100%")
 
 
+@unittest.skipIf(bv is None, f"lifted-tier modules unavailable: {IMPORT_ERROR}")
+class FeaturesTest(unittest.TestCase):
+    """The per-function model features (LM_F_* in lift_model.h) and their job line."""
+
+    @staticmethod
+    def features(code: str) -> int:
+        import capstone
+        import meta
+        md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_32)
+        md.detail = True
+        return meta.features_of(list(md.disasm(bytes.fromhex(code), 0x10001000)))
+
+    def test_vex_code_makes_the_ymm_state_part_of_the_trial(self) -> None:
+        self.assertEqual(self.features("c5 fe 6f 00 c3"), 1)                 # vmovdqu ymm0, [eax]
+        self.assertEqual(self.features("c4 e3 fd 00 c8 1b c3"), 1)           # vpermq ymm1, ymm0, 0x1b
+        self.assertEqual(self.features("90 c5 f8 77 c3"), 1)                 # vzeroupper
+        self.assertEqual(self.features("64 c5 fe 6f 05 00 07 00 00 c3"), 1)  # behind a segment prefix
+        self.assertEqual(self.features("c4 00 c5 00 c3"), 0)                 # les and lds share the first byte
+        self.assertEqual(self.features("0f 28 c1 66 0f ef c0 c3"), 0)        # legacy SSE cannot reach the upper halves
+
+    def test_storing_an_environment_image_is_a_feature(self) -> None:
+        self.assertEqual(self.features("d9 30 c3"), 2)        # fnstenv [eax]
+        self.assertEqual(self.features("dd 30 c3"), 2)        # fnsave [eax]
+        self.assertEqual(self.features("d9 20 dd 20 c3"), 0)  # fldenv, frstor: nothing shows what they loaded
+        self.assertEqual(self.features("d9 e8 d9 38 c3"), 0)  # fld1; fnstcw [eax]
+        self.assertEqual(self.features("c5 f8 77 d9 30 c3"), 3)
+
+    def test_features_line_follows_the_function_line(self) -> None:
+        import meta
+        from image import Function
+        fn = Function(addr=0x10001000, name="f", ranges=((0x10001000, 0x10001010),), sha256="", pop_bytes=0, fp_ret=False)
+        self.assertEqual(meta.job_lines(meta.Meta(fn=fn, insns=[], features=3), [(5, 0, 0)]),
+                         ["F 10001000 1 0 0 0", "M 3", "R 10001000 10001010", "T 5 0 0", "E"])
+        self.assertEqual(meta.job_lines(meta.Meta(fn=fn, insns=[]), [(5, 0, 0)]),
+                         ["F 10001000 1 0 0 0", "R 10001000 10001010", "T 5 0 0", "E"])
+
+    def test_features_line_survives_new_trials(self) -> None:
+        job = ("F 10001000 1 0 0 0\nM 1\nR 10001000 10001010\nT 5 0 0\nE\n"
+               "F 10002000 1 0 0 0\nR 10002000 10002004\nT 7 0 0\nE\n")
+        heads = bv.split_jobs(job)
+        self.assertEqual(bv.job_text(heads, {0x10001000: [(5, 0, 0)], 0x10002000: [(7, 0, 0)]}), job)
+        self.assertEqual(bv.job_text(heads, {0x10001000: [(5, 1, 4000)], 0x10002000: []}),
+                         "F 10001000 1 0 0 0\nM 1\nR 10001000 10001010\nT 5 1 4000\nE\n")
+
+
 if __name__ == "__main__":
     unittest.main()
