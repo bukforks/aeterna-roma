@@ -484,4 +484,236 @@ static inline void lm_hash_mem_end(lm_hash *s, uint32_t count) {
     lm_hash_u32(s, count);
 }
 
+/* ---- per-trial input overrides ---------------------------------------------
+ * A trial is a seed and an optional list of overrides. An override replaces
+ * one input the seed would decide: an initial register, flag or x87/SSE
+ * value, an initial memory dword, or what one stub leaves behind. Overrides
+ * are inputs only: the trial runs and is compared like any other. They apply
+ * in list order, so where two overrides name the same input the later one
+ * wins. A trial without overrides is exactly the trial of its seed. */
+
+#define LM_OVR_MAX 1024u /* overrides in one trial */
+
+enum {
+    LM_OVR_REG = 1,   /* a = general register (LM_EAX..LM_EDI); v = its initial value */
+    LM_OVR_MEM = 2,   /* a = address; v = the dword there before the trial (little-endian, any
+                         alignment; see lm_ovr_mem_valid) */
+    LM_OVR_CALL = 3,  /* a = stub event index n; b = LM_OVC_*; what the call stub leaves when
+                         event n is a call event */
+    LM_OVR_INSN = 4,  /* a = stub event index n; b = 0..3 for EAX, EBX, ECX, EDX of
+                         lm_stub_insn_regs when event n is a stubbed instruction */
+    LM_OVR_XMM = 5,   /* a = dword index 0..31 into XMM0..XMM7; v = its initial value */
+    LM_OVR_ST = 6,    /* a = x87 register 0..7 (ST(a) at entry, TOP = 0); b = LM_OVP_*; the
+                         register is not empty at entry and that part of it is v */
+    LM_OVR_FLAGS = 7, /* v = initial EFLAGS; only the bits of LM_EFLAGS_OVR are taken */
+};
+
+/* LM_OVR_CALL parts: the three registers, then the 80-bit value a
+ * floating-point stub pushes (parts not named keep lm_stub_call_st0's). */
+enum { LM_OVC_EAX = 0, LM_OVC_ECX = 1, LM_OVC_EDX = 2, LM_OVC_ST0_LO = 3, LM_OVC_ST0_HI = 4, LM_OVC_ST0_EXP = 5 };
+/* Parts of an 80-bit x87 value: significand bits 31..0 and 63..32, then sign and exponent (16 bits). */
+enum { LM_OVP_LO = 0, LM_OVP_HI = 1, LM_OVP_EXP = 2 };
+
+#define LM_EFLAGS_OVR 0x00000cd5u /* CF PF AF ZF SF DF OF */
+
+typedef struct lm_override {
+    uint32_t kind; /* LM_OVR_* */
+    uint32_t a, b; /* which input; b is 0 where the kind has no second index */
+    uint32_t v;    /* value */
+} lm_override;
+
+/* Job-file letter of a kind ('r', 'm', 'c', 'i', 'x', 's', 'f'), and back; 0 when unknown. */
+static inline uint32_t lm_ovr_kind(int letter) {
+    static const char letters[] = "?rmcixsf";
+    uint32_t k;
+    for (k = LM_OVR_REG; k <= LM_OVR_FLAGS; ++k) {
+        if (letters[k] == letter) {
+            return k;
+        }
+    }
+    return 0u;
+}
+
+static inline int lm_ovr_letter(uint32_t kind) {
+    return kind >= LM_OVR_REG && kind <= LM_OVR_FLAGS ? "?rmcixsf"[kind] : 0;
+}
+
+/* Index ranges of one override. A job file with an override that fails this is malformed. */
+static inline int lm_ovr_wellformed(const lm_override *o) {
+    switch (o->kind) {
+    case LM_OVR_REG:
+        return o->a < LM_GPR_COUNT && o->b == 0u;
+    case LM_OVR_MEM:
+        return o->b == 0u;
+    case LM_OVR_CALL:
+        return o->b <= LM_OVC_ST0_EXP && (o->b != LM_OVC_ST0_EXP || o->v <= 0xffffu);
+    case LM_OVR_INSN:
+        return o->b <= 3u;
+    case LM_OVR_XMM:
+        return o->a < 32u && o->b == 0u;
+    case LM_OVR_ST:
+        return o->a < 8u && o->b <= LM_OVP_EXP && (o->b != LM_OVP_EXP || o->v <= 0xffffu);
+    case LM_OVR_FLAGS:
+        return o->a == 0u && o->b == 0u;
+    default:
+        return 0;
+    }
+}
+
+/* A memory override may only name bytes of arena and image pages. Each side
+ * also refuses one that touches a page holding part of the body of the
+ * function under test (the reference shows those pages through its exec
+ * view). A trial with an override that is refused is not run: its status is
+ * LM_S_HARNESS on both sides. */
+static inline int lm_ovr_mem_valid(const lm_env *env, uint32_t addr) {
+    uint32_t i;
+    for (i = 0u; i < 4u; i += 3u) {
+        uint32_t page = (addr + i) & ~(LM_PAGE - 1u);
+        if ((uint32_t)(page - LM_IMAGE_BASE) >= env->image_size &&
+            (uint32_t)(page - LM_ARENA_LO) >= (LM_ARENA_HI - LM_ARENA_LO)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static inline void lm_hash_ovr_list(lm_hash *s, const lm_override *o, uint32_t n) {
+    uint32_t i;
+    lm_hash_u32(s, n);
+    for (i = 0u; i < n; ++i) {
+        lm_hash_u32(s, o[i].kind);
+        lm_hash_u32(s, o[i].a);
+        lm_hash_u32(s, o[i].b);
+        lm_hash_u32(s, o[i].v);
+    }
+}
+
+/* Identity of an override list: with the seed it names the trial in result,
+ * coverage and trace lines. Only printed for a list that is not empty. */
+static inline uint64_t lm_ovr_id(const lm_override *o, uint32_t n) {
+    lm_hash s;
+    lm_hash_init(&s);
+    lm_hash_ovr_list(&s, o, n);
+    return s.h;
+}
+
+/* First record of the digest of a trial that has overrides (a trial without
+ * them has no such record, so its digest is the one of its seed alone): the
+ * list as given, then the initial machine state after lm_ovr_init_gpr,
+ * lm_ovr_init_eflags and lm_ovr_init_fx were applied to it. */
+static inline void lm_hash_overrides(lm_hash *s, const lm_override *o, uint32_t n, const uint32_t r[LM_GPR_COUNT],
+                                     uint32_t eflags, const uint8_t fx[LM_FX_SIZE]) {
+    lm_hash_u32(s, 0x4fu);
+    lm_hash_ovr_list(s, o, n);
+    lm_hash_state(s, r, eflags, fx);
+}
+
+/* Initial general registers: after lm_init_gpr. */
+static inline void lm_ovr_init_gpr(const lm_override *o, uint32_t n, uint32_t r[LM_GPR_COUNT]) {
+    uint32_t i;
+    for (i = 0u; i < n; ++i) {
+        if (o[i].kind == LM_OVR_REG) {
+            r[o[i].a] = o[i].v;
+        }
+    }
+}
+
+/* Initial EFLAGS: pass LM_EFLAGS_INIT. */
+static inline uint32_t lm_ovr_init_eflags(const lm_override *o, uint32_t n, uint32_t eflags) {
+    uint32_t i;
+    for (i = 0u; i < n; ++i) {
+        if (o[i].kind == LM_OVR_FLAGS) {
+            eflags = (eflags & ~LM_EFLAGS_OVR) | (o[i].v & LM_EFLAGS_OVR);
+        }
+    }
+    return eflags;
+}
+
+static inline void lm_ovr_put_x87(uint8_t value[10], uint32_t part, uint32_t v) {
+    if (part == LM_OVP_LO) {
+        lm_put32(value, v);
+    } else if (part == LM_OVP_HI) {
+        lm_put32(value + 4u, v);
+    } else {
+        lm_put16(value + 8u, v);
+    }
+}
+
+/* Initial x87/SSE state: after lm_init_fx. The x87 stack top is 0 at entry,
+ * so ST(a) is physical register a and tag bit a marks it as in use. */
+static inline void lm_ovr_init_fx(const lm_override *o, uint32_t n, uint8_t fx[LM_FX_SIZE]) {
+    uint32_t i;
+    for (i = 0u; i < n; ++i) {
+        if (o[i].kind == LM_OVR_XMM) {
+            lm_put32(fx + LM_FX_XMM + 4u * o[i].a, o[i].v);
+        } else if (o[i].kind == LM_OVR_ST) {
+            lm_ovr_put_x87(fx + LM_FX_ST + 16u * o[i].a, o[i].b, o[i].v);
+            fx[LM_FX_FTW] = (uint8_t)(fx[LM_FX_FTW] | (1u << o[i].a));
+        }
+    }
+}
+
+/* Pristine contents of the page at page_addr: after lm_fill_page or the image
+ * bytes were put into `page`. Both sides call this whenever they produce a
+ * page's pristine contents, so an override takes effect when its page
+ * materialises and its bytes are not differences in the memory record.
+ * Returns nonzero when the page holds a byte of an override. */
+static inline int lm_ovr_page(const lm_override *o, uint32_t n, uint32_t page_addr, uint8_t page[LM_PAGE]) {
+    uint32_t i, k;
+    int hit = 0;
+    for (i = 0u; i < n; ++i) {
+        if (o[i].kind != LM_OVR_MEM) {
+            continue;
+        }
+        for (k = 0u; k < 4u; ++k) {
+            uint32_t off = o[i].a + k - page_addr;
+            if (off < LM_PAGE) {
+                page[off] = (uint8_t)(o[i].v >> (8u * k));
+                hit = 1;
+            }
+        }
+    }
+    return hit;
+}
+
+/* Call stub of event stub_n: after lm_stub_call_regs. */
+static inline void lm_ovr_call_regs(const lm_override *o, uint32_t n, uint32_t stub_n, uint32_t *eax, uint32_t *ecx,
+                                    uint32_t *edx) {
+    uint32_t i;
+    for (i = 0u; i < n; ++i) {
+        if (o[i].kind == LM_OVR_CALL && o[i].a == stub_n) {
+            if (o[i].b == LM_OVC_EAX) {
+                *eax = o[i].v;
+            } else if (o[i].b == LM_OVC_ECX) {
+                *ecx = o[i].v;
+            } else if (o[i].b == LM_OVC_EDX) {
+                *edx = o[i].v;
+            }
+        }
+    }
+}
+
+/* Value a floating-point call stub pushes for event stub_n: lm_stub_call_st0
+ * with the overridden parts replaced. */
+static inline void lm_ovr_call_st0(const lm_override *o, uint32_t n, uint32_t seed, uint32_t stub_n,
+                                   uint8_t value[10]) {
+    uint32_t i;
+    memcpy(value, lm_stub_call_st0(seed, stub_n), 10u);
+    for (i = 0u; i < n; ++i) {
+        if (o[i].kind == LM_OVR_CALL && o[i].a == stub_n && o[i].b >= LM_OVC_ST0_LO) {
+            lm_ovr_put_x87(value, o[i].b - LM_OVC_ST0_LO, o[i].v);
+        }
+    }
+}
+
+/* Stubbed instruction of event stub_n: after lm_stub_insn_regs. */
+static inline void lm_ovr_insn_regs(const lm_override *o, uint32_t n, uint32_t stub_n, uint32_t out[4]) {
+    uint32_t i;
+    for (i = 0u; i < n; ++i) {
+        if (o[i].kind == LM_OVR_INSN && o[i].a == stub_n) {
+            out[o[i].b] = o[i].v;
+        }
+    }
+}
+
 #endif /* ROME2_LIFT_MODEL_H */

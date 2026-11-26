@@ -17,9 +17,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "lift"))
 try:
     import batch_verify as bv
     import driver
+    import meta
     from build_batch import FunctionInfo
 except ImportError as error:  # capstone is not installed everywhere
-    bv = driver = FunctionInfo = None
+    bv = driver = meta = FunctionInfo = None
     IMPORT_ERROR = str(error)
 else:
     IMPORT_ERROR = ""
@@ -147,10 +148,60 @@ class FilesTest(unittest.TestCase):
             self.assertEqual(got[(0x10001000, 5, 0)].record, (1, 0xDEAD, 0, "00000000000000aa", 0))
             self.assertEqual(got[(0x10001000, 6, 1)].status, bv.S_TIMEOUT)
             cov = Path(tmp) / "r.cov"
-            cov.write_text("T 10001000 5 0 9 3 0502\nF 10001000 10 3 0502\nT 10001000 6 0 0 0 \n", encoding="ascii")
+            cov.write_text("T 10001000 5 0 9 3 0502 4 7\nF 10001000 10 3 0502\nT 10001000 6 0 0 0 - 0 0\n",
+                           encoding="ascii")
             bitmaps = bv.read_coverage(cov)
             self.assertEqual(bitmaps[(0x10001000, 5, 0)], 0b10_0000_0101)
             self.assertEqual(bitmaps[(0x10001000, 6, 0)], 0)
+            row = bv.read_trial_coverage(cov)[(0x10001000, 5, 0)]
+            self.assertEqual((row.insns, row.events, row.pages, row.cost), (9, 4, 7, 11))
+
+    def test_a_trial_with_overrides_is_keyed_by_their_identity(self) -> None:
+        overrides = (("r", 6, 0, 0x30000400), ("m", 0x30000500, 0, 1))
+        ident = meta.override_id(overrides)
+        key = bv.trial_key(0x10001000, (5, 0, 0, overrides))
+        self.assertEqual(key, (0x10001000, 5, 0, ident))
+        self.assertEqual(bv.trial_key(0x10001000, (5, 0, 0)), (0x10001000, 5, 0))
+        self.assertEqual(bv.trial_key(0x10001000, (5, 0, 0, ())), (0x10001000, 5, 0))
+        self.assertNotEqual(ident, meta.override_id(overrides[::-1]))
+        self.assertNotEqual(ident, meta.override_id(overrides[:1]))
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "r.out"
+            out.write_text("10001000 5 0 0 1 dead 0 00000000000000aa 0\n"
+                           f"10001000 5 0 0 2 1234 0 00000000000000bb 0 {ident:016x}\n", encoding="ascii")
+            got = bv.read_results(out)
+            self.assertEqual(got[(0x10001000, 5, 0)].tkind, 1)
+            self.assertEqual(got[key].tkind, 2)
+            cov = Path(tmp) / "r.cov"
+            cov.write_text(f"T 10001000 5 0 9 3 0502 4 7\nT 10001000 5 0 2 1 0100 0 1 {ident:016x}\n", encoding="ascii")
+            self.assertEqual(bv.read_coverage(cov), {(0x10001000, 5, 0): 0x205, key: 1})
+
+    def test_job_text_with_overrides(self) -> None:
+        heads = bv.split_jobs(self.JOB)
+        text = bv.job_text(heads, {0x10002000: [(7, 0, 0, (("r", 6, 0, 0x30000400), ("c", 1, 2, 0xFFFFFFFF))),
+                                                (7, 0, 0)]})
+        self.assertEqual(text, "F 10002000 1 0 1 1\nR 10002000 10002004\nI 10002000 2 1\nW 10002004 10002010\n"
+                               "T 7 0 0\nP r 6 0 30000400\nP c 1 2 ffffffff\nT 7 0 0\nE\n")
+        # The lines of a function without its trials: P lines belong to the trials.
+        self.assertEqual(bv.split_jobs(text), {0x10002000: heads[0x10002000]})
+
+    def test_malformed_overrides_are_refused(self) -> None:
+        for bad in (("q", 0, 0, 0), ("r", 8, 0, 0), ("r", 0, 1, 0), ("c", 0, 6, 0), ("i", 0, 4, 0), ("x", 32, 0, 0),
+                    ("s", 0, 3, 0), ("s", 0, 2, 0x10000), ("c", 0, 5, 0x10000), ("f", 1, 0, 0), ("m", 1 << 32, 0, 0),
+                    ("m", 0, 0, 1 << 32)):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                meta.trial_lines((1, 0, 0, (bad,)))
+        with self.assertRaises(ValueError):
+            meta.trial_lines((1, 0, 0, (("r", 0, 0, 0),) * (meta.OVERRIDE_MAX + 1)))
+
+    def test_trial_tokens(self) -> None:
+        overrides = (("r", 6, 0, 0x30000400), ("c", 1, 2, 5), ("m", 0x5FF00004, 0, 0), ("f", 0, 0, 0x41))
+        self.assertEqual(meta.trial_token(17), "17")
+        self.assertEqual(meta.trial_token(17, overrides), "17/r6=30000400,c1.2=5,m5ff00004=0,f0=41")
+        self.assertEqual(meta.parse_trial_token("17"), (17, ()))
+        self.assertEqual(meta.parse_trial_token("17/r6=30000400,c1.2=5,m5ff00004=0,f0=41"), (17, overrides))
+        with self.assertRaises(ValueError):
+            meta.parse_trial_token("17/r9=0")
 
     def test_batch_key_depends_on_every_input(self) -> None:
         base = bv.batch_key("t", [1, 2], bv.Params())
@@ -158,6 +209,35 @@ class FilesTest(unittest.TestCase):
         self.assertNotEqual(base, bv.batch_key("u", [1, 2], bv.Params()))
         self.assertNotEqual(base, bv.batch_key("t", [1, 3], bv.Params()))
         self.assertNotEqual(base, bv.batch_key("t", [1, 2], bv.Params(seeds=8)))
+        self.assertNotEqual(base, bv.batch_key("t", [1, 2], bv.Params(explore_seeds=8)))
+        # A replay is another batch than an exploring run, and so is one of other trials.
+        replay = bv.batch_key("t", [1, 2], bv.Params(), {})
+        named = bv.batch_key("t", [1, 2], bv.Params(), {1: [(16, ())]})
+        self.assertEqual(len({base, replay, named, bv.batch_key("t", [1, 2], bv.Params(), {2: [(16, ())]}),
+                              bv.batch_key("t", [1, 2], bv.Params(), {1: [(16, (("r", 0, 0, 1),))]})}), 5)
+
+
+@unittest.skipIf(bv is None, f"lifted-tier modules unavailable: {IMPORT_ERROR}")
+class ChooseTest(unittest.TestCase):
+    """Greedy choice of extra trials: candidates map a coverage bitmap to (cost, token)."""
+
+    def test_largest_gain_first_and_nothing_without_gain(self) -> None:
+        candidates = {0b0111_0000: (5, (20, ())), 0b0011_1111: (5, (21, ())), 0b0000_0011: (1, (22, ()))}
+        # Bits 0 and 1 are covered already: 21 adds four, then 20 adds one, 22 adds nothing.
+        self.assertEqual(bv.choose_trials(candidates, 0b11, 8), [(21, ()), (20, ())])
+
+    def test_equal_gain_goes_to_the_cheaper_then_the_lower_token(self) -> None:
+        self.assertEqual(bv.choose_trials({0b0011: (9, (20, ())), 0b1100: (2, (30, ()))}, 0, 1), [(30, ())])
+        self.assertEqual(bv.choose_trials({0b0011: (2, (40, ())), 0b1100: (2, (30, ()))}, 0, 1), [(30, ())])
+
+    def test_the_limit_bounds_the_choice(self) -> None:
+        candidates = {1 << k: (1, (k, ())) for k in range(10)}
+        self.assertEqual(bv.choose_trials(candidates, 0, 3), [(0, ()), (1, ()), (2, ())])
+        self.assertEqual(bv.choose_trials(candidates, 0, 0), [])
+        self.assertEqual(bv.choose_trials(candidates, (1 << 10) - 1, 3), [])
+
+    def test_a_chosen_trial_is_not_chosen_again(self) -> None:
+        self.assertEqual(bv.choose_trials({0b1: (1, (7, ()))}, 0, 5), [(7, ())])
 
 
 @unittest.skipIf(driver is None, f"lifted-tier modules unavailable: {IMPORT_ERROR}")

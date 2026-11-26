@@ -159,6 +159,9 @@ static void pristine_page(const lift_ctx *c, uint32_t page_addr, uint8_t out[LM_
     } else {
         memcpy(out, c->teb, LM_PAGE);
     }
+    if (c->n_ovr != 0u) {
+        lm_ovr_page(c->ovr, c->n_ovr, page_addr, out);
+    }
 }
 
 static uint8_t *pool_page(lift_ctx *c, uint32_t index) {
@@ -1139,9 +1142,12 @@ void lift_leave(lift_ctx *c) {
         fputc('\n', c->trace);
     }
     lm_stub_call_regs(c->seed, c->stub_n, &c->r[LM_EAX], &c->r[LM_ECX], &c->r[LM_EDX]);
+    lm_ovr_call_regs(c->ovr, c->n_ovr, c->stub_n, &c->r[LM_EAX], &c->r[LM_ECX], &c->r[LM_EDX]);
     c->r[LM_ESP] = esp + 4u + cs->pop_bytes;
     if (cs->fp_ret) {
-        lm_fx_push(c->fx, lm_stub_call_st0(c->seed, c->stub_n));
+        uint8_t st0[10];
+        lm_ovr_call_st0(c->ovr, c->n_ovr, c->seed, c->stub_n, st0);
+        lm_fx_push(c->fx, st0);
         x87_load(c->fx);
     }
     c->eip = site;
@@ -1165,6 +1171,7 @@ void lift_stub_insn(lift_ctx *c, uint32_t kind) {
         fprintf(c->trace, "insn %u kind=%u addr=%08x\n", c->stub_n, kind, c->eip);
     }
     lm_stub_insn_regs(c->seed, c->stub_n, out);
+    lm_ovr_insn_regs(c->ovr, c->n_ovr, c->stub_n, out);
     c->r[LM_EAX] = out[0];
     c->r[LM_EDX] = out[3];
     if (kind == LM_INSN_CPUID) {
@@ -1455,6 +1462,34 @@ static void init_extended_state(lift_ctx *c) {
     }
 }
 
+void lift_set_overrides(lift_ctx *c, const lm_override *ovr, uint32_t n) {
+    c->ovr = ovr;
+    c->n_ovr = n;
+}
+
+/* Every memory override names arena or image bytes outside the pages that
+ * hold the body of the current function. */
+static int overrides_usable(const lift_ctx *c) {
+    uint32_t i, k, end;
+    for (i = 0u; i < c->n_ovr; ++i) {
+        if (c->ovr[i].kind != LM_OVR_MEM) {
+            continue;
+        }
+        if (!lm_ovr_mem_valid(&c->env, c->ovr[i].a)) {
+            return 0;
+        }
+        for (end = 0u; end < 4u; end += 3u) {
+            uint32_t page = (c->ovr[i].a + end) & ~PAGE_MASK;
+            for (k = 0u; k < c->n_ranges; ++k) {
+                if (c->ranges[k].lo < page + LM_PAGE && c->ranges[k].hi > page) {
+                    return 0;
+                }
+            }
+        }
+    }
+    return 1;
+}
+
 static int cmp_u32(const void *a, const void *b) {
     uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
     return (x > y) - (x < y);
@@ -1500,11 +1535,19 @@ static int hash_memory(lift_ctx *c) {
 void lift_run_trial(lift_ctx *c, lift_fn fn, uint32_t entry, uint32_t seed, uint32_t mode, uint64_t budget,
                     uint8_t *cov, lift_result *out) {
     uint32_t i;
+    uint32_t eflags = lm_ovr_init_eflags(c->ovr, c->n_ovr, LM_EFLAGS_INIT);
 
     lm_init_gpr(seed, c->r);
+    lm_ovr_init_gpr(c->ovr, c->n_ovr, c->r);
     c->eip = entry;
-    c->cf = c->pf = c->af = c->zf = c->sf = c->of = c->df = 0u;
-    c->eflags_other = LM_EFLAGS_INIT & ~EFLAGS_MODELLED;
+    c->cf = (uint8_t)(eflags & 1u);
+    c->pf = (uint8_t)((eflags >> 2) & 1u);
+    c->af = (uint8_t)((eflags >> 4) & 1u);
+    c->zf = (uint8_t)((eflags >> 6) & 1u);
+    c->sf = (uint8_t)((eflags >> 7) & 1u);
+    c->df = (uint8_t)((eflags >> 10) & 1u);
+    c->of = (uint8_t)((eflags >> 11) & 1u);
+    c->eflags_other = eflags & ~EFLAGS_MODELLED;
     c->seed = seed;
     c->stub_n = 0u;
     c->mode = mode;
@@ -1521,16 +1564,26 @@ void lift_run_trial(lift_ctx *c, lift_fn fn, uint32_t entry, uint32_t seed, uint
     c->fx_valid = 0u;
     lm_hash_init(&c->hash);
     if (c->trace != NULL) {
-        fprintf(c->trace, "trial %08x %08x %u\n", entry, seed, mode);
+        fprintf(c->trace, "trial %08x %08x %u", entry, seed, mode);
+        if (c->n_ovr != 0u) {
+            fprintf(c->trace, " %016llx", (unsigned long long)lm_ovr_id(c->ovr, c->n_ovr));
+        }
+        fputc('\n', c->trace);
     }
 
     c->host_mxcsr = _mm_getcsr();
     _fxsave64(c->host_fx);
-    if (setjmp(c->jb) == 0) {
+    if (!overrides_usable(c)) {
+        c->status = LM_S_HARNESS;
+    } else if (setjmp(c->jb) == 0) {
         /* A zero frame makes longjmp restore registers without unwinding, so
          * it is safe from the host-fault landing routine too. */
         ((_JUMP_BUFFER *)c->jb)->Frame = 0u;
         lm_init_fx(seed, c->fx);
+        if (c->n_ovr != 0u) {
+            lm_ovr_init_fx(c->ovr, c->n_ovr, c->fx);
+            lm_hash_overrides(&c->hash, c->ovr, c->n_ovr, c->r, eflags, c->fx);
+        }
         memcpy(c->xmm, c->fx + LM_FX_XMM, sizeof c->xmm);
         init_extended_state(c);
         c->in_trial = 1u;
@@ -1566,6 +1619,8 @@ void lift_run_trial(lift_ctx *c, lift_fn fn, uint32_t entry, uint32_t seed, uint
     out->a = c->ta;
     out->b = c->tb;
     out->insns = c->steps;
+    out->events = c->stub_n;
+    out->pages = c->n_touched;
     out->steps = mode != 0u ? c->steps : 0u;
     if (c->status == LM_S_OK) {
         out->tkind = c->tkind;

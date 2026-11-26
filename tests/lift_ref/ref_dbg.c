@@ -97,6 +97,7 @@ typedef struct insn_stub {
 
 typedef struct trial {
     uint32_t seed, mode, budget;
+    uint32_t ovr_first, n_ovr; /* its P lines: a slice of the function's overrides */
 } trial;
 
 typedef struct function {
@@ -113,6 +114,8 @@ typedef struct function {
     size_t n_windows, cap_windows;
     trial *trials;
     size_t n_trials, cap_trials;
+    lm_override *ovrs; /* input overrides of all trials, in file order */
+    size_t n_ovrs, cap_ovrs;
 } function;
 
 typedef struct outcome {
@@ -150,6 +153,8 @@ typedef struct trial_state {
     int tracing;
     uint32_t budget;
     uint32_t n_stub; /* stub events so far (calls and stubbed instructions) */
+    const lm_override *ovr; /* input overrides of the trial (lift_model.h) */
+    uint32_t n_ovr;
     DWORD set_flags; /* context parts changed since they were last written to the thread */
     lm_hash h;
     outcome out;
@@ -1118,12 +1123,14 @@ static void add_touched(uint32_t page, uint32_t kind, uint32_t aux) {
 }
 
 /* First access to a page: image pages become readable and writable, arena
- * pages are committed and filled. */
+ * pages are committed and filled. Memory overrides of the trial are part of
+ * what the page holds from then on. */
 static int touch_page(const trial_state *ts, uint32_t addr) {
     uint32_t page = PAGE_OF(addr);
 
     if (in_image(page)) {
         uint8_t *state = &g_image_state[(page - LM_IMAGE_BASE) / LM_PAGE];
+        uint8_t *fill = NULL;
         if (*state != PG_LAZY) {
             return TOUCH_PRESENT;
         }
@@ -1131,7 +1138,23 @@ static int touch_page(const trial_state *ts, uint32_t addr) {
             return TOUCH_ERROR;
         }
         *state = PG_TOUCHED;
-        add_touched(page, K_IMAGE, 0u);
+        if (ts->n_ovr != 0u) {
+            /* An overridden image page gets a pristine copy of its own, like an arena page. */
+            g_fills = grow(g_fills, &g_cap_fills, (g_n_fills + 1u) * LM_PAGE, 1u);
+            fill = g_fills + g_n_fills * LM_PAGE;
+            memcpy(fill, g_image + (page - LM_IMAGE_BASE), LM_PAGE);
+            if (!lm_ovr_page(ts->ovr, ts->n_ovr, page, fill)) {
+                fill = NULL;
+            }
+        }
+        if (fill != NULL) {
+            add_touched(page, K_IMAGE, (uint32_t)++g_n_fills);
+            if (!child_write(page, fill, LM_PAGE)) {
+                return TOUCH_ERROR;
+            }
+        } else {
+            add_touched(page, K_IMAGE, 0u);
+        }
     } else if (in_arena(page)) {
         uint8_t *state = &g_arena_state[(page - LM_ARENA_LO) / LM_PAGE];
         uint8_t *fill;
@@ -1141,6 +1164,9 @@ static int touch_page(const trial_state *ts, uint32_t addr) {
         g_fills = grow(g_fills, &g_cap_fills, (g_n_fills + 1u) * LM_PAGE, 1u);
         fill = g_fills + g_n_fills * LM_PAGE;
         lm_fill_page(ts->seed, page, fill);
+        if (ts->n_ovr != 0u) {
+            lm_ovr_page(ts->ovr, ts->n_ovr, page, fill);
+        }
         if (VirtualAllocEx(g_child.process, (LPVOID)(uintptr_t)page, LM_PAGE, MEM_COMMIT, PAGE_READWRITE) == NULL) {
             return TOUCH_ERROR;
         }
@@ -1406,6 +1432,7 @@ static int leave_body(trial_state *ts, CONTEXT *ctx, uint32_t target) {
         printf("\n");
     }
     lm_stub_call_regs(ts->seed, ts->n_stub, &eax, &ecx, &edx);
+    lm_ovr_call_regs(ts->ovr, ts->n_ovr, ts->n_stub, &eax, &ecx, &edx);
     ctx->Eax = eax;
     ctx->Ecx = ecx;
     ctx->Edx = edx;
@@ -1413,7 +1440,9 @@ static int leave_body(trial_state *ts, CONTEXT *ctx, uint32_t target) {
     ctx->Eip = site->ret;
     ts->set_flags |= CONTEXT_CONTROL | CONTEXT_INTEGER;
     if (site->fp_ret) {
-        lm_fx_push(ctx->ExtendedRegisters, lm_stub_call_st0(ts->seed, ts->n_stub));
+        uint8_t st0[10];
+        lm_ovr_call_st0(ts->ovr, ts->n_ovr, ts->seed, ts->n_stub, st0);
+        lm_fx_push(ctx->ExtendedRegisters, st0);
         ts->set_flags |= CONTEXT_EXTENDED_REGISTERS;
     }
     ++ts->n_stub;
@@ -1433,6 +1462,7 @@ static int apply_insn_stub(trial_state *ts, CONTEXT *ctx, const insn_stub *stub)
         printf("insn %u kind=%u addr=%08x\n", ts->n_stub, stub->kind, stub->addr);
     }
     lm_stub_insn_regs(ts->seed, ts->n_stub, v);
+    lm_ovr_insn_regs(ts->ovr, ts->n_ovr, ts->n_stub, v);
     ctx->Eax = v[0];
     ctx->Edx = v[3];
     if (stub->kind == LM_INSN_CPUID) {
@@ -1488,6 +1518,7 @@ static int run_guest(trial_state *ts) {
         return -1;
     }
     lm_init_gpr(ts->seed, r);
+    lm_ovr_init_gpr(ts->ovr, ts->n_ovr, r);
     ctx.Eax = r[LM_EAX];
     ctx.Ecx = r[LM_ECX];
     ctx.Edx = r[LM_EDX];
@@ -1497,8 +1528,12 @@ static int run_guest(trial_state *ts) {
     ctx.Esi = r[LM_ESI];
     ctx.Edi = r[LM_EDI];
     ctx.Eip = fn->entry;
-    ctx.EFlags = LM_EFLAGS_INIT;
+    ctx.EFlags = lm_ovr_init_eflags(ts->ovr, ts->n_ovr, LM_EFLAGS_INIT);
     lm_init_fx(ts->seed, ctx.ExtendedRegisters);
+    if (ts->n_ovr != 0u) {
+        lm_ovr_init_fx(ts->ovr, ts->n_ovr, ctx.ExtendedRegisters);
+        lm_hash_overrides(&ts->h, ts->ovr, ts->n_ovr, r, ctx.EFlags, ctx.ExtendedRegisters);
+    }
 
     if (ts->step_mode) {
         rc = step_settle(ts, &ctx, 0);
@@ -1684,6 +1719,7 @@ static int cmp_page_ref(const void *a, const void *b) {
  * holds; they differ only for exec view filler. */
 static int settle_page(trial_state *ts, const page_ref *pg, const uint8_t *cur, int record, uint32_t *count) {
     const uint8_t *shown, *pristine;
+    const uint8_t *restore = NULL; /* what the page gets back when that is not `shown` */
     uint32_t i;
 
     switch (pg->kind) {
@@ -1696,13 +1732,21 @@ static int settle_page(trial_state *ts, const page_ref *pg, const uint8_t *cur, 
         break;
     case K_IMAGE:
         shown = pristine = g_image + (pg->addr - LM_IMAGE_BASE);
+        if (pg->aux != 0u) {
+            /* The trial began with memory overrides on this page (touch_page). */
+            restore = shown;
+            shown = pristine = g_fills + (size_t)(pg->aux - 1u) * LM_PAGE;
+        }
         break;
     default:
         shown = pristine = g_fills + (size_t)pg->aux * LM_PAGE;
         break;
     }
     if (memcmp(cur, shown, LM_PAGE) == 0) {
-        return 1;
+        if (restore == NULL) {
+            return 1;
+        }
+        record = 0;
     }
     for (i = 0u; record && i < LM_PAGE; ++i) {
         if (cur[i] != shown[i] && cur[i] != pristine[i]) {
@@ -1714,7 +1758,31 @@ static int settle_page(trial_state *ts, const page_ref *pg, const uint8_t *cur, 
         }
     }
     /* Arena pages are decommitted afterwards; everything else gets its contents back. */
-    return pg->kind == K_ARENA || child_write(real_addr(pg->addr), shown, LM_PAGE);
+    return pg->kind == K_ARENA || child_write(real_addr(pg->addr), restore != NULL ? restore : shown, LM_PAGE);
+}
+
+/* Every memory override of the trial names arena or image bytes outside the
+ * pages of the exec view. */
+static int overrides_usable(const function *fn, const trial_state *ts) {
+    uint32_t i, end;
+    size_t k;
+    for (i = 0u; i < ts->n_ovr; ++i) {
+        if (ts->ovr[i].kind != LM_OVR_MEM) {
+            continue;
+        }
+        if (!lm_ovr_mem_valid(&g_env, ts->ovr[i].a)) {
+            return 0;
+        }
+        for (end = 0u; end < 4u; end += 3u) {
+            uint32_t page = PAGE_OF(ts->ovr[i].a + end);
+            for (k = 0u; k < fn->n_ranges; ++k) {
+                if (fn->ranges[k].lo < page + LM_PAGE && fn->ranges[k].hi > page) {
+                    return 0;
+                }
+            }
+        }
+    }
+    return 1;
 }
 
 /* Ends a trial's use of memory: the memory record (when `record`), then the
@@ -1801,11 +1869,17 @@ static void run_trial(const function *fn, const trial *t, outcome *out) {
     ts.seed = t->seed;
     ts.step_mode = t->mode != 0u;
     ts.budget = t->budget;
+    ts.ovr = fn->ovrs + t->ovr_first;
+    ts.n_ovr = t->n_ovr;
     ts.tracing = g_opt.trace;
     if (ts.tracing) {
-        printf("trial %08x %08x %u\n", fn->entry, t->seed, t->mode);
+        printf("trial %08x %08x %u", fn->entry, t->seed, t->mode);
+        if (t->n_ovr != 0u) {
+            printf(" %016llx", (unsigned long long)lm_ovr_id(ts.ovr, ts.n_ovr));
+        }
+        printf("\n");
     }
-    if (!fn->valid || !ensure_child()) {
+    if (!fn->valid || !overrides_usable(fn, &ts) || !ensure_child()) {
         ts.out.status = LM_S_HARNESS;
     } else if (!install_view(fn, t->mode)) {
         ts.out.status = LM_S_HARNESS;
@@ -1942,8 +2016,12 @@ static void run_function(function *fn, FILE *out, totals *tot) {
             continue;
         }
         run_trial(fn, t, &o);
-        fprintf(out, "%x %x %u %u %u %x %x %016llx %u\n", fn->entry, t->seed, t->mode, o.status, o.tkind, o.a, o.b,
+        fprintf(out, "%x %x %u %u %u %x %x %016llx %u", fn->entry, t->seed, t->mode, o.status, o.tkind, o.a, o.b,
                 (unsigned long long)o.digest, o.steps);
+        if (t->n_ovr != 0u) {
+            fprintf(out, " %016llx", (unsigned long long)lm_ovr_id(fn->ovrs + t->ovr_first, t->n_ovr));
+        }
+        fprintf(out, "\n");
         ++tot->trials;
         ++tot->by_status[o.status < 6u ? o.status : 5u];
     }
@@ -1968,7 +2046,7 @@ static void run_jobs(FILE *jobs, FILE *out, totals *tot) {
             ok = !open && sscanf(line + 1, "%x %u %u %u %u", &a, &b, &c, &d, &e) == 5;
             fn.entry = a;
             fn.features = 0u;
-            fn.n_ranges = fn.n_calls = fn.n_stubs = fn.n_windows = fn.n_trials = 0u;
+            fn.n_ranges = fn.n_calls = fn.n_stubs = fn.n_windows = fn.n_trials = fn.n_ovrs = 0u;
             open = 1;
             break;
         case 'M':
@@ -2016,8 +2094,26 @@ static void run_jobs(FILE *jobs, FILE *out, totals *tot) {
             t.seed = a;
             t.mode = b;
             t.budget = c;
+            t.ovr_first = (uint32_t)fn.n_ovrs;
+            t.n_ovr = 0u;
             fn.trials = grow(fn.trials, &fn.cap_trials, fn.n_trials + 1u, sizeof t);
             fn.trials[fn.n_trials++] = t;
+            break;
+        }
+        case 'P': { /* input override of the trial above: P <kind letter> <a> <b> <v> */
+            lm_override o;
+            char letter = 0;
+            ok = open && fn.n_trials > 0u && sscanf(line + 1, " %c %x %x %x", &letter, &a, &b, &c) == 4;
+            o.kind = lm_ovr_kind(letter);
+            o.a = a;
+            o.b = b;
+            o.v = c;
+            ok = ok && lm_ovr_wellformed(&o) && fn.trials[fn.n_trials - 1u].n_ovr < LM_OVR_MAX;
+            if (ok) {
+                fn.ovrs = grow(fn.ovrs, &fn.cap_ovrs, fn.n_ovrs + 1u, sizeof o);
+                fn.ovrs[fn.n_ovrs++] = o;
+                ++fn.trials[fn.n_trials - 1u].n_ovr;
+            }
             break;
         }
         case 'E':

@@ -6,11 +6,13 @@ No game image is needed. Hand-encoded snippets are lifted and built into a
 runner, and the same job file goes through the reference debugger and the
 runner. For every trial that is comparable the two result lines must be the
 same text (terminal, digest, steps), and the two traces must be the same apart
-from page lines. Five suites run:
+from page lines. Six suites run:
 
   events    snippets written for this test: one per kind of event, terminal
             and memory record, including the cases that once differed between
             the sides;
+  overrides one snippet per kind of per-trial input override (lift_model.h,
+            LM_OVR_*), checked against what the override must produce;
   core, fp, avx, x87env
             the lifted side's own synthetic suites (selftest_lift.py), here
             checked against the reference instead of against expectations.
@@ -34,6 +36,7 @@ import build_batch  # noqa: E402
 import build_ref  # noqa: E402
 import selftest_lift as sl  # noqa: E402
 from image import GENERATED  # noqa: E402
+from meta import override_id  # noqa: E402
 from selftest_lift import FAST, SENTINEL, STACK_TOP, STEP, T_EXC, T_FAULT, T_LEAVE, T_STEP, Checker, Suite, le32  # noqa: E402
 
 WORK = GENERATED / "selftest_e2e"
@@ -51,6 +54,7 @@ BY_DESIGN = {
     "high_zone": (None, S_FOREIGN),        # the address is in the zone that is always foreign
     "fs_access": (S_HARNESS, None),        # reaches the TEB page by flat address
     "self_modify": (None, S_UNSUPPORTED),  # rewrites an instruction of its own body
+    "ovr_refused": (S_HARNESS, S_HARNESS),  # a memory override the model does not allow
 }
 
 # Kinds that must be seen in at least one matching trial.
@@ -62,6 +66,9 @@ REQUIRED = (
     + [f"insn:{k}" for k in (1, 2, 4, 5)]
     + ["mem:arena", "mem:image", "mem:teb"]
     + ["model:ymm", "model:x87env", "call:ymmh", "term:ymmh"]
+    + ["ovr:" + k for k in "rmcixsf"]
+    + ["ovr:straddling page", "ovr:image page", "ovr:stack", "ovr:fault becomes return", "ovr:later one wins",
+       "ovr:call st0", "ovr:fast", "ovr:step"]
 )
 
 
@@ -272,6 +279,178 @@ def build_events_suite() -> Suite:
     return s
 
 
+def build_overrides_suite() -> Suite:
+    """One snippet per kind of input override. An expectation's `overrides` is the trial's
+    list, `regs` what the terminal must hold, `tag` a name to count the case under."""
+    s = Suite("overrides")
+    stub = s.fn("ov_callee", "c3 | ret")
+    s.fn("ov_callee_fp", "c2 04 00 | ret 4", pop_bytes=4, fp_ret=True)
+    del stub
+
+    def seed_where(pred) -> int:
+        return next(seed for seed in range(1, 4000) if pred(seed))
+
+    # A general register. Without the override the load faults for this seed; with it the
+    # same trial returns.
+    f = s.fn("ovr_reg", """
+        @f: 8b 06         | mov eax, dword ptr [esi]
+        c3                | ret
+    """)
+    seed = seed_where(lambda x: sl.init_gpr(x)[6] == 0)
+    s.expect(f, seed=seed, kind=T_FAULT, a=f.at("@f"), b=0)
+    s.expect(f, seed=seed, kind=T_LEAVE, a=SENTINEL, overrides=[("r", 6, 0, 0x30000400)],
+             regs={"eax": sl.fill_dword(seed, 0x30000400), "esi": 0x30000400}, tag="fault becomes return")
+    s.expect(f, seed=seed, kind=T_FAULT, a=f.at("@f"), b=0x70000000, overrides=[("r", 6, 0, 0x70000000)])
+    # ESP itself: the return address is then whatever the arena holds there.
+    f = s.fn("ovr_esp", "c3 | ret")
+    s.expect(f, seed=3, kind=T_LEAVE, a=sl.fill_dword(3, 0x30008000), overrides=[("r", 4, 0, 0x30008000)],
+             regs={"esp": 0x30008004})
+    # The same input twice: the later override wins. An override that repeats the seed's own
+    # value changes nothing the function does, but the trial is another trial (see main).
+    s.expect(f, seed=3, kind=T_LEAVE, a=SENTINEL, overrides=[("r", 0, 0, 1), ("r", 0, 0, 2)], regs={"eax": 2},
+             tag="later one wins")
+    s.expect(f, seed=3, kind=T_LEAVE, a=SENTINEL)
+    s.expect(f, seed=3, kind=T_LEAVE, a=SENTINEL, overrides=[("r", 0, 0, sl.init_gpr(3)[0])],
+             regs={"eax": sl.init_gpr(3)[0]})
+
+    # A memory dword in the arena: the pointer the seed left null becomes valid.
+    f = s.fn("ovr_mem", """
+        a1 00 05 00 30    | mov eax, dword ptr [0x30000500]
+        @f: 8b 00         | mov eax, dword ptr [eax]
+        c3                | ret
+    """)
+    seed = seed_where(lambda x: sl.fill_dword(x, 0x30000500) == 0)
+    s.expect(f, seed=seed, kind=T_FAULT, a=f.at("@f"), b=0)
+    s.expect(f, seed=seed, kind=T_LEAVE, a=SENTINEL, overrides=[("m", 0x30000500, 0, 0x30000600)],
+             regs={"eax": sl.fill_dword(seed, 0x30000600)}, tag="fault becomes return")
+    s.expect(f, seed=seed, kind=T_LEAVE, a=SENTINEL,
+             overrides=[("m", 0x30000500, 0, 0x30000600), ("m", 0x30000600, 0, 0x89ABCDEF)], regs={"eax": 0x89ABCDEF})
+
+    # A dword across two pages. The second page materialises first (the byte load), the first
+    # one with the dword load: each page gets its bytes whenever it comes into being.
+    f = s.fn("ovr_straddle", """
+        0f b6 05 00 10 00 30    | movzx eax, byte ptr [0x30001000]
+        89 c3                   | mov ebx, eax
+        a1 fe 0f 00 30          | mov eax, dword ptr [0x30000ffe]
+        c7 05 fe 0f 00 30 dd cc bb aa | mov dword ptr [0x30000ffe], 0xaabbccdd
+        c3                      | ret
+    """)
+    for seed in (1, 2):
+        s.expect(f, seed=seed, kind=T_LEAVE, a=SENTINEL, overrides=[("m", 0x30000FFE, 0, 0x11223344)],
+                 regs={"eax": 0x11223344, "ebx": 0x22}, tag="straddling page")
+    # Overlapping dwords, one of them unaligned: bytes of the later one replace the earlier one's.
+    s.expect(f, seed=1, kind=T_LEAVE, a=SENTINEL,
+             overrides=[("m", 0x30000FFE, 0, 0x11223344), ("m", 0x30000FFF, 0, 0xA1A2A3A4)],
+             regs={"eax": 0xA2A3A444, "ebx": 0xA3})
+
+    # A dword on an image page that is not a page of the body. The store shows in the memory
+    # record relative to the overridden value, and the next trial sees the image again.
+    f = s.fn("ovr_image", """
+        a1 {abs32:OV_DATA}          | mov eax, dword ptr [{OV_DATA}]
+        ff 05 {abs32:OV_DATA}       | inc dword ptr [{OV_DATA}]
+        c3                          | ret
+    """)
+    data = s.synth.table("OV_DATA", [0x00000007])
+    s.expect(f, seed=1, kind=T_LEAVE, a=SENTINEL, overrides=[("m", data, 0, 0x100000FF)], regs={"eax": 0x100000FF},
+             mem={data: 0x00, data + 1: 0x01}, tag="image page")
+    s.expect(f, seed=1, kind=T_LEAVE, a=SENTINEL, regs={"eax": 7}, mem={data: 0x08})
+    s.expect(f, seed=2, kind=T_LEAVE, a=SENTINEL, overrides=[("m", data + 2, 0, 0x55AA0000)], regs={"eax": 7},
+             mem={data: 0x08})
+
+    # Stack memory: an argument and the return address.
+    f = s.fn("ovr_stack", """
+        8b 44 24 04       | mov eax, dword ptr [esp + 4]
+        c3                | ret
+    """)
+    s.expect(f, seed=1, kind=T_LEAVE, a=SENTINEL, overrides=[("m", STACK_TOP + 4, 0, 0xDEADBEEF)],
+             regs={"eax": 0xDEADBEEF}, tag="stack")
+    s.expect(f, seed=1, kind=T_LEAVE, a=0x12345678, overrides=[("m", STACK_TOP, 0, 0x12345678)],
+             regs={"eax": sl.fill_dword(1, STACK_TOP + 4)}, tag="stack")
+
+    # Call stubs: the three registers of one event, then only the second event's EAX.
+    f = s.fn("ovr_call", """
+        e8 {rel32:ov_callee}    | call {ov_callee}
+        01 c8                   | add eax, ecx
+        01 d0                   | add eax, edx
+        c3                      | ret
+    """)
+    s.expect(f, seed=1, kind=T_LEAVE, a=SENTINEL,
+             overrides=[("c", 0, 0, 0x1000), ("c", 0, 1, 0x200), ("c", 0, 2, 0x30)],
+             regs={"eax": 0x1230, "ecx": 0x200, "edx": 0x30})
+    f = s.fn("ovr_call_second", """
+        e8 {rel32:ov_callee}    | call {ov_callee}
+        89 c3                   | mov ebx, eax
+        e8 {rel32:ov_callee}    | call {ov_callee}
+        c3                      | ret
+    """)
+    s.expect(f, seed=2, kind=T_LEAVE, a=SENTINEL, overrides=[("c", 1, 0, 5), ("c", 7, 0, 9)],
+             regs={"eax": 5, "ebx": sl.stub_call_regs(2, 0)[0], "ecx": sl.stub_call_regs(2, 1)[1]})
+    # A floating-point stub's ST(0): 2.5, then only its sign and exponent replaced.
+    f = s.fn("ovr_call_st0", """
+        6a 00                   | push 0
+        e8 {rel32:ov_callee_fp} | call {ov_callee_fp}
+        d9 1d 00 07 00 30       | fstp dword ptr [0x30000700]
+        a1 00 07 00 30          | mov eax, dword ptr [0x30000700]
+        c3                      | ret
+    """)
+    s.expect(f, seed=1, kind=T_LEAVE, a=SENTINEL,
+             overrides=[("c", 0, 3, 0), ("c", 0, 4, 0xA0000000), ("c", 0, 5, 0x4000)], regs={"eax": 0x40200000},
+             tag="call st0")
+    seed = seed_where(lambda x: sl.stub_call_st0(x, 0) == 3.0)
+    s.expect(f, seed=seed, kind=T_LEAVE, a=SENTINEL, overrides=[("c", 0, 5, 0xC001)], regs={"eax": 0xC0C00000},
+             tag="call st0")
+
+    # Stubbed instructions: all four registers of CPUID, one of RDTSC (event 1).
+    f = s.fn("ovr_insn", """
+        0f a2             | cpuid
+        89 c6             | mov esi, eax
+        89 d7             | mov edi, edx
+        0f 31             | rdtsc
+        c3                | ret
+    """)
+    s.expect(f, seed=1, kind=T_LEAVE, a=SENTINEL,
+             overrides=[("i", 0, 0, 0x11), ("i", 0, 1, 0x22), ("i", 0, 2, 0x33), ("i", 0, 3, 0x44), ("i", 1, 3, 0x55),
+                        ("i", 1, 1, 0x66)],
+             regs={"esi": 0x11, "ebx": 0x22, "ecx": 0x33, "edi": 0x44, "edx": 0x55, "eax": sl.stub_insn_regs(1, 1)[0]})
+
+    # Initial XMM dwords: the first of XMM0 and the last of XMM7.
+    f = s.fn("ovr_xmm", """
+        66 0f 7e c3       | movd ebx, xmm0
+        66 0f 70 c7 ff    | pshufd xmm0, xmm7, 0xff
+        66 0f 7e c0       | movd eax, xmm0
+        c3                | ret
+    """)
+    s.expect(f, seed=1, kind=T_LEAVE, a=SENTINEL, overrides=[("x", 0, 0, 0xCAFEF00D), ("x", 31, 0, 0x0BADF00D)],
+             regs={"ebx": 0xCAFEF00D, "eax": 0x0BADF00D})
+
+    # Initial x87 registers: ST(0) = 2.5 and ST(1) = -1.0, both in use at entry.
+    f = s.fn("ovr_st", """
+        de c1                   | faddp st(1)
+        d9 1d 00 07 00 30       | fstp dword ptr [0x30000700]
+        a1 00 07 00 30          | mov eax, dword ptr [0x30000700]
+        c3                      | ret
+    """)
+    s.expect(f, seed=1, kind=T_LEAVE, a=SENTINEL,
+             overrides=[("s", 0, 1, 0xA0000000), ("s", 0, 2, 0x4000), ("s", 1, 1, 0x80000000), ("s", 1, 2, 0xBFFF)],
+             regs={"eax": 0x3FC00000})
+
+    # Initial flags: the six status flags and DF.
+    f = s.fn("ovr_flags", """
+        9c                | pushfd
+        58                | pop eax
+        c3                | ret
+    """)
+    s.expect(f, seed=1, kind=T_LEAVE, a=SENTINEL, overrides=[("f", 0, 0, 0xFFFFFFFF)], regs={"eax": 0xED7})
+    s.expect(f, seed=1, kind=T_LEAVE, a=SENTINEL, overrides=[("f", 0, 0, 0x41)], regs={"eax": 0x243})
+
+    # Refused: bytes outside arena and image, the TEB page, and a page of the body itself
+    # (also when only the dword's last byte reaches it).
+    f = s.fn("ovr_refused", "c3 | ret")
+    for addr in (0x70000000, MODEL_TEB + 0x30, f.addr, (f.addr & ~0xFFF) - 1, 0x5FFFFFFD):
+        s.expect(f, seed=1, overrides=[("m", addr, 0, 1)])
+    return s
+
+
 def run_tool(cmd: list) -> subprocess.CompletedProcess:
     return subprocess.run([str(x) for x in cmd], capture_output=True, text=True)
 
@@ -316,9 +495,14 @@ def job_features(job_file: Path) -> dict[int, int]:
 
 
 def note_kinds(seen: collections.Counter, mode: int, fields: list[str], trace: list[str], sites: dict[int, int],
-               image_range: tuple[int, int]) -> None:
+               image_range: tuple[int, int], exp: dict) -> None:
     tkind, a, b = int(fields[4]), int(fields[5], 16), int(fields[6], 16)
     prefix = "fast" if mode == FAST else "step"
+    for kind in {o[0] for o in exp.get("overrides", ())}:
+        seen[f"ovr:{kind}"] += 1
+        seen[f"ovr:{prefix}"] += 1
+    if "tag" in exp:
+        seen["ovr:" + exp["tag"]] += 1
     seen[f"{prefix}:{TERMINAL_NAMES[tkind]}"] += 1
     if tkind == T_EXC:
         seen[f"exc:{EXC_NAMES.get(b, b)}"] += 1
@@ -362,11 +546,13 @@ def run_suite(c: Checker, suite: Suite, ref_dbg: Path, seen: collections.Counter
     expectations: dict[int, list] = {}
     names = {f.addr: f.name for f in synth.fns.values()}
     for f, seed, mode, budget, exp in suite.cases:
-        trials.setdefault(f.addr, []).append((seed, mode, budget))
+        overrides = tuple(exp.get("overrides", ()))
+        trials.setdefault(f.addr, []).append((seed, mode, budget, overrides))
         expectations.setdefault(f.addr, []).append(exp)
         if mode == FAST:  # the same trial, stepped
-            trials[f.addr].append((seed, STEP, STEP_TWIN_BUDGET))
-            expectations[f.addr].append({k: v for k, v in exp.items() if k in ("kind", "a", "b", "status")})
+            trials[f.addr].append((seed, STEP, STEP_TWIN_BUDGET, overrides))
+            expectations[f.addr].append({k: v for k, v in exp.items()
+                                         if k in ("kind", "a", "b", "status", "overrides", "regs", "mem", "tag")})
     with synth.installed() as meta_for:
         batch = build_batch.build_batch(list(trials), work, trials, meta_for=meta_for)
     for info in batch.functions.values():
@@ -410,12 +596,18 @@ def run_suite(c: Checker, suite: Suite, ref_dbg: Path, seen: collections.Counter
 
     image_range = (sl.IMAGE_BASE, sl.IMAGE_BASE + len(synth.buf))
     stats = collections.Counter()
-    for n, (entry, (seed, mode, budget), exp) in enumerate(order):
+    digests: dict[tuple, str] = {}
+    for n, (entry, (seed, mode, budget, overrides), exp) in enumerate(order):
         what = f"{name}/{names[entry]} seed {seed:x} mode {mode} budget {budget}"
+        if overrides:
+            what += " overrides " + ",".join(f"{k}{a:x}.{b:x}={v:x}" for k, a, b, v in overrides)
         ref, lift = lines["ref"][n].split(), lines["lift"][n].split()
         key = [f"{entry:x}", f"{seed:x}", str(mode)]
-        c.eq(f"{what}: reference line is this trial's", ref[:3], key)
-        c.eq(f"{what}: lifted line is this trial's", lift[:3], key)
+        # A trial with overrides is named by its seed and the identity of its override list.
+        name_of = [f"{override_id(overrides):016x}"] if overrides else []
+        c.eq(f"{what}: reference line is this trial's", ref[:3] + ref[9:], key + name_of)
+        c.eq(f"{what}: lifted line is this trial's", lift[:3] + lift[9:], key + name_of)
+        c.eq(f"{what}: trace header", traces["ref"][n][0].split()[4:], name_of)
         statuses = (int(ref[3]), int(lift[3]))
         if names[entry] in BY_DESIGN:
             want = BY_DESIGN[names[entry]]
@@ -429,12 +621,31 @@ def run_suite(c: Checker, suite: Suite, ref_dbg: Path, seen: collections.Counter
         for field, index in (("kind", 4), ("a", 5), ("b", 6)):
             if field in exp:
                 c.eq(f"{what}: terminal {field}", int(ref[index], 16), exp[field])
+        if name == "overrides" and ("regs" in exp or "mem" in exp):
+            # What the override must produce, read from the reference's trace (the lifted
+            # side's is the same text). `mem` is the image part of the memory record.
+            tr = sl.parse_trace("\n".join(traces["ref"][n]))[0]
+            for reg, want in exp.get("regs", {}).items():
+                c.eq(f"{what}: {reg}", tr["term"]["regs"][sl.REGS.index(reg)], want & sl.M32)
+            if "mem" in exp:
+                c.eq(f"{what}: changed memory", {f"{a:x}": v for a, v in sorted(tr["mem"].items())
+                                                 if image_range[0] <= a < image_range[1]},
+                     {f"{a:x}": v for a, v in sorted(exp["mem"].items())})
         if same:
             stats["matched"] += 1
-            note_kinds(seen, mode, ref, traces["ref"][n], sites, image_range)
+            digests[(entry, seed, mode, overrides)] = ref[7]
+            note_kinds(seen, mode, ref, traces["ref"][n], sites, image_range, exp)
             for bit, kind in ((sl.meta_mod.F_YMM, "model:ymm"), (sl.meta_mod.F_X87_ENV, "model:x87env")):
                 if features.get(entry, 0) & bit:
                     seen[kind] += 1
+    if name == "overrides":
+        # The digest covers the overrides: a list that repeats the seed's own value leaves
+        # every event and the terminal as they are, and is still another trial.
+        entry = synth.fns["ovr_esp"].addr
+        plain = digests.get((entry, 3, FAST, ()))
+        same_value = digests.get((entry, 3, FAST, (("r", 0, 0, sl.init_gpr(3)[0]),)))
+        c.ok(f"{name}: both ovr_esp trials of seed 3 matched", plain is not None and same_value is not None)
+        c.ok(f"{name}: the digest of a trial with overrides differs from its seed's", plain != same_value)
     return dict(stats)
 
 
@@ -443,7 +654,8 @@ def main() -> int:
     ref_dbg, _ = build_ref.build()
     c = Checker()
     seen: collections.Counter = collections.Counter()
-    for build in (build_events_suite, sl.build_core_suite, sl.build_fp_suite, sl.build_avx_suite, sl.build_x87env_suite):
+    for build in (build_events_suite, build_overrides_suite, sl.build_core_suite, sl.build_fp_suite,
+                  sl.build_avx_suite, sl.build_x87env_suite):
         since = len(c.failures)
         suite = build()
         stats = run_suite(c, suite, ref_dbg, seen)

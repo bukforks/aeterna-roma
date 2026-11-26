@@ -129,6 +129,10 @@ struct lift_ctx {
     const lift_thunk_desc *thunks;
     uint32_t n_thunks;
 
+    /* ---- input overrides of the trials that follow (lift_set_overrides) ---- */
+    const lm_override *ovr;
+    uint32_t n_ovr;
+
     /* ---- trial outcome ---- */
     lm_hash hash;
     uint32_t status; /* LM_S_* */
@@ -159,6 +163,8 @@ typedef struct lift_result {
     uint64_t digest;
     uint64_t steps; /* result-line field: steps of a step-mode trial, 0 in fast mode */
     uint64_t insns; /* instructions completed in either mode (diagnostic only) */
+    uint32_t events; /* call events and stubbed instructions (diagnostic only) */
+    uint32_t pages;  /* guest pages materialised (diagnostic only) */
 } lift_result;
 
 /* Restricts the process to the performance cores of a hybrid CPU. Flags the
@@ -180,6 +186,11 @@ void lift_set_function(lift_ctx *c, const lift_range *ranges, uint32_t n_ranges,
 /* LM_F_* of the function set last (a job's M line; 0 without one). Ends the
  * process when the host cannot run what a feature needs. */
 void lift_set_features(lift_ctx *c, uint32_t features);
+/* Input overrides (lift_model.h) of every trial run from now on; n = 0 for
+ * none. The list is borrowed. A list the model refuses for the current
+ * function (lm_ovr_mem_valid, or a memory override on a page of the body)
+ * makes those trials end with LM_S_HARNESS without running. */
+void lift_set_overrides(lift_ctx *c, const lm_override *ovr, uint32_t n);
 /* Runs one trial. cov points at n_insn bytes (cleared by the caller). */
 void lift_run_trial(lift_ctx *c, lift_fn fn, uint32_t entry, uint32_t seed, uint32_t mode, uint64_t budget,
                     uint8_t *cov, lift_result *out);

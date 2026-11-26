@@ -46,6 +46,7 @@ memory semantics are plain C and are what the differential test checks.
 | `scripts/test_lift_*.py` | Public Python tests (no image needed) |
 | `generated/lifted/` | Generated C, binaries, per-batch results (git-ignored, regenerable) |
 | `port/lifted/ledger_part*.tsv`, `manifest.json` | Committed result ledger |
+| `port/lifted/trials_part*.tsv` | The extra trials behind the ledger's coverage, by function |
 
 Generated C is never committed: it is a mechanical transformation of the
 original code and stays local, like `src_canonical_out/`.
@@ -114,6 +115,71 @@ if `steps >= B` end with `LM_T_STEP(eip)`. The budget is only looked at after a
 step, so `B = 0` behaves like `B = 1`. The host CPU counts the same way under
 the trap flag (measured: `rep movsd` with `ECX = 3` is 3 steps, with `ECX = 0`
 1 step, `rep stosb` with `ECX = 0x2800` is 0x2800 steps).
+
+### Input overrides
+
+A trial may carry a list of *input overrides* (`lm_override` in
+`lift_model.h`). Each replaces one input the seed would otherwise decide, and
+both sides apply the list identically. An override is an input, never a
+result: it says what a register, a memory dword or a stub holds, and the trial
+then runs and is compared like any other. A trial is `(function, seed,
+override list)`; the empty list is the trial of the seed alone, and its result
+line and digest are exactly what they were before overrides existed.
+
+| Letter | Kind | `a` | `b` | `v` replaces |
+| --- | --- | --- | --- | --- |
+| `r` | `LM_OVR_REG` | register 0..7 (`EAX ECX EDX EBX ESP EBP ESI EDI`) | 0 | its initial value |
+| `m` | `LM_OVR_MEM` | address | 0 | the pristine dword at `a` (little-endian) |
+| `c` | `LM_OVR_CALL` | stub counter `n` of a call event | 0 `EAX`, 1 `ECX`, 2 `EDX`, 3..5 `ST(0)` parts | that part of the stub's result |
+| `i` | `LM_OVR_INSN` | stub counter `n` of a stubbed instruction | 0 `EAX`, 1 `EBX`, 2 `ECX`, 3 `EDX` | that register of `lm_stub_insn_regs` |
+| `x` | `LM_OVR_XMM` | dword 0..31 of `XMM0..7` (`XMMk` is dwords `4k..4k+3`) | 0 | that dword of the initial state |
+| `s` | `LM_OVR_ST` | x87 register slot 0..7 (`ST(a)` at entry) | 0 low dword of the mantissa, 1 high dword, 2 sign and exponent | that part of the initial 80-bit value |
+| `f` | `LM_OVR_FLAGS` | 0 | 0 | the initial `CF PF AF ZF SF DF OF` (`v & LM_EFLAGS_OVR`) |
+
+Rules, all implemented by the `lm_ovr_*` functions of `lift_model.h`:
+
+- Overrides apply in list order; where two name the same input, the later one
+  wins. A list has at most `LM_OVR_MAX` (1024) entries.
+- **Registers, flags, x87/SSE** replace values in the state `lm_init_gpr`,
+  `LM_EFLAGS_INIT` and `lm_init_fx` produce. `r 4` moves the stack: the return
+  address the trial starts with is then whatever memory holds at the new `ESP`.
+  An `f` override changes the seven listed flags and nothing else. An `s`
+  override also marks the register as in use in the tag word (`lm_init_fx`
+  starts with an empty x87 stack); parts it does not name stay what
+  `lm_init_fx` put in the slot. Sign and exponent are 16 bits.
+- **Memory** overrides are part of a page's *pristine* contents. Whenever a
+  page materialises, on either side and in whatever order, the bytes of every
+  memory override that fall on it are written over the image bytes or the
+  seed's fill. A dword that straddles two pages is applied to each page when
+  that page materialises, so the result does not depend on which comes first.
+  The address may lie anywhere in the arena (the stack included: `m 5ff00000`
+  is the return address, `m 5ff00004` the first stack argument) or on an image
+  page. Since the override is the pristine value, the memory record lists a
+  byte only when the trial leaves it different from the overridden value, and
+  the reference puts the image bytes back after the trial.
+- **Call stubs**: for the call event whose stub counter is `a`, parts 0..2
+  replace `EAX`, `ECX`, `EDX` of `lm_stub_call_regs`; parts 3..5 replace the low
+  mantissa dword, the high mantissa dword and the sign and exponent of the
+  value `lm_stub_call_st0` would push, and matter only at an `fp_ret` site.
+  **Stubbed instructions**: parts replace registers of `lm_stub_insn_regs`
+  before the instruction's kind decides which of them are written. The counter
+  is the shared one (`n` of the `call` and `insn` trace lines); an override
+  whose counter names an event of the other kind, or no event, has no effect
+  on what runs.
+- **Digest**: a trial with overrides starts its digest with `lm_hash_overrides`:
+  a tag, the list as given (count, then kind, `a`, `b`, `v` of each), and
+  `lm_hash_state` of the overridden initial registers, flags and x87/SSE state.
+  Both sides hash the list they parsed and the state they are about to run, so
+  a side that applied an override differently, or not at all, differs in the
+  digest even when the function never looks at the input. Memory overrides are
+  covered by the list.
+- **Refused**: a memory override whose first or last byte is outside the arena
+  and the image (the TEB page included), or on a page that holds bytes of the
+  function's own body ranges, makes the trial `LM_S_HARNESS` on both sides
+  without running it. The reference shows the body's pages through the exec
+  view and serves the TEB through `FS` only, so neither side could give such
+  an override the same meaning. A malformed override (unknown letter, `a` or
+  `b` out of range) is a malformed job line.
 
 ### Per-function metadata
 
@@ -233,32 +299,53 @@ C <return_addr> <pop_bytes_dec> <fp_ret 0|1>
 I <addr> <len_dec> <kind_dec>
 W <lo> <hi_exclusive>
 T <seed> <mode 0=fast 1=step> <budget_dec>
+P <kind letter> <a> <b> <v>
 E
 ```
 
 `F` opens a function, `E` closes it, `T` lines are its trials. The `M` line
 follows the `F` line directly; a mask with an unknown bit is an error on both
-sides.
+sides. `P` lines are the input overrides of the `T` line above them, in list
+order (see "Input overrides"); a `P` line before the first `T` line of a
+function is an error.
 
 Result line, same on both sides:
 
 ```
-<entry> <seed> <mode> <status_dec> <tkind_dec> <a> <b> <digest 16 hex> <steps_dec>
+<entry> <seed> <mode> <status_dec> <tkind_dec> <a> <b> <digest 16 hex> <steps_dec> [<override id 16 hex>]
 ```
 
 Hex fields are lowercase without padding; the digest always has 16 digits.
 `steps` is 0 in fast mode. A line whose status is not `LM_S_OK` carries no
 terminal record (the reference prints zeros), so lines are compared only when
 both statuses are `LM_S_OK`. One line is written per `T` line, in job order.
+The tenth field is present exactly when the trial has overrides: `lm_ovr_id`,
+the FNV-1a 64 of the list (count, then kind, `a`, `b`, `v` of each as dwords).
+`(entry, seed, mode, override id)` names a trial; `meta.override_id` computes
+the same number in Python.
 
-Both tools accept `--trace <entry> <seed>`. They then run only the trials of
-that function and seed (their result lines are still written; an entry of 0
-selects every trial of the job file) and print, on standard output, every
-event, the terminal state and each differing memory byte, so a mismatch can be
-diffed:
+The runner's coverage file (`--cov`) has one line per trial it ran, in job
+order, and one per function:
 
 ```
-trial <entry %08x> <seed %08x> <mode>
+T <entry> <seed> <mode> <insns_dec> <n_covered_dec> <bitmap hex> <events_dec> <pages_dec> [<override id 16 hex>]
+F <entry> <n_insn_dec> <n_covered_dec> <bitmap hex>
+```
+
+Bit `k` of the bitmap (byte `k / 8`, bit `k % 8`) is the function's `k`-th
+instruction in ascending address order; a function without instructions has
+the bitmap `-`. `insns` is the number of instructions the trial completed,
+`events` its call events and stubbed instructions, `pages` the guest pages it
+materialised. `F` is the union over the function's trials in this file.
+
+Both tools accept `--trace <entry> <seed>`. They then run only the trials of
+that function and seed, with and without overrides (their result lines are
+still written; an entry of 0 selects every trial of the job file) and print,
+on standard output, every event, the terminal state and each differing memory
+byte, so a mismatch can be diffed:
+
+```
+trial <entry %08x> <seed %08x> <mode> [<override id 16 hex>]
 page <addr %08x>                               lazy page materialised (not compared, see below)
 call <n> target=%08x site=%08x eax=%08x ecx= edx= ebx= esp= ebp= esi= edi= df=<0|1> fx=<16 hex> stack=<w0>,...,<w7>
 insn <n> kind=<dec> addr=%08x
@@ -335,7 +422,11 @@ another; its result never differs.
   not be trusted any more (it is replaced and the run goes on), a function
   whose description cannot be used (no body range, a range or window outside
   the image, a stubbed instruction outside the body), and an access to the TEB
-  page by flat address: the reference serves the TEB only through `FS`.
+  page by flat address: the reference serves the TEB only through `FS`. On
+  both sides it is also the status of a trial with a refused memory override
+  (see "Input overrides"). No trial behind the ledger has overrides yet, so
+  this affects 0 of its trials; the end-to-end self-test has 10 such trials
+  (5 addresses, each in fast and in step mode).
 
 A function with fewer than 8 comparable fast trials is retried in step mode,
 and with more seeds when that is not enough (see "Driver and ledger").
@@ -532,7 +623,9 @@ batches in a pool of 24 worker processes (`--workers`). One batch
 4. re-runs in step mode every seed of a function with fewer than 8 comparable
    fast trials (budget 4000, `--step-budget`) and every fast trial that did
    not match (budget 100000, `--confirm-budget`);
-5. writes `result.json` with one row per function, including the result lines
+5. finds and confirms extra trials for the verified functions that are not
+   reached in full (see "Extra trials");
+6. writes `result.json` with one row per function, including the result lines
    of every mismatching trial.
 
 Functions that come out of this with fewer than 8 comparable trials go through
@@ -557,8 +650,8 @@ Function status:
 
 - `unsupported`: an instruction of the body was not translated (`note` names
   the mnemonics). Trials still run and are counted;
-- `mismatch`: a comparable trial differs and its step-mode re-run did not
-  clear it;
+- `mismatch`: a comparable trial, first or extra, differs and its step-mode
+  re-run did not clear it;
 - `verified`: at least 8 comparable trials and all of them match. `mode` is
   `fast` when the fast trials carry the claim and `step` when the step-mode
   retry does; a step trial that ends at its budget verifies only the steps it
@@ -572,13 +665,14 @@ Function status:
 ascending by address, split where the contract tables are split):
 
 ```
-address  bytes_sha256  lift_sha256  status  mode  trials  matched  insn_total  insn_covered  note
+address  bytes_sha256  lift_sha256  status  mode  trials  matched  insn_total  insn_covered  extra  note
 ```
 
 `bytes_sha256` is the contract row's hash and `lift_sha256` hashes the
 generated C of the function. `trials` and `matched` count the comparable and
-the matching trials of `mode`; `insn_covered` counts the instructions reached
-by matching trials. `note` starts with `64 seeds` for a row of the second
+the matching first trials of `mode`; `insn_covered` counts the instructions
+reached by matching trials, first and extra; `extra` is the number of extra
+trials listed for the function (see "Extra trials"). `note` starts with `64 seeds` for a row of the second
 round; an empty field is written as `-`. `port/lifted/manifest.json` records
 the counts per status, the coverage histogram of verified functions, the
 instruction totals (all instructions, those reached by matching trials of
@@ -606,5 +700,160 @@ ran last before the traces part and the first field that differs.
 image: hand-encoded snippets for every kind of event, terminal and memory
 record, every translated VEX-encoded form and the x87 environment instructions
 (with operands that straddle a page and operands that fault) go through both
-sides, and result lines and traces must be equal.
-`scripts/test_lift_driver.py` covers the comparison and status rules.
+sides, and result lines and traces must be equal. Its
+`overrides` suite has a snippet for every kind of input override and checks,
+on the reference's trace, that the override produced what it must: a register
+override that turns a faulting trial into a returning one, a memory override
+that does the same, a dword across two pages that materialise in the opposite
+order, overlapping dwords, an image page (and that the next trial sees the
+image again), the stack, the three registers and the `ST(0)` parts of a call
+stub, the registers of stubbed instructions, initial `XMM` and x87 values,
+the flags, and the five kinds of refused memory override.
+`scripts/test_lift_driver.py` covers the comparison and status rules, the
+choice of extra trials and the text forms of trials and overrides.
+
+### Extra trials
+
+The first 16 seeds reach under half of the instructions. After a batch's
+functions have their status, every **verified** function that its matching
+trials do not reach in full gets extra trials (`batch_verify.py`,
+`explore`, `choose_trials`, `extra_stage`):
+
+1. **Explore, lifted side only.** The seeds `seed_for(address, 16..16+4095)`
+   (`--explore-seeds`, 4096) and the first seeds on which the reference ran
+   out of time are run by the runner alone, in step mode with a budget of
+   20000 steps (`--explore-budget`), which costs no reference time (measured
+   on 60 functions with 1024 seeds each: of 61,440 trials 1,475 run into this
+   budget; ten times the budget makes 3 more trials usable and takes 2.9 times
+   as long). A trial
+   is a candidate when it ends at a real terminal, not at the budget, and its
+   call events, stubbed instructions and materialised pages together are at
+   most 4000 (`EXTRA_COST_MAX`: each is a debugger round trip on the
+   reference). For every distinct coverage bitmap the cheapest candidate is
+   kept, then the one with the lowest seed index.
+2. **Choose.** Greedy set cover: repeatedly the candidate that adds the most
+   instructions to what is reached so far; among equals the cheapest, then the
+   lowest seed index; at most 64 trials per function over all rounds
+   (`--extra-max`).
+3. **Confirm on the reference.** Exactly the chosen trials are run like first
+   trials: `ref_dbg` in fast mode with a wall-clock limit of 2000 ms
+   (`--extra-timeout-ms`), then the runner on the ones the reference finished,
+   many trials per process. A chosen trial that does not match is re-run in
+   step mode (budget 100000) and judged by the rule for first trials: it counts
+   as matched when the stepped trial reaches a real terminal and matches;
+   otherwise **the function is a mismatch**, whatever its first trials said.
+   Nothing the exploration saw is used as a result: coverage comes from the
+   runner's run of the confirmed trial.
+4. Steps 2 and 3 repeat up to 3 times (`EXTRA_ROUNDS`) with the candidates not
+   yet tried, which makes up for trials the reference excluded.
+
+Only an extra trial that matched counts, and one is *used* when it adds an
+instruction to what the trials before it reached. Extra trials never make a
+function verified: the status rules above look at the first trials only. The
+second round (64 seeds) explores the seeds after its own.
+
+The exploration is deterministic; which chosen trials the reference times out
+is not. The trials behind a ledger are therefore written down
+(`port/lifted/trials_part1.tsv`, `trials_part2.tsv`, split like the ledger):
+
+```
+address  trials
+```
+
+one line per function with extra trials, ascending by address; `trials` is a
+space-separated list in the order the trials were run. A trial reads
+`<seed index>` or `<seed index>/<override>,<override>,...` with an override
+written `<letter><a>[.<b>]=<v>` (hex, `.b` left out when 0), for example
+`17/r6=30000400,m5ff00004=0,c1.2=5`. For a verified function the list is its
+used extra trials; for a function an extra trial made a mismatch it also has
+the mismatching ones. `driver.py run --replay` explores nothing and runs
+exactly the listed trials after the first trials of each function, so the
+coverage the ledger states can be checked from committed files; a replayed
+batch has its own key, which includes the listed trials.
+`driver.py trial <entry> <trial>...` runs named trials of one function on both
+sides (`--lifted-only` for the runner alone, `--step <budget>` for step mode)
+and prints result, coverage bitmap and cost of each.
+
+The ledger's `extra` column is the number of trials listed for the function;
+`trials` and `matched` keep counting the first trials only. The manifest has
+`extra_trials` (functions, trials, and row count and hash of each trials
+file), `instructions_covered_by_first_trials` and the parameters above.
+
+Measured on the whole inventory (16 workers, 1850 s wall, of which the
+exploration is 21,150 of 29,217 process-seconds): 154,850,857 lifted-only
+trials explored for the 37,800 verified functions their first trials do not
+reach in full; 64,784 trials chosen and run on the
+reference, 64,778 matched, 6 excluded (4 `ref_harness`, 2 `lift_foreign`),
+none mismatched, none timed out, 1 matched only in step mode. The 64,778
+matching ones are used by 29,689 functions (14,622 of them use one, 45 use
+20 or more, 1 reached the limit of 64) and complete 13,064. Instructions reached by matching
+trials of verified functions went from 2,964,656 (45.1%, first trials alone)
+to 4,497,259 of 6,570,415 (68.4%), and the verified functions reached in full
+from 43,471 to 56,535. A replay of 6,000 functions (`run --stride 6000
+--replay`) gave every one of them the status and `insn_covered` of the
+ledger; one function used one extra trial fewer, because a first trial the
+reference had timed out in the ledger's run finished in the replay.
+
+### Coverage frontier
+
+`python scripts/lift/frontier.py [--probe] [--first-trials]` reads the batch
+results of the current tools and puts every instruction that matching trials
+of a verified function do not reach into one class:
+
+- **excluded**: a trial reached it, but the trial was excluded (by reason).
+  The reference does not say where a trial it gave up had been, so `--probe`
+  runs those trials on the lifted side alone, in step mode;
+- **frontier**: no trial reached it and it is the static successor of an
+  instruction that was reached. The class says what stopped the trials there:
+  a conditional branch one side of which was never taken (split by loop
+  entry or back edge, loop exit, and other branches, and by where the
+  condition's value comes from), a jump table target never selected, a fault
+  at the instruction before it (by the faulting address: null or small
+  integer, float pattern, below the image, between image and arena, above the
+  arena, upper half; and by where the pointer came from), an exception, a
+  call into the body that does not come back, a step budget;
+- **behind**: reachable from frontier instructions only through other
+  unreached instructions; counted for the class of the nearest one;
+- **detached**: no static path from the entry (padding, table data decoded as
+  instructions, code only exception tables lead to).
+
+Where a value comes from is found by a backward scan over straight-line code
+(call stub result, field loaded through a pointer and where that pointer came
+from, stack slot, global, register argument, x87/SSE comparison, constant);
+it is a classification for planning, not a proof. `--first-trials` leaves the
+extra trials out, which is the measurement before them. The tool feeds nothing
+into the ledger and is not part of the batch key.
+
+Measured on the run behind the ledger (`--probe`; unreached instructions of
+verified functions, frontier classes with what lies behind them):
+
+| Class | First trials alone | With extra trials |
+| --- | ---: | ---: |
+| conditional branch, one side never taken | 1,447,342 | 825,324 |
+| fault: null or small integer | 1,030,504 | 499,373 |
+| conditional loop entry or back edge | 480,233 | 508,844 |
+| excluded: reference timeout | 199,543 | 26,030 |
+| fault: upper half (unshaped value) | 172,985 | 56,418 |
+| conditional loop exit | 64,197 | 44,271 |
+| switch target never selected | 55,401 | 35,416 |
+| fault: below the image | 41,649 | 21,525 |
+| fault: above the arena (unshaped value) | 40,156 | 11,793 |
+| fault: float pattern | 27,346 | 8,123 |
+| fault: image to arena gap | 19,735 | 11,032 |
+| exception: divide error | 13,016 | 17,992 |
+| excluded: lifted foreign address | 7,841 | 15 |
+| call into the body does not come back | 2,264 | 1,277 |
+| fault: general protection (alignment) | 1,810 | 4,478 |
+| detached: no static path from the entry | 456 | 123 |
+| excluded: reference harness | 256 | 256 |
+| excluded: lifted budget | 158 | 0 |
+| detached: padding | 3 | 2 |
+| all, in functions not reached in full | 3,604,895 in 37,800 | 2,072,292 in 24,736 |
+
+A class can grow: an instruction moves to the class of the frontier it is now
+behind. Of what is left, the deciding value is most often a global (406,229
+instructions, 19.6%; a conditional branch on one 173,552, a null or small
+pointer loaded from one 170,211), which no seed changes because image data is
+the same in every trial; then a field read through a loaded pointer
+(282,243), a stack local (258,785) and a call stub's result or a field of it
+(255,819). Those are what input overrides are for.

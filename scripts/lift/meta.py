@@ -39,6 +39,10 @@ SEED_BASE = 0x5EED0000
 # Model features of a function (LM_F_* in lift_model.h, the job's M line).
 F_YMM, F_X87_ENV = 1, 2
 LEGACY_PREFIXES = frozenset((0x26, 0x2E, 0x36, 0x3E, 0x64, 0x65, 0x66, 0x67, 0xF0, 0xF2, 0xF3))
+# Per-trial input overrides (lift_model.h, LM_OVR_*). An override is (kind letter, a, b, v);
+# the letter's position here is its LM_OVR_* number.
+OVERRIDE_LETTERS = "?rmcixsf"
+OVERRIDE_MAX = 1024
 
 
 def mix32(x: int) -> int:
@@ -53,6 +57,50 @@ def mix32(x: int) -> int:
 
 def seed_for(addr: int, index: int) -> int:
     return mix32(addr ^ (SEED_BASE + index))
+
+
+def override_id(overrides) -> int:
+    """lm_ovr_id: what names a non-empty override list in result, coverage and trace lines."""
+    h = 0xCBF29CE484222325
+    words = [len(overrides)]
+    for kind, a, b, v in overrides:
+        words += [OVERRIDE_LETTERS.index(kind), a, b, v]
+    for word in words:
+        for byte in (word & 0xFFFFFFFF).to_bytes(4, "little"):
+            h = ((h ^ byte) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+    return h
+
+
+def check_overrides(overrides) -> None:
+    """Raises ValueError for a list the tools would refuse as malformed (lm_ovr_wellformed)."""
+    if len(overrides) > OVERRIDE_MAX:
+        raise ValueError(f"{len(overrides)} overrides in one trial")
+    for kind, a, b, v in overrides:
+        limits = {"r": (8, 1), "m": (1 << 32, 1), "c": (1 << 32, 6), "i": (1 << 32, 4), "x": (32, 1), "s": (8, 3),
+                  "f": (1, 1)}.get(kind)
+        if limits is None or not (0 <= a < limits[0] and 0 <= b < limits[1] and 0 <= v < 1 << 32):
+            raise ValueError(f"override {(kind, a, b, v)!r} is out of range")
+        if (kind, b) in (("c", 5), ("s", 2)) and v > 0xFFFF:
+            raise ValueError(f"override {(kind, a, b, v)!r}: sign and exponent are 16 bits")
+
+
+def trial_token(index: int, overrides=()) -> str:
+    """Text of one recorded trial: its seed index, then `/` and its overrides joined by `,`.
+    An override reads <letter><a>[.<b>]=<v>, numbers in hex."""
+    if not overrides:
+        return str(index)
+    return f"{index}/" + ",".join(f"{kind}{a:x}" + (f".{b:x}" if b else "") + f"={v:x}" for kind, a, b, v in overrides)
+
+
+def parse_trial_token(text: str) -> tuple[int, tuple]:
+    index, _, rest = text.partition("/")
+    overrides = []
+    for part in rest.split(",") if rest else []:
+        left, _, value = part[1:].partition("=")
+        a, _, b = left.partition(".")
+        overrides.append((part[0], int(a, 16), int(b, 16) if b else 0, int(value, 16)))
+    check_overrides(overrides)
+    return int(index), tuple(overrides)
 
 
 @dataclass
@@ -159,8 +207,16 @@ def build_meta(fn: Function) -> Meta:
     return meta
 
 
-def job_lines(meta: Meta, trials: list[tuple[int, int, int]]) -> list[str]:
-    """trials: (seed, mode, budget). mode 0 = fast, 1 = step."""
+def trial_lines(trial) -> list[str]:
+    """Job lines of one trial: (seed, mode, budget) or (seed, mode, budget, overrides)."""
+    seed, mode, budget = trial[:3]
+    overrides = trial[3] if len(trial) > 3 else ()
+    check_overrides(overrides)
+    return [f"T {seed:x} {mode} {budget}"] + [f"P {kind} {a:x} {b:x} {v:x}" for kind, a, b, v in overrides]
+
+
+def job_lines(meta: Meta, trials: list[tuple]) -> list[str]:
+    """trials: (seed, mode, budget[, overrides]). mode 0 = fast, 1 = step."""
     fn = meta.fn
     out = [f"F {fn.addr:x} {len(fn.ranges)} {len(meta.calls)} {len(meta.stubs)} {len(meta.windows)}"]
     if meta.features:
@@ -169,6 +225,7 @@ def job_lines(meta: Meta, trials: list[tuple[int, int, int]]) -> list[str]:
     out += [f"C {site:x} {pop} {int(fp)}" for site, (pop, fp) in sorted(meta.calls.items())]
     out += [f"I {addr:x} {length} {kind}" for addr, (length, kind) in sorted(meta.stubs.items())]
     out += [f"W {lo:x} {hi:x}" for lo, hi in meta.windows]
-    out += [f"T {seed:x} {mode} {budget}" for seed, mode, budget in trials]
+    for trial in trials:
+        out += trial_lines(trial)
     out.append("E")
     return out

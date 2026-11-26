@@ -20,7 +20,8 @@ ROOT = Path(__file__).resolve().parents[1]
 LEDGER = ROOT / "port" / "lifted"
 CONTRACTS = ROOT / "work" / "binary_contracts"
 COLUMNS = ["address", "bytes_sha256", "lift_sha256", "status", "mode", "trials", "matched", "insn_total",
-           "insn_covered", "note"]
+           "insn_covered", "extra", "note"]
+TRIAL = r"\d+(/[rmcixsf][0-9a-f]+(\.[0-9a-f]+)?=[0-9a-f]+(,[rmcixsf][0-9a-f]+(\.[0-9a-f]+)?=[0-9a-f]+)*)?"
 STATUSES = {"verified", "mismatch", "unsupported", "uncomparable", "untested"}
 MIN_COMPARABLE = 8
 INPUT_COLUMNS = ("address", "body_ranges", "sha256", "callee_pop_bytes", "return_type")
@@ -79,6 +80,32 @@ class LedgerTests(unittest.TestCase):
             "comparable": sum(int(r["trials"]) for r in verified),
             "matched": sum(int(r["matched"]) for r in verified),
         })
+
+    def test_extra_trials_are_the_ones_the_ledger_counts(self) -> None:
+        """Every function's `extra` count is the number of trials listed for it in the trials files."""
+        extra = self.manifest["extra_trials"]
+        listed: dict[str, list[str]] = {}
+        for name, part in extra["files"].items():
+            data = (LEDGER / name).read_bytes().replace(b"\r\n", b"\n")
+            self.assertEqual(hashlib.sha256(data).hexdigest(), part["sha256"], name)
+            lines = data.decode("ascii").splitlines()
+            self.assertEqual(lines[0].split("\t"), ["address", "trials"])
+            self.assertEqual(len(lines) - 1, part["rows"])
+            for line in lines[1:]:
+                address, trials = line.split("\t")
+                self.assertNotIn(address, listed)
+                listed[address] = trials.split(" ")
+                self.assertEqual(len(set(listed[address])), len(listed[address]), address)
+                for trial in listed[address]:
+                    self.assertRegex(trial, f"^{TRIAL}$", address)
+        self.assertEqual(list(listed), sorted(listed))
+        self.assertEqual({r["address"]: int(r["extra"]) for r in self.rows if r["extra"] != "0"},
+                         {address: len(trials) for address, trials in listed.items()})
+        self.assertEqual((extra["functions"], extra["trials"]), (len(listed), sum(map(len, listed.values()))))
+        by_status = {r["address"]: r["status"] for r in self.rows}
+        self.assertLessEqual({by_status[address] for address in listed}, {"verified", "mismatch"})
+        first = self.manifest["instructions_covered_by_first_trials"]
+        self.assertLessEqual(first, self.manifest["instructions"]["covered_in_verified"])
 
     def test_ledger_was_made_by_these_sources(self) -> None:
         for name, digest in self.manifest["tool_sources"].items():
