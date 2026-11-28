@@ -4630,9 +4630,12 @@ static uint8_t addr_class(uint32_t v) {
     return g_pstate[v >> 12] == PG_COMMITTED ? 2u : 0u;
 }
 
-/* A memory record as orig32.c writes it: n (key, size) pairs, then each region's bytes and one class per dword. */
+/* A memory record as orig32.c writes it: n (key, size) pairs, then each region's bytes and one class byte per dword:
+ * addr_class of the value | addr_class of the value decoded as the C runtime decodes a pointer << 2 (orig32.c's
+ * decoded(): XOR with __security_cookie, then rotated right by its low five bits). */
 static void write_regions(const char *path, uint32_t result, uint32_t n, const uint32_t (*region)[3]) {
-    uint32_t i, a, head[6];
+    uint32_t i, a, head[6], cfg = data_dir(10u), at = cfg != 0u && rd32(cfg) >= 64u ? rd32(cfg + 60u) : 0u;
+    uint32_t cookie = at != 0u ? rd32(at) : 0u;
     FILE *f = fopen(path, "wb");
     if (f == NULL) {
         die("cannot write a memory record");
@@ -4650,7 +4653,8 @@ static void write_regions(const char *path, uint32_t result, uint32_t n, const u
     for (i = 0u; i < n; ++i) {
         fwrite(GP(region[i][2]), 1u, region[i][1], f);
         for (a = 0u; a < region[i][1]; a += 4u) {
-            fputc(addr_class(rd32(region[i][2] + a)), f);
+            uint32_t v = rd32(region[i][2] + a);
+            fputc(addr_class(v) | addr_class(_rotr(v ^ cookie, (int)(cookie & 31u))) << 2, f);
         }
     }
     fclose(f);

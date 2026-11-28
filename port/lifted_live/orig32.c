@@ -9,6 +9,9 @@
  *                   the preferred image base)
  *   <prefix>.mem    its writable sections when the entry returns and, for every
  *                   aligned dword in them, what kind of address its value is
+ *                   (bits 0-1 of a class byte) and what kind of address it is
+ *                   once decoded as the DLL's C runtime decodes a pointer
+ *                   (bits 2-3, see decoded())
  *   <prefix>.valloc its VirtualAlloc calls with their results
  *   <prefix>.env    this process's executable path, command line, stack base
  *                   and ESP at the DLL entry, which the lifted run is given
@@ -249,12 +252,29 @@ static uint8_t addr_class(uint32_t v) {
 
 static void put32(FILE *f, uint32_t v) { fwrite(&v, 4u, 1u, f); }
 
-/* A memory record: header, n (key, size) pairs, then each region's bytes followed by one class per dword. */
+/* The value as the DLL's C runtime decodes an encoded pointer (try_get_function, 0x116a84e6..0x116a84f6):
+ * rotated right by the low five bits of __security_cookie after an XOR with it. The cookie's address is the load
+ * configuration's SecurityCookie; 0 when there is none, and then the value is returned as it is. */
+static uint32_t g_cookie_at;
+static uint32_t decoded(uint32_t v) {
+    uint32_t cookie = g_cookie_at != 0u ? *(const uint32_t *)(uintptr_t)g_cookie_at : 0u;
+    return _rotr(v ^ cookie, (int)(cookie & 31u));
+}
+
+/* A memory record: header, n (key, size) pairs, then each region's bytes followed by one class byte per dword:
+ * addr_class of the value | addr_class of decoded(value) << 2. */
 static int write_regions(const char *path, uint32_t n, const uint32_t *key, uint8_t *const *at, const uint32_t *size) {
     FILE *f = fopen(path, "wb");
     uint32_t i, a;
+    IMAGE_DATA_DIRECTORY cfg = nt_headers()->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG];
     if (f == NULL) {
         return 0;
+    }
+    g_cookie_at = 0u;
+    if (cfg.VirtualAddress != 0u && cfg.Size >= 64u) {
+        /* SecurityCookie is a VA, relocated with the image; rebased here in case it is not. */
+        uint32_t va = ((IMAGE_LOAD_CONFIG_DIRECTORY32 *)(g_base + cfg.VirtualAddress))->SecurityCookie;
+        g_cookie_at = va - (uint32_t)(uintptr_t)g_base < g_image_size ? va : va - PREFERRED + (uint32_t)(uintptr_t)g_base;
     }
     fwrite("LMEM", 4u, 1u, f);
     put32(f, (uint32_t)(uintptr_t)g_base);
@@ -271,7 +291,7 @@ static int write_regions(const char *path, uint32_t n, const uint32_t *key, uint
         for (a = 0u; a < size[i]; a += 4u) {
             uint32_t v;
             memcpy(&v, at[i] + a, 4u);
-            fputc(addr_class(v), f);
+            fputc(addr_class(v) | addr_class(decoded(v)) << 2, f);
         }
     }
     return fclose(f) == 0;
