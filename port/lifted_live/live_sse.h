@@ -282,47 +282,47 @@ LIVE_SSE_SI_BIT(por, _mm_or_si128)
 LIVE_SSE_SI_BIT(pandn, _mm_andnot_si128)
 #undef LIVE_SSE_SI_BIT
 
-/* ---- comparisons (comiss / ucomiss / comisd / ucomisd) --------------------- */
+/* ---- comparisons (comiss / ucomiss / comisd / ucomisd) ---------------------
+ * The instructions set ZF, PF, CF = 1, 1, 1 when the operands are unordered, else ZF = (a == b), PF = 0,
+ * CF = (a < b). MSVC's _mm_[u]comi* intrinsics return the IEEE result instead (0 for == and < when
+ * unordered), so the unordered case comes from cmpunord, a quiet compare: it raises no MXCSR flag that the
+ * [u]comi instructions on the same operands do not raise already. */
 
 static __forceinline void live_sse_comiss_v(lift_ctx *c, __m128 a, __m128 b) {
-    uint8_t zf = (uint8_t)_mm_comieq_ss(a, b);
-    uint8_t cf = (uint8_t)_mm_comilt_ss(a, b);
-    c->zf = zf;
-    c->cf = cf;
-    c->pf = (uint8_t)(zf & cf);
+    uint8_t un = (uint8_t)(_mm_movemask_ps(_mm_cmpunord_ss(a, b)) & 1);
+    c->zf = (uint8_t)(un | (uint8_t)_mm_comieq_ss(a, b));
+    c->cf = (uint8_t)(un | (uint8_t)_mm_comilt_ss(a, b));
+    c->pf = un;
     c->of = 0u;
     c->af = 0u;
     c->sf = 0u;
 }
 
 static __forceinline void live_sse_ucomiss_v(lift_ctx *c, __m128 a, __m128 b) {
-    uint8_t zf = (uint8_t)_mm_ucomieq_ss(a, b);
-    uint8_t cf = (uint8_t)_mm_ucomilt_ss(a, b);
-    c->zf = zf;
-    c->cf = cf;
-    c->pf = (uint8_t)(zf & cf);
+    uint8_t un = (uint8_t)(_mm_movemask_ps(_mm_cmpunord_ss(a, b)) & 1);
+    c->zf = (uint8_t)(un | (uint8_t)_mm_ucomieq_ss(a, b));
+    c->cf = (uint8_t)(un | (uint8_t)_mm_ucomilt_ss(a, b));
+    c->pf = un;
     c->of = 0u;
     c->af = 0u;
     c->sf = 0u;
 }
 
 static __forceinline void live_sse_comisd_v(lift_ctx *c, __m128d a, __m128d b) {
-    uint8_t zf = (uint8_t)_mm_comieq_sd(a, b);
-    uint8_t cf = (uint8_t)_mm_comilt_sd(a, b);
-    c->zf = zf;
-    c->cf = cf;
-    c->pf = (uint8_t)(zf & cf);
+    uint8_t un = (uint8_t)(_mm_movemask_pd(_mm_cmpunord_sd(a, b)) & 1);
+    c->zf = (uint8_t)(un | (uint8_t)_mm_comieq_sd(a, b));
+    c->cf = (uint8_t)(un | (uint8_t)_mm_comilt_sd(a, b));
+    c->pf = un;
     c->of = 0u;
     c->af = 0u;
     c->sf = 0u;
 }
 
 static __forceinline void live_sse_ucomisd_v(lift_ctx *c, __m128d a, __m128d b) {
-    uint8_t zf = (uint8_t)_mm_ucomieq_sd(a, b);
-    uint8_t cf = (uint8_t)_mm_ucomilt_sd(a, b);
-    c->zf = zf;
-    c->cf = cf;
-    c->pf = (uint8_t)(zf & cf);
+    uint8_t un = (uint8_t)(_mm_movemask_pd(_mm_cmpunord_sd(a, b)) & 1);
+    c->zf = (uint8_t)(un | (uint8_t)_mm_ucomieq_sd(a, b));
+    c->cf = (uint8_t)(un | (uint8_t)_mm_ucomilt_sd(a, b));
+    c->pf = un;
     c->of = 0u;
     c->af = 0u;
     c->sf = 0u;
