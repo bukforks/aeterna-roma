@@ -5,7 +5,7 @@
  * table at live_native_<entry> and still lifts each one as atomic_<entry>. A stand-in follows the lifted
  * function's protocol (port/lifted_live/live.h): it is entered at any address of the function's ranges,
  * leaves through lift_leave with ESP and EIP as the function's ret leaves them, and never returns. It hands
- * the call to atomic_<entry> when it is entered anywhere but the entry, when LIVE_NATIVE=0, and when its
+ * the call to atomic_<entry> when it is entered anywhere but the entry, unless LIVE_NATIVE=1, and when its
  * checks find a case it does not reproduce; it does that before it writes anything the lifted code would
  * not write the same way.
  *
@@ -25,15 +25,17 @@ LIFT_NORETURN void atomic_1156a650(lift_ctx *c);
 LIFT_NORETURN void atomic_1018ce70(lift_ctx *c);
 
 /* ---- on/off ---------------------------------------------------------------------------------------------
- * LIVE_NATIVE=0 in the environment makes every stand-in hand its calls to the lifted function, so one build
- * can be timed both ways. live_native_set does the same for a test harness. */
+ * The stand-ins are off unless the environment has LIVE_NATIVE=1: every stand-in hands its calls to the
+ * lifted function, so one build can be timed both ways. Off by default since 2026-11-28, when two of four
+ * battle-load runs with LIVE_NATIVE=1 hung during the database load (no lifted-only run did), cause not yet
+ * found. live_native_set switches them for a test harness. */
 static volatile long native_mode = -1;
 
 static int native_on(void) {
     long m = native_mode;
     if (m < 0) {
         const char *e = getenv("LIVE_NATIVE");
-        m = e != NULL && e[0] == '0' && e[1] == '\0' ? 0 : 1;
+        m = e != NULL && e[0] == '1' && e[1] == '\0' ? 1 : 0;
         native_mode = m;
     }
     return (int)m;
