@@ -1,0 +1,268 @@
+#!/usr/bin/env python3
+r"""scripts/lift/compare_rungs.py and the records of scripts/lift/watch_rungs.py, as far as they can be tested without a
+running program: the lifted game's log read from a run log, the log as compared, the data files of a file record, the
+windows as first seen, and each rung's comparison on records in a temporary folder. `watch_rungs.py selftest` runs the
+collectors themselves on a stand-in.
+
+Where the lines come from. No record of the original game's log, windows or file opens exists yet; a test that needs
+one makes it from a lifted record, says so, and changes one line where it needs a difference.
+  - RUN_LOG: lines of a real run log, X:\decompilation\generated\lifted\live\last_run.txt of 2026-11-28 12:10 (191 s,
+    to the menu), shortened: the start of the stdout copy of the game's log, two of the runner's own lines, then guest
+    lines of stderr: the first six, one message split over three calls, three of the slowest-sections report, the last
+    five and the banner. One line of the runner's own ("live: TLS callbacks present and not run", a text of
+    port/lifted_live/live_main.c) is put among the guest lines in one test, to show that it ends a message: no real run
+    log has one there.
+  - MODS_LIFTED: the first lines of that run's mods.log.txt (its --profile, 2026-11-28 12:07). MODS_ORIGINAL: the first
+    lines of the original game's, from this user's application data (2026-09-06, a run with mod packs).
+  - FILES_LIFTED: lines 148-163 of lifted_files.txt of a lifted run watched for this test (2026-11-28 14:19, the lane's
+    own build of live.exe, --max-frames 30, to the menu in 351 s; scripts/lift/watch_game.py's write_files on a
+    Microsoft-Windows-Kernel-File trace of its first 120 s). FILES_ORIGINAL: those lines with the game folder taken off,
+    as watch_game.py names a file under the program's own folder (relative to it): what a record of Rome2.exe, which is
+    in the game folder, would hold if it opened the same files. Where a test changes their order, it says so.
+  - PROBE_WINDOWS: the window record `watch_rungs.py selftest` wrote of its stand-in (2026-11-28, Windows 11 build
+    26300, 150% scaling). LIFTED_WINDOWS: lifted_windows.txt of that lifted run, whole.
+  The menu, VFS and window checks are also run with one line of a record changed, as the test says.
+"""
+from __future__ import annotations
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts" / "lift"))
+import compare_rungs  # noqa: E402
+
+STAT = "ms delta, {}ms total, 0MB allocated total, 0 bytes delta allocated, total UniStrings:0)"
+RUN_LOG = (
+    "PRE_DB_APP_INIT: section timings initialised\n"
+    "PRE_DB_APP_INIT: Done Finished run_vars (0ms delta, 0ms total, 0MB allocated total, 0 bytes delta allocated, total UniStrings:0)\n"
+    "REACHED: DLL entry returned 1 for DLL_PROCESS_ATTACH (CRT start-up and static initializers ran)\n"
+    "launcher: blocks 12240000 (0x14a00000 bytes), 26c40000 (0x392c0000 bytes)\n"
+    "guest: Verifying heaps...guest:  : duration 0ms\n"
+    "guest: PRE_DB_APP_INIT: section timings initialised\n"
+    "guest: PRE_DB_APP_INIT: Done Finished run_vars (0ms delta, 0ms total, 0MB allocated total, 0 bytes delta allocated, total UniStrings:0)\n"
+    "guest: PRE_DB_APP_INIT: Done VFS started (37ms delta, 37ms total, 0MB allocated total, 0 bytes delta allocated, total UniStrings:0)\n"
+    "guest: PRE_DB_APP_INIT: Done Finished VFS load_release (34164ms delta, 34201ms total, 0MB allocated total, 0 bytes delta allocated, "
+    "total UniStrings:0)\n"
+    "guest: PRE_DB_APP_INIT: Done Finished ws_create (3028ms delta, 37229ms total, 0MB allocated total, 0 bytes delta allocated, total UniStrings:0)\n"
+    "guest: Opening database: Done marriage_types_tableguest:  (5 records) guest: 32ms delta, 14110ms total, 0MB allocated total, 0 bytes delta "
+    "allocated, total UniStrings:0)\n"
+    "guest: Opening database: Top 10 took 75174 ms (65.2%)\n"
+    "guest:   0: building_levels_table, 29243 ms (25.4%) guest:  (4239 records) guest: \n"
+    "guest:   2: Done m_vfs.load_mods, 12358 ms (10.7%)\n"
+    "guest: Opening database: Done Init completed (2ms delta, 115383ms total, 0MB allocated total, 0 bytes delta allocated, total UniStrings:0)\n"
+    "guest: WS_LOADING_SCREEN_IMP::pf_on_destroy()\n"
+    "guest: d3d call failed (0x80070057) : E_INVALIDARG\n"
+    "guest: \n\n*******************************************\n***  TIME TO FIRST FRAME: 186seconds\n*******************************************\n\n\n")
+MASKED = "(#ms delta, #ms total, #MB allocated total, # bytes delta allocated, total UniStrings:#)"
+LINES = [  # the log of RUN_LOG as compared
+    "Verifying heaps... : duration #ms",
+    "PRE_DB_APP_INIT: section timings initialised",
+    f"PRE_DB_APP_INIT: Done Finished run_vars {MASKED}",
+    f"PRE_DB_APP_INIT: Done VFS started {MASKED}",
+    f"PRE_DB_APP_INIT: Done Finished VFS load_release {MASKED}",
+    f"PRE_DB_APP_INIT: Done Finished ws_create {MASKED}",
+    "Opening database: Done marriage_types_table (5 records) #ms delta, #ms total, #MB allocated total, # bytes delta allocated, total UniStrings:#)",
+    f"Opening database: Done Init completed {MASKED}",
+    "WS_LOADING_SCREEN_IMP::pf_on_destroy()",
+    "d3d call failed (0x80070057) : E_INVALIDARG",
+    "*******************************************",
+    "***  TIME TO FIRST FRAME: #seconds",
+    "*******************************************",
+]
+MODS_LIFTED = ["blood_rome2.pack", "\tthis is a PATCH pack", "\tthis pack is of the original game packs; accepting it",
+               "boot.pack", "\tthis is a BOOT pack", "\tthis pack is of the original game packs; accepting it"]
+MODS_ORIGINAL = ["@minion_dei_wonders.pack", "\tthis is a MOD pack",
+                 "\tthis mod pack was not specified in the command line or any user script; rejecting it"]
+PROBE_WINDOWS = [
+    "1 class=aeterna_rungs_probe classstyle=0x0000000b style=0x04cf0000 exstyle=0x00000100 pos=10,20 window=640x480 client=618x424 "
+    "dpiawareness=2 dpi=144 visible=0 iconic=0 title=probe window",
+    "2 class=IME classstyle=0x00004000 style=0x8c000000 exstyle=0x00000000 pos=0,0 window=0x0 client=0x0 dpiawareness=2 dpi=144 visible=0 "
+    "iconic=0 title=Default IME",
+    "1 class=aeterna_rungs_probe classstyle=0x0000000b style=0x04cf0000 exstyle=0x00000100 pos=10,20 window=800x600 client=778x544 "
+    "dpiawareness=2 dpi=144 visible=0 iconic=0 title=probe window",
+    "1 gone",
+    "2 gone",
+]
+PROBE_FIRST = ("class=aeterna_rungs_probe classstyle=0x0000000b style=0x04cf0000 exstyle=0x00000100 window=640x480 client=618x424 "
+               "dpiawareness=2 title=probe window")
+LIFTED_WINDOWS = [
+    "1 class=ROME 2 classstyle=0x0000000b style=0x94000000 exstyle=0x00000000 pos=0,0 window=3840x2160 client=3840x2160 dpiawareness=0 dpi=96 "
+    "visible=1 iconic=0 title=",
+    "2 class=MSCTFIME UI classstyle=0x00014000 style=0x8c000000 exstyle=0x00000000 pos=0,0 window=0x0 client=0x0 dpiawareness=0 dpi=96 "
+    "visible=0 iconic=0 title=MSCTFIME UI",
+    "3 class=IME classstyle=0x00004000 style=0x8c000000 exstyle=0x00000000 pos=0,0 window=0x0 client=0x0 dpiawareness=0 dpi=96 visible=0 "
+    "iconic=0 title=Default IME",
+    "1 gone",
+    "2 gone",
+    "3 gone",
+]
+LIFTED_FIRST = "class=ROME 2 classstyle=0x0000000b style=0x84000000 exstyle=0x00000000 window=3840x2160 client=3840x2160 dpiawareness=0 title="
+# lines 148-163 of the record: the game folder through a junction of the worktree, as asked, in another case, and where it
+# leads; the profile's mods.log.txt opened again between two packs
+GAME = "X:\\Sandbox\\aeterna-lane-rungcmp\\Total War Rome II\\"
+LOWER = "X:\\sandbox\\aeterna-lane-rungcmp\\total war rome ii\\"
+LEADS = "X:\\decompilation\\Total War Rome II\\"
+MODS = "X:\\Sandbox\\aeterna-lane-rungcmp\\generated\\lifted\\live\\profile\\The Creative Assembly\\Rome2\\logs\\mods.log.txt"
+FILES_LIFTED = [
+    "1 X:\\Sandbox\\aeterna-lane-rungcmp\\generated\\lifted\\live\\profile\\The Creative Assembly\\Rome2\\ui_cache\\",
+    "1 X:\\Sandbox\\aeterna-lane-rungcmp\\generated\\lifted\\live\\profile\\The Creative Assembly\\Rome2\\temp\\",
+    f"1 {GAME}data\\boot.pack",
+    f"1 {LOWER}raw_data\\empiredesigndata\\",
+    f"1 {LOWER}data\\",
+    f"1 {LEADS}data",
+    f"1 {MODS}",
+    f"1 {LOWER}data\\blood_rome2.pack",
+    f"1 {LEADS}data\\blood_rome2.pack",
+    f"1 {MODS}",
+    f"1 {LOWER}data\\boot.pack",
+    f"1 {LEADS}data\\boot.pack",
+    f"1 {MODS}",
+    f"1 {LOWER}data\\data.pack",
+    f"1 {LEADS}data\\data.pack",
+    f"1 {MODS}",
+]
+FILES_ORIGINAL = [line.replace(GAME, "").replace(LOWER, "").replace(LEADS, "") for line in FILES_LIFTED]
+
+
+def written(folder: Path, name: str, lines: list[str]) -> None:
+    (folder / name).write_text("".join(f"{line}\n" for line in lines), encoding="utf-8", newline="\n")
+
+
+class LogTests(unittest.TestCase):
+    def test_the_guest_messages_of_a_run_log(self) -> None:
+        messages = compare_rungs.guest_messages(RUN_LOG)
+        self.assertEqual(messages[:2], ["Verifying heaps...", " : duration 0ms\n"], "the runner's stdout and its own lines before them are not")
+        self.assertEqual(messages[7:10], ["Opening database: Done marriage_types_table", " (5 records) ", f"32{STAT.format(14110)}\n"],
+                         "one call, one message")
+        self.assertEqual(messages[-1], "\n\n*******************************************\n***  TIME TO FIRST FRAME: 186seconds\n"
+                                       "*******************************************\n\n\n", "the banner's own lines are its message's")
+        self.assertEqual(compare_rungs.guest_messages("REACHED: DLL entry returned 1\n"), [])
+
+    def test_a_line_of_the_runner_s_own_ends_a_message(self) -> None:
+        log = RUN_LOG.replace("guest: WS_LOADING", "live: TLS callbacks present and not run\nguest: WS_LOADING")
+        messages = compare_rungs.guest_messages(log)
+        self.assertEqual(messages[-4:-2], [f"Opening database: Done Init completed (2{STAT.format(115383)}\n", "WS_LOADING_SCREEN_IMP::pf_on_destroy()\n"])
+
+    def test_the_log_as_compared(self) -> None:
+        self.assertEqual(compare_rungs.log_lines(compare_rungs.guest_messages(RUN_LOG)), LINES,
+                         "joined, cut into lines, times and memory masked, the slowest-sections report and empty lines left out")
+        self.assertEqual(compare_rungs.through(LINES, compare_rungs.VFS_MARKER), LINES[:5])
+        self.assertEqual(compare_rungs.through(LINES, compare_rungs.MENU_MARKER), LINES[:12])
+        self.assertIsNone(compare_rungs.through(LINES[:5], compare_rungs.MENU_MARKER))
+
+    def test_a_message_reads_back_from_its_line(self) -> None:
+        for message in compare_rungs.guest_messages(RUN_LOG) + ["a \\ b\\n c\r\n", "\\"]:
+            line = compare_rungs.escape(message)
+            self.assertNotIn("\n", line)
+            self.assertEqual(compare_rungs.unescape(line), message)
+
+
+class FileTests(unittest.TestCase):
+    def test_a_path_from_its_data_folder(self) -> None:
+        for line in FILES_LIFTED[2:3] + FILES_LIFTED[10:12] + FILES_ORIGINAL[10:11]:
+            self.assertEqual(compare_rungs.data_path(line[2:]), "data\\boot.pack", "any spelling of the folder, and relative to it")
+        self.assertEqual(compare_rungs.data_path(f"{LOWER}data\\"), "data\\")
+        for line in FILES_LIFTED[:2] + FILES_LIFTED[3:4] + FILES_LIFTED[5:7]:
+            self.assertIsNone(compare_rungs.data_path(line[2:]), line)
+
+    def test_the_first_open_of_each_data_file_in_order(self) -> None:
+        packs = ["data\\boot.pack", "data\\blood_rome2.pack", "data\\data.pack"]
+        self.assertEqual(compare_rungs.data_files(FILES_LIFTED), ["data\\boot.pack", "data\\", "data\\blood_rome2.pack", "data\\data.pack"])
+        self.assertEqual([f for f in compare_rungs.data_files(FILES_ORIGINAL) if f.endswith(".pack")], packs)
+
+
+class WindowTests(unittest.TestCase):
+    def test_each_window_as_first_seen(self) -> None:
+        self.assertEqual(compare_rungs.first_windows(PROBE_WINDOWS), [PROBE_FIRST], "the IME window is left out, later states and the end too")
+        self.assertEqual(compare_rungs.first_windows(LIFTED_WINDOWS), [LIFTED_FIRST], "a class name with a space; the text input windows left out")
+        self.assertEqual(compare_rungs.first_windows(["1 class=x"]), ["unread: class=x"], "a line in another form is kept as it is")
+
+    def test_what_is_compared_of_a_window(self) -> None:
+        shown = PROBE_WINDOWS[0].replace("style=0x04cf0000", "style=0x14cf0000").replace("pos=10,20", "pos=0,0").replace("dpi=144", "dpi=96")
+        self.assertEqual(compare_rungs.first_windows([shown.replace("visible=0", "visible=1")]), [PROBE_FIRST],
+                         "WS_VISIBLE, where it is, the screen's DPI and whether it is shown are not compared")
+        self.assertNotEqual(compare_rungs.first_windows([PROBE_WINDOWS[0].replace("dpiawareness=2", "dpiawareness=0")]), [PROBE_FIRST])
+
+
+class CheckTests(unittest.TestCase):
+    """Each rung's comparison on records in a temporary folder."""
+
+    def setUp(self) -> None:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.records = Path(folder.name)
+
+    def test_menu(self) -> None:
+        ok, text = compare_rungs.log_check(self.records, RUN_LOG)
+        self.assertFalse(ok)
+        self.assertEqual(text, "not compared: no record of the original game's log (original_log.txt); to record one: "
+                               "python scripts/lift/watch_rungs.py watch --log")
+        messages = [compare_rungs.escape(m) for m in compare_rungs.guest_messages(RUN_LOG)]
+        written(self.records, "original_log.txt", messages)  # an "original" made from the lifted run's messages
+        self.assertEqual(compare_rungs.log_check(self.records, RUN_LOG),
+                         (True, "the game's log through the first \"***  TIME TO FIRST FRAME:\" line: 12 lines of the lifted run against the original's 12, "
+                                "the same"))
+        written(self.records, "original_log.txt", [m.replace("Done VFS started", "Done VFS begun") for m in messages])
+        ok, text = compare_rungs.log_check(self.records, RUN_LOG)
+        self.assertFalse(ok)
+        self.assertIn(f"the same for 3 lines, then original: PRE_DB_APP_INIT: Done VFS begun {MASKED} | lifted: PRE_DB_APP_INIT: Done VFS started", text)
+        written(self.records, "original_log.txt", messages[:6])
+        self.assertEqual(compare_rungs.log_check(self.records, RUN_LOG),
+                         (False, "not compared: no \"***  TIME TO FIRST FRAME:\" line in the log of the original game (original_log.txt)"))
+
+    def test_vfs(self) -> None:
+        ok, text = compare_rungs.vfs_check(self.records)
+        self.assertFalse(ok)
+        self.assertEqual(text, "not compared: no copy of the mods.log.txt of the original game (original_mods.log.txt); to make one, after a run: "
+                               "python scripts/lift/watch_rungs.py vfs-log; no copy of the mods.log.txt of the lifted run (lifted_mods.log.txt); to "
+                               "make one, after a run: python scripts/lift/watch_rungs.py vfs-log --exe live.exe; no record of the files opened by the "
+                               "original game (original_files.txt); to make one, python scripts/lift/watch_game.py wait; no record of the files opened "
+                               "by the lifted run (lifted_files.txt); to make one, python scripts/lift/watch_game.py wait --exe live.exe")
+        for name, lines in (("original_mods.log.txt", MODS_LIFTED), ("lifted_mods.log.txt", MODS_LIFTED), ("lifted_files.txt", FILES_LIFTED),
+                            ("original_files.txt", FILES_ORIGINAL)):
+            written(self.records, name, lines)  # the original's records made from the lifted run's
+        self.assertEqual(compare_rungs.vfs_check(self.records),
+                         (True, "the game's mods.log.txt: 6 lines of the lifted run against the original's 6, the same; "
+                                "the first opens of the data folder's .pack files: 3 files of the lifted run against the original's 3, the same"))
+        written(self.records, "original_mods.log.txt", MODS_ORIGINAL)
+        written(self.records, "original_files.txt", FILES_ORIGINAL[7:9] + FILES_ORIGINAL[2:3])  # blood_rome2.pack opened before boot.pack
+        ok, text = compare_rungs.vfs_check(self.records)
+        self.assertFalse(ok)
+        self.assertEqual(text, "the game's mods.log.txt: 6 lines of the lifted run against the original's 3, the same for 0, then original: "
+                               "@minion_dei_wonders.pack | lifted: blood_rome2.pack; the first opens of the data folder's .pack files: 3 files of the "
+                               "lifted run against the original's 2, the same for 0, then original: data\\blood_rome2.pack | lifted: data\\boot.pack")
+        written(self.records, "original_files.txt", FILES_ORIGINAL[:3])
+        self.assertTrue(compare_rungs.vfs_check(self.records)[1].endswith(
+            "3 files of the lifted run against the original's 1, the same for 1, then original: (no more) | lifted: data\\blood_rome2.pack; "
+            "the shorter is the beginning of the other"))
+        written(self.records, "lifted_files.txt", FILES_LIFTED[:2])
+        self.assertEqual(compare_rungs.vfs_check(self.records),
+                         (False, "not compared: nothing in the record of the files opened by the lifted run (lifted_files.txt)"))
+
+    def test_window(self) -> None:
+        ok, text = compare_rungs.window_check(self.records)
+        self.assertEqual((ok, text), (False, "not compared: no record of the windows of the original game (original_windows.txt) or of the lifted run "
+                                             "(lifted_windows.txt); to record one: python scripts/lift/watch_rungs.py watch --windows"))
+        written(self.records, "original_windows.txt", PROBE_WINDOWS)
+        written(self.records, "lifted_windows.txt", PROBE_WINDOWS[1:2])
+        self.assertEqual(compare_rungs.window_check(self.records),
+                         (False, "not compared: no window of the program in the record of the lifted run (lifted_windows.txt)"))
+        written(self.records, "lifted_windows.txt", PROBE_WINDOWS)
+        self.assertEqual(compare_rungs.window_check(self.records), (True, "the program's windows as first seen: 1 in the lifted run against the original's 1, the same"))
+        written(self.records, "lifted_windows.txt", [PROBE_WINDOWS[0].replace("title=probe window", "title=")])
+        ok, text = compare_rungs.window_check(self.records)
+        self.assertFalse(ok)
+        self.assertEqual(text, f"the program's windows as first seen: 1 in the lifted run against the original's 1, the same for 0, then original: {PROBE_FIRST} | "
+                               f"lifted: {PROBE_FIRST.replace('title=probe window', 'title=')}")
+
+    def test_entry_point_has_no_comparison(self) -> None:
+        ok, text = compare_rungs.entry_point_check(self.records)
+        self.assertFalse(ok)
+        self.assertTrue(text.startswith("none: "))
+
+
+if __name__ == "__main__":
+    unittest.main()

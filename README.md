@@ -58,8 +58,10 @@ x64 port milestones, and the type-recovery layers.
   it starts the prologue, loads "The Siege of Capua" and plays the battle's
   opening cutscene. Open: a rule for the battle rung (`milestones.py` has
   none, so the rung stays uncounted); comparisons with the original game for
-  rungs 2-8 (the three Direct3D rungs wait on a record of the original from
-  `scripts/lift/watch_game.py`, the others have no comparison method yet); 19
+  rungs 2-8 (the three Direct3D rungs and the VFS rung wait on records of the
+  original from `scripts/lift/watch_game.py`, the VFS, window and menu rungs on
+  records from `scripts/lift/watch_rungs.py` (`scripts/lift/compare_rungs.py`
+  says what each compares); `entry_point` has no method seen from outside); 19
   unexplained dwords in the DLL-init comparison; three Direct3D calls that
   return `E_INVALIDARG` after the first frame.
 - **Native-width migration:** the identity-mapped guest space, guest threads

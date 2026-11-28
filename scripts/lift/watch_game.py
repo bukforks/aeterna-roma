@@ -301,7 +301,8 @@ def recover(w: Watch) -> int:
     that cannot be decoded stays, with a file <trace>.err beside it that says why, and is not tried again."""
     written = 0
     for etl in uncollected(w):
-        later = any(path.stem > etl.stem for path in w.out.glob(f"{w.role}_*.txt") if not path.stem.endswith("_files"))
+        # Dated Direct3D records only: not the lists of files, nor scripts/lift/watch_rungs.py's records in the same folder.
+        later = any(path.stem > etl.stem for path in w.out.glob(f"{w.role}_*.txt") if re.fullmatch(r"\d{8}_\d{6}(?:_\d+)?", path.stem[len(w.role) + 1:]))
         say(f"a trace without a record: {etl} ({etl.stat().st_size:,} bytes)")
         try:
             if write_record(w, etl, None, None, 0, latest=not later):

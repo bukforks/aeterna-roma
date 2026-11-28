@@ -968,6 +968,14 @@ class LeftoverTests(unittest.TestCase):
         self.assertEqual(self.calls, [("original_20261128_090000.etl", False), ("original_20261128_101500.etl", True)],
                          "oldest first; only the trace later than every dated record gives original.txt")
 
+    def test_records_of_other_kinds_are_not_later_runs(self) -> None:
+        self.make("original_20261128_090000.etl", "original_20261128_120000_files.txt",  # the list of files of a later run
+                  "original_log.txt", "original_windows.txt", "original_20261128_120000_log.txt",  # scripts/lift/watch_rungs.py's records
+                  "original_20261128_120000_windows.txt")
+        with self.session(None), self.decoding(True):
+            self.recover()
+        self.assertEqual(self.calls, [("original_20261128_090000.etl", True)])
+
     def test_a_trace_that_holds_nothing_of_the_program_is_deleted(self) -> None:
         self.make("original_20261128_090000.etl")
         with self.session(None), self.decoding(False):

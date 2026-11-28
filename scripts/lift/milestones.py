@@ -15,6 +15,11 @@ scripts/lift/watch_d3d.py writes: original.txt of the original game and lifted.t
 generated/lifted/d3d_watch/ of this checkout or the folder --records names. Each rung takes the lines of both records
 up to its marker line and compare_d3d.py compares them thread by thread. Without both records, without the marker in
 both, or (adapter enumeration) without an adapter before the device in both, the rung is not compared and says why.
+The VFS, window and menu rungs are checked by scripts/lift/compare_rungs.py, on records in the same folder: the game's
+mods.log.txt (<role>_mods.log.txt, copied by watch_rungs.py vfs-log) and the first opens of the data folder's .pack
+files (<role>_files.txt of watch_game.py's monitor), the program's windows as first
+seen (<role>_windows.txt of watch_rungs.py) and the game's log through its first-frame banner (original_log.txt of
+watch_rungs.py, against the lifted run's own log). entry_point has no comparison: compare_rungs.py says why.
 
 The ladder is port/lifted_live/milestones.json and one row of the README status table. It is an axis of its
 own: nothing it says moves another row. scripts/test_live_milestones.py holds the row to the file.
@@ -32,6 +37,7 @@ import sys
 from pathlib import Path
 
 import compare_d3d
+import compare_rungs
 
 ROOT = Path(__file__).resolve().parents[2]
 LADDER = ROOT / "port" / "lifted_live" / "milestones.json"
@@ -72,15 +78,15 @@ RUNGS = (
     ("dll_init", "DLL init", "the lifted DLL entry returns 1 for DLL_PROCESS_ATTACH: CRT start-up and the static initializers ran",
      line(r"^REACHED: DLL entry returned 1 for DLL_PROCESS_ATTACH.*$"), "start-up"),
     ("entry_point", "entry_point", "the runner, standing in for Rome2.exe, calls the DLL's entry_point export (0x100edd70)",
-     line(r"^launcher: blocks .*$"), None),
+     line(r"^launcher: blocks .*$"), "entry_point"),
     ("vfs", "VFS", "the game logs \"Finished VFS load_release\" (its own wording)",
-     line(r"^guest: PRE_DB_APP_INIT: Done Finished VFS load_release.*$"), None),
+     line(r"^guest: PRE_DB_APP_INIT: Done Finished VFS load_release.*$"), "vfs"),
     ("adapters", "adapter enumeration", "the game enumerates display adapters through DXGI",
      called("IDXGIFactory#7", "IDXGIFactory1#12"), BEFORE_DEVICE),
     ("device", "device", "the game calls methods of a Direct3D 11 device",
      called(prefix="ID3D11Device#"), THROUGH_DEVICE),
     ("window", "window", "the game creates its window",
-     called("CreateWindowExA", "CreateWindowExW"), None),
+     called("CreateWindowExA", "CreateWindowExW"), "window"),
     ("present", "first Present", "the game presents a frame (IDXGISwapChain::Present, slot 8)",
      called("IDXGISwapChain#8"), THROUGH_PRESENT),
     # The game's banner, printed once, when a pass of its main loop first runs to the end (0x100ec9e2 in the loop's function 0x100ec5c0,
@@ -88,7 +94,7 @@ RUNGS = (
     # start-up state (0x100d81c0) and returned with it on the state stack. The banner itself is blind to which state that is: it is the
     # front end (built by 0x10eb2740, named L"Front end") because the start-up mode is L"front_end" unless a game_startup_mode command
     # changes it (default set at 0x100e3202), and the runner passes no command line. It does not show the menu drawn: a saved frame does.
-    ("menu", "menu", "the front end is up", line(r"^\*\*\*  TIME TO FIRST FRAME: \d+seconds$"), None),
+    ("menu", "menu", "the front end is up", line(r"^\*\*\*  TIME TO FIRST FRAME: \d+seconds$"), "menu"),
     # No rule. The game's "- BMD checksum ---" lines (text at 0x117e4754) are not one: the runs that print them have clicked the
     # menu's Start Prologue and the last frame they save is a loading screen. That is a battle being loaded, not one running.
     ("battle", "battle", "a battle runs", None, None),
@@ -161,6 +167,8 @@ def build(root: Path, records: Path = RECORDS) -> dict:
         passed, comparison = False, "none yet"
         if check == "start-up":
             passed, comparison = startup_check(root)
+        elif check in compare_rungs.CHECKS:
+            passed, comparison = compare_rungs.CHECKS[check](records, log)
         elif check:
             passed, comparison = d3d_check(records, *check)
         if passed and not reached:

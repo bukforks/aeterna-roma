@@ -15,6 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts" / "lift"))
+import compare_rungs  # noqa: E402
 import milestones  # noqa: E402
 
 # A run log that shows every rung with a rule. The runner's lines are cut short; the game's lines (VFS, the first-frame
@@ -87,11 +88,13 @@ class LadderTests(unittest.TestCase):
 class BuildTests(unittest.TestCase):
     """The ladder milestones.build gives for a run log and two watched records."""
 
-    def ladder(self, log: str = LOG, original: list[str] | None = None, lifted: list[str] | None = None) -> dict[str, dict]:
+    def ladder(self, log: str = LOG, original: list[str] | None = None, lifted: list[str] | None = None,
+               **others: list[str]) -> dict[str, dict]:
+        """others: more records of the folder, by name (original_log for original_log.txt)."""
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (root / "generated" / "lifted" / "live").mkdir(parents=True)
         (root / "generated" / "lifted" / "live" / "last_run.txt").write_text(log, encoding="utf-8", newline="\n")
-        for name, lines in (("original", original), ("lifted", lifted)):
+        for name, lines in (("original", original), ("lifted", lifted), *others.items()):
             if lines is not None:
                 (root / f"{name}.txt").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
         return {r["id"]: r for r in milestones.build(root, root)["rungs"]}
@@ -114,7 +117,11 @@ class BuildTests(unittest.TestCase):
         self.assertIn("before the first \"create Device(\" line: 2 lines of the lifted run against the original's 2", rungs["adapters"]["comparison"])
         self.assertIn("through the first \"create Device(\" line: 3 lines", rungs["device"]["comparison"])
         self.assertIn("through the first \"IDXGISwapChain::Present(\" line: 6 lines", rungs["present"]["comparison"])
-        self.assertEqual(rungs["window"]["comparison"], "none yet")
+        self.assertEqual(rungs["window"]["comparison"], "not compared: no record of the windows of the original game (original_windows.txt) or of "
+                                                        "the lifted run (lifted_windows.txt); to record one: python scripts/lift/watch_rungs.py watch --windows")
+        self.assertTrue(rungs["entry_point"]["comparison"].startswith("none: "))
+        self.assertTrue(rungs["vfs"]["comparison"].startswith("not compared: no copy of the mods.log.txt of the original game"))
+        self.assertTrue(rungs["menu"]["comparison"].startswith("not compared: no record of the original game's log (original_log.txt)"))
 
     def test_records_that_differ_before_the_marker(self) -> None:
         rungs = self.ladder(original=TO_DEVICE + [ASSOCIATION, PRESENT], lifted=TO_DEVICE + [FULLSCREEN, FULLSCREEN, PRESENT])
@@ -175,6 +182,18 @@ class BuildTests(unittest.TestCase):
         self.assertFalse(rungs["adapters"]["compared"] or rungs["device"]["compared"])
         self.assertEqual(rungs["adapters"]["comparison"],
                          "not compared: no \"create Device(\" line in the watched record of the original game (original.txt)")
+
+    def test_the_menu_is_compared_by_the_game_s_log(self) -> None:
+        # an "original" log made from the lifted run's own messages, so the two are alike; then one with a changed line
+        messages = [compare_rungs.escape(m) for m in compare_rungs.guest_messages(LOG)]
+        rungs = self.ladder(original_log=messages)
+        self.assertTrue(rungs["menu"]["compared"], rungs["menu"]["comparison"])
+        self.assertEqual(rungs["menu"]["comparison"], "the game's log through the first \"***  TIME TO FIRST FRAME:\" line: 3 lines of the lifted run "
+                                                      "against the original's 3, the same")
+        rungs = self.ladder(original_log=[m.replace("VFS load_release", "VFS load_debug") for m in messages])
+        self.assertFalse(rungs["menu"]["compared"])
+        self.assertFalse(self.ladder(LOG.replace(" IDXGISwapChain#8=232", ""), original_log=messages)["menu"]["compared"],
+                         "the same log, but the run does not reach the rung")
 
     def test_a_rung_not_reached_is_not_compared(self) -> None:
         rungs = self.ladder(LOG.replace(" IDXGISwapChain#8=232", ""), original=TO_DEVICE + [PRESENT], lifted=TO_DEVICE + [PRESENT])
