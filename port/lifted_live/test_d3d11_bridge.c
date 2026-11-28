@@ -1188,6 +1188,19 @@ static void test_maps(void) {
     CHECK(CALL(g_ctx, ID3D11DeviceContext, Map, t2, 0u, D3D11_MAP_WRITE_DISCARD, 0u, G(m)) == (uint32_t)E_INVALIDARG);
     CHECK(live_maps() == i);
     CHECK(RELEASE(t2) == 0u);
+    /* The description the game itself asks for after its first frame (0x115c8b40, for the texture 0x11400086 makes with
+     * flags 0x20001a0): 1x1 B8G8R8A8, MipLevels 0, dynamic, shader resource, CPU write. Direct3D 11 refuses it with
+     * E_INVALIDARG, the 32-bit runtime as the 64-bit one. The bridge hands that to the guest as it is: the description
+     * unchanged, a null out pointer, no object. The same description with MipLevels 1 is accepted. */
+    *d2 = (D3D11_TEXTURE2D_DESC){1u, 1u, 0u, 1u, DXGI_FORMAT_B8G8R8A8_UNORM, {1u, 0u}, D3D11_USAGE_DYNAMIC, D3D11_BIND_SHADER_RESOURCE,
+                                 D3D11_CPU_ACCESS_WRITE, 0u};
+    i = live_objects();
+    *g_out = SENTINEL;
+    CHECK(CALL(g_dev, ID3D11Device, CreateTexture2D, G(d2), 0u, G(g_out)) == (uint32_t)E_INVALIDARG);
+    CHECK(*g_out == 0u && live_objects() == i && d2->MipLevels == 0u);
+    d2->MipLevels = 1u;
+    CHECK_HR(CALL(g_dev, ID3D11Device, CreateTexture2D, G(d2), 0u, G(g_out)));
+    CHECK(live_objects() == i + 1u && RELEASE(*g_out) == 0u);
     no_stop();
 }
 
