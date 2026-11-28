@@ -1,0 +1,533 @@
+address	bytes	module	name	confidence	sources
+10f43be0	22	lapi	(unnamed; lifted-only extra function)	none	port/lifted_live/extra_functions.tsv
+10f43c00	163	lapi	index2adr	medium	port/recovered_types/lua_stack_api_ops.c | function_contracts: lua_index2adr
+10f43cb0	28	lapi	luaA_pushobject	medium	port/recovered_types/lua_core_leaf_ops.c | function_contracts: luaa_pushobject
+10f43cd0	58	lapi	lua_call	medium	port/recovered_types/lua_auxlib_state_ops.c | function_contracts: lua_call
+10f43d10	85	lapi	lua_checkstack	high	this audit | function_contracts: lua_checkstack
+10f43d70	119	lapi	lua_concat	medium	port/recovered_types/lua_auxlib_state_ops.c | function_contracts: lua_concat_10f43d70
+10f43df0	62	lapi	lua_createtable	medium	port/recovered_types/lua_auxlib_state_ops.c | function_contracts: lua_createtable
+10f43e30	51	lapi	lua_dump	low	function_contracts: lua_dump_10f43e30
+10f43e70	15	lapi	lua_error	medium	port/recovered_types/lua_auxlib_state_ops.c | function_contracts: lua_error
+10f43e80	200	lapi	lua_gc	low	function_contracts: lua_gc_10f43e80
+10f43f70	97	lapi	lua_getfenv	low	function_contracts: lua_getfenv
+10f43fe0	92	lapi	lua_getfield	medium	port/recovered_types/lua_auxlib_state_ops.c | function_contracts: lua_getfield
+10f44040	78	lapi	lua_getmetatable	medium	port/recovered_types/lua_stack_api_ops.c | function_contracts: lua_getmetatable
+10f44090	35	lapi	lua_gettable	medium	port/recovered_types/lua_auxlib_state_ops.c | function_contracts: lua_gettable
+10f440c0	14	lapi	lua_gettop	medium	port/recovered_types/lua_stack_api_ops.c | function_contracts: lua_gettop
+10f440d0	130	lapi	lua_getupvalue	medium	port/recovered_types/lua_stack_api_ops.c | function_contracts: lua_getupvalue
+10f44160	66	lapi	lua_insert	medium	port/recovered_types/lua_stack_api_ops.c | function_contracts: lua_insert
+10f441b0	39	lapi	lua_iscfunction	high	this audit | function_contracts: lua_iscfunction
+10f441e0	55	lapi	lua_isnumber	high	this audit | function_contracts: lua_isnumber
+10f44220	45	lapi	lua_isstring	high	this audit | function_contracts: lua_isstring
+10f44250	38	lapi	lua_isuserdata	medium	port/recovered_types/lua_stack_api_ops.c | function_contracts: lua_isuserdata
+10f44280	65	lapi	lua_lessthan	low	function_contracts: lua_lessthan_10f44280
+10f442d0	57	lapi	lua_load	low	function_contracts: lua_load_10f442d0
+10f44310	52	lapi	lua_newthread	medium	port/recovered_types/lua_auxlib_state_ops.c | function_contracts: lua_newthread
+10f44350	81	lapi	lua_newuserdata	medium	port/recovered_types/lua_auxlib_state_ops.c | function_contracts: lua_newuserdata
+10f443b0	55	lapi	lua_next	high	this audit | function_contracts: lua_next
+10f443f0	84	lapi	lua_objlen	medium	port/recovered_types/lua_auxlib_state_ops.c | function_contracts: lua_objlen
+10f44460	119	lapi	lua_pcall	medium	port/recovered_types/lua_auxlib_state_ops.c | function_contracts: lua_pcall
+10f444e0	30	lapi	lua_pushboolean	medium	port/recovered_types/lua_stack_api_ops.c | function_contracts: lua_pushboolean
+10f44500	148	lapi	lua_pushcclosure	medium	port/recovered_types/lua_auxlib_state_ops.c | function_contracts: lua_pushcclosure
+10f445a0	45	lapi	lua_pushfstring	medium	port/recovered_types/lua_auxlib_state_ops.c | function_contracts: lua_pushfstring
+10f445d0	32	lapi	lua_pushinteger	high	this audit | function_contracts: lua_pushinteger
+10f445f0	25	lapi	lua_pushlightuserdata	medium	port/recovered_types/lua_stack_api_ops.c | function_contracts: lua_pushlightuserdata
+10f44610	62	lapi	lua_pushlstring	medium	port/recovered_types/lua_auxlib_state_ops.c | function_contracts: lua_pushlstring
+10f44650	19	lapi	lua_pushnil	medium	port/recovered_types/lua_stack_api_ops.c | function_contracts: lua_pushnil
+10f44670	29	lapi	lua_pushnumber	high	this audit | function_contracts: lua_pushnumber
+10f44690	98	lapi	lua_pushstring	medium	port/recovered_types/lua_auxlib_state_ops.c | function_contracts: lua_pushstring
+10f44700	32	lapi	lua_pushthread	low	function_contracts: lua_pushthread
+10f44720	37	lapi	lua_pushvalue	medium	port/recovered_types/lua_stack_api_ops.c | function_contracts: lua_pushvalue
+10f44750	44	lapi	lua_pushvfstring	medium	port/recovered_types/lua_auxlib_state_ops.c | function_contracts: lua_pushvfstring_10f44750
+10f44780	63	lapi	lua_rawequal	high	this audit | function_contracts: lua_rawequal
+10f447c0	48	lapi	lua_rawget	medium	port/recovered_types/lua_stack_api_ops.c | function_contracts: lua_rawget
+10f447f0	48	lapi	lua_rawgeti	medium	port/recovered_types/lua_stack_api_ops.c | function_contracts: lua_rawgeti
+10f44820	102	lapi	lua_rawset	low	function_contracts: lua_rawset_10f44820
+10f44890	102	lapi	lua_rawseti	medium	port/recovered_types/lua_auxlib_state_ops.c | function_contracts: lua_rawseti
+10f44900	61	lapi	lua_remove	medium	port/recovered_types/lua_stack_api_ops.c | function_contracts: lua_remove
+10f44940	161	lapi	lua_replace	high	this audit | function_contracts: lua_replace
+10f449f0	122	lapi	lua_setfenv	medium	port/recovered_types/lua_stack_api_ops.c | function_contracts: lua_setfenv
+10f44a70	96	lapi	lua_setfield	medium	port/recovered_types/lua_auxlib_state_ops.c | function_contracts: lua_setfield
+10f44ad0	162	lapi	lua_setmetatable	medium	port/recovered_types/lua_stack_api_ops.c | function_contracts: lua_setmetatable
+10f44b80	42	lapi	lua_settable	medium	port/recovered_types/lua_auxlib_state_ops.c | function_contracts: lua_settable
+10f44bb0	78	lapi	lua_settop	medium	port/recovered_types/lua_stack_api_ops.c | function_contracts: lua_settop
+10f44c00	179	lapi	lua_setupvalue	low	function_contracts: lua_setupvalue
+10f44cc0	9	lapi	lua_status	high	this audit | function_contracts: getter_off_6_10f44cc0
+10f44cd0	42	lapi	lua_toboolean	medium	port/recovered_types/lua_stack_api_ops.c | function_contracts: lua_toboolean
+10f44d00	37	lapi	lua_tocfunction	high	this audit | function_contracts: lua_tocfunction
+10f44d30	54	lapi	lua_tointeger	medium	port/recovered_types/lua_stack_api_ops.c | function_contracts: lua_tointeger
+10f44d70	115	lapi	lua_tolstring	medium	port/recovered_types/lua_auxlib_state_ops.c | function_contracts: lua_tolstring
+10f44df0	54	lapi	lua_tonumber	medium	port/recovered_types/lua_stack_api_ops.c | function_contracts: lua_tonumber
+10f44e30	82	lapi	lua_topointer	low	function_contracts: lua_topointer
+10f44ea0	28	lapi	lua_tothread	low	function_contracts: lua_tothread
+10f44ec0	41	lapi	lua_touserdata	medium	port/recovered_types/lua_stack_api_ops.c | function_contracts: lua_touserdata
+10f44ef0	31	lapi	lua_type	medium	port/recovered_types/lua_stack_api_ops.c | function_contracts: lua_type
+10f44f10	23	lapi	lua_typename	medium	port/recovered_types/lua_stack_api_ops.c | function_contracts: lua_typename
+10f44f30	71	lapi	lua_xmove	low	function_contracts: lua_xmove
+10f44f80	98	lauxlib	luaL_adjuststack	low	function_contracts: lual_adjuststack_10f44f80
+10f44ff0	71	lauxlib	luaL_errfile	low	function_contracts: lual_errfile
+10f45040	92	lauxlib	luaL_getf	low	function_contracts: lual_getf
+10f450a0	30	lauxlib	(unnamed; lifted-only extra function)	none	port/lifted_live/extra_functions.tsv
+10f450c0	100	lauxlib	luaL_addlstring	low	function_contracts: lual_addlstring_10f450c0
+10f45130	127	lauxlib	luaL_addvalue	low	function_contracts: lual_addvalue_10f45130
+10f451b0	232	lauxlib	luaL_argerror	high	this audit | function_contracts: lual_argerror
+10f452a0	24	lauxlib	luaL_buffinit	low	function_contracts: lual_buffinit
+10f452c0	134	lauxlib	luaL_callmeta	low	function_contracts: lual_callmeta
+10f45350	43	lauxlib	luaL_checkany	low	function_contracts: lual_checkany
+10f45380	97	lauxlib	luaL_checkinteger	high	this audit | function_contracts: lual_checkinteger
+10f453f0	87	lauxlib	luaL_checklstring	high	this audit | function_contracts: lual_checklstring
+10f45450	126	lauxlib	luaL_checknumber	low	function_contracts: lual_checknumber
+10f454d0	154	lauxlib	luaL_checkoption	low	function_contracts: lual_checkoption
+10f45570	34	lauxlib	luaL_checkstack	low	function_contracts: lual_checkstack
+10f455a0	80	lauxlib	luaL_checktype	low	function_contracts: lual_checktype
+10f455f0	131	lauxlib	luaL_checkudata	low	function_contracts: lual_checkudata
+10f45680	144	lauxlib	luaL_error	medium	port/recovered_types/lua_auxlib_state_ops.c | function_contracts: lual_error
+10f45710	226	lauxlib	luaL_findtable	medium	port/recovered_types/lua_auxlib_state_ops.c | function_contracts: lual_findtable
+10f45800	88	lauxlib	luaL_getmetafield	high	this audit | function_contracts: lual_getmetafield
+10f45860	298	lauxlib	luaL_gsub	high	this audit | function_contracts: lual_gsub_10f45860
+10f45990	46	lauxlib	luaL_loadbuffer	high	this audit | function_contracts: lual_loadbuffer_10f45990
+10f459c0	505	lauxlib	luaL_loadfile	high	this audit | function_contracts: lual_loadfile_10f459c0
+10f45bc0	90	lauxlib	luaL_newmetatable	medium	port/recovered_types/lua_auxlib_state_ops.c | function_contracts: lual_newmetatable
+10f45c20	118	lauxlib	luaL_optinteger	low	function_contracts: lual_optinteger
+10f45ca0	90	lauxlib	luaL_optlstring	high	this audit | function_contracts: lual_optlstring
+10f45d00	162	lauxlib	luaL_optnumber	low	function_contracts: lual_optnumber
+10f45db0	47	lauxlib	luaL_prepbuffer	low	function_contracts: lual_prepbuffer_10f45db0
+10f45de0	61	lauxlib	luaL_pushresult	low	function_contracts: lual_pushresult
+10f45e20	169	lauxlib	luaL_ref	medium	port/recovered_types/lua_auxlib_state_ops.c | function_contracts: lual_ref
+10f45ed0	223	lauxlib	luaL_register	high	this audit | port/recovered_types/lua_auxlib_state_ops.c | function_contracts: lual_register
+10f45fb0	54	lauxlib	luaL_typerror	high	this audit | function_contracts: lual_typerror
+10f45ff0	84	lauxlib	luaL_unref	high	this audit | function_contracts: lual_unref
+10f46050	117	lauxlib	luaL_where	low	function_contracts: lual_where_10f46050
+10f460d0	10	CA addition	print-hook setter (CA addition; upstream has no such function)	high	this audit | function_contracts: lua_set_print_output_callback
+10f460e0	328	lobject	luaO_chunkid	medium	port/recovered_types/lua_core_leaf_ops.c | function_contracts: luao_chunkid
+10f46230	24	lobject	luaO_fb2int	medium	port/recovered_types/lua_core_leaf_ops.c | function_contracts: luao_fb2int
+10f46250	43	lobject	luaO_int2fb	low	function_contracts: luao_int2fb
+10f46280	39	lobject	luaO_log2	medium	port/recovered_types/lua_core_leaf_ops.c | function_contracts: luao_log2
+10f462b0	22	lobject	luaO_pushfstring	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luao_pushfstring
+10f462d0	711	lobject	luaO_pushvfstring	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luao_pushvfstring_10f462d0
+10f46610	66	lobject	luaO_rawequalObj	medium	port/recovered_types/lua_core_leaf_ops.c | function_contracts: luao_rawequalobj
+10f46670	166	lobject	luaO_str2d	medium	port/recovered_types/lua_core_leaf_ops.c | function_contracts: luao_str2d
+10f46720	60	lzio	luaZ_fill	low	function_contracts: luaz_fill
+10f46760	39	lzio	luaZ_init	low	function_contracts: luaz_init
+10f46790	67	lzio	luaZ_lookahead	low	function_contracts: luaz_lookahead
+10f467e0	83	lzio	luaZ_openspace	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luaz_openspace
+10f46840	111	lzio	luaZ_read	low	function_contracts: luaz_read
+10f468b0	11	lzio	(unnamed; lifted-only extra function)	none	port/lifted_live/extra_functions.tsv
+10f468c0	132	lstate	close_state	medium	port/recovered_types/lua_auxlib_state_ops.c | function_contracts: luae_close_state_10f468c0
+10f46950	116	lstate	luaE_f_luaopen	low	function_contracts: luae_f_luaopen_10f46950
+10f469d0	75	lstate	luaE_freethread	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luae_freethread
+10f46a20	86	lstate	luaE_newthread	medium	port/recovered_types/lua_auxlib_state_ops.c | function_contracts: luae_newthread
+10f46a80	88	lstate	lua_close	high	this audit | function_contracts: lua_close_10f46a80
+10f46ae0	337	lstate	lua_newstate	medium	port/recovered_types/lua_auxlib_state_ops.c | function_contracts: lua_newstate_10f46ae0
+10f46c40	114	lstate	preinit_state	medium	port/recovered_types/lua_core_leaf_ops.c | function_contracts: luae_preinit_state
+10f46cc0	136	lstate	stack_init	medium	port/recovered_types/lua_auxlib_state_ops.c | function_contracts: luae_stack_init
+10f46d50	544	ldebug	aux_getinfo	medium	port/recovered_types/lua_core_leaf_ops.c | function_contracts: luag_auxgetinfo
+10f46fc0	94	ldebug	checkArgMode	medium	port/recovered_types/lua_core_leaf_ops.c | function_contracts: luag_checkargmode
+10f47020	79	ldebug	currentline	medium	port/recovered_types/lua_core_leaf_ops.c | function_contracts: luag_currentline
+10f47070	71	ldebug	currentpc	medium	port/recovered_types/lua_core_leaf_ops.c | function_contracts: luag_currentpc
+10f470c0	126	ldebug	findlocal	medium	port/recovered_types/lua_core_leaf_ops.c | function_contracts: luag_findlocal
+10f47140	297	ldebug	getobjname	medium	port/recovered_types/lua_core_leaf_ops.c | function_contracts: luag_getobjname
+10f47290	45	ldebug	kname	medium	port/recovered_types/lua_core_leaf_ops.c | function_contracts: luag_kname
+10f472c0	46	ldebug	luaG_aritherror	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luag_aritherror_10f472c0
+10f472f0	28	ldebug	luaG_checkcode	low	function_contracts: luag_checkcode
+10f47310	34	ldebug	luaG_concaterror	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luag_concaterror_10f47310
+10f47340	125	ldebug	luaG_errormsg	medium	port/recovered_types/lua_auxlib_state_ops.c | function_contracts: luag_errormsg
+10f473c0	79	ldebug	luaG_ordererror	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luag_ordererror
+10f47410	269	ldebug	luaG_runerror	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luag_runerror
+10f47520	138	ldebug	luaG_typeerror	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luag_typeerror
+10f475b0	8	ldebug	lua_gethook	high	this audit | function_contracts: getter_off_0x40_10f475b0
+10f475c0	8	ldebug	lua_gethookcount	high	this audit | function_contracts: getter_off_0x38_10f475c0
+10f475d0	9	ldebug	lua_gethookmask	high	this audit | function_contracts: getter_off_0x36_10f475d0
+10f475e0	318	ldebug	lua_getinfo	medium	port/recovered_types/lua_auxlib_state_ops.c | function_contracts: lua_getinfo_10f475e0
+10f47720	73	ldebug	lua_getlocal	medium	port/recovered_types/lua_core_leaf_ops.c | function_contracts: lua_getlocal
+10f47770	125	ldebug	lua_getstack	medium	port/recovered_types/lua_core_leaf_ops.c | function_contracts: lua_getstack
+10f477f0	46	ldebug	lua_sethook	low	function_contracts: lua_sethook
+10f47820	78	ldebug	lua_setlocal	low	function_contracts: lua_setlocal
+10f47870	1074	ldebug	symbexec	medium	port/recovered_types/lua_core_leaf_ops.c | function_contracts: bytes_uints_10f47870
+10f47d10	211	ldo	luaD_f_parser	low	function_contracts: luad_f_parser_10f47d10
+10f47df0	70	ldo	growCI	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luad_grow_ci
+10f47e40	129	ldo	luaD_call	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luad_call
+10f47ed0	226	ldo	luaD_callhook	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luad_callhook
+10f47fc0	37	ldo	luaD_growstack	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luad_growstack
+10f47ff0	193	ldo	luaD_pcall	medium	port/recovered_types/lua_auxlib_state_ops.c | function_contracts: luad_pcall
+10f480c0	202	ldo	luaD_poscall	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luad_poscall
+10f48190	912	ldo	luaD_precall	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: crt_opaque_helper_no_xref
+10f48520	249	ldo	luaD_protectedparser	low	function_contracts: luad_protectedparser_10f48520
+10f48620	91	ldo	luaD_rawrunprotected	medium	port/recovered_types/lua_core_leaf_ops.c | function_contracts: luad_rawrunprotected
+10f48680	117	ldo	luaD_reallocCI	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luad_realloc_ci
+10f48700	212	ldo	luaD_reallocstack	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luad_reallocstack
+10f487e0	95	ldo	luaD_seterrorobj	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luad_seterrorobj
+10f48850	75	ldo	luaD_throw	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luad_throw
+10f488a0	190	ldo	lua_resume	high	this audit | function_contracts: lua_resume_10f488a0
+10f48960	31	ldo	lua_yield	low	function_contracts: lua_yield
+10f48980	127	ldo	resetstack	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luad_resetstack
+10f48a00	122	ldo	luaD_resume	low	function_contracts: luad_resume_10f48a00
+10f48a80	143	lfunc	luaF_close	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luaf_close
+10f48b10	133	lfunc	luaF_findupval	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luaf_findupval
+10f48ba0	46	lfunc	luaF_freeclosure	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luaf_freeclosure
+10f48bd0	141	lfunc	luaF_freeproto	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luaf_freeproto
+10f48c60	48	lfunc	luaF_freeupval	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luaf_freeupval
+10f48c90	73	lfunc	luaF_getlocalname	medium	port/recovered_types/lua_core_leaf_ops.c | function_contracts: luaf_getlocalname
+10f48ce0	63	lfunc	luaF_newCclosure	medium	port/recovered_types/lua_auxlib_state_ops.c | function_contracts: luaf_newcclosure
+10f48d20	87	lfunc	luaF_newLclosure	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luaf_newlclosure
+10f48d80	149	lfunc	luaF_newproto	low	function_contracts: luaf_newproto
+10f48e20	50	lfunc	luaF_newupval	low	function_contracts: luaf_newupval
+10f48e60	192	lgc	GCTM	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luac_gctm
+10f48f20	382	lgc	atomic	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luac_atomic_10f48f20
+10f490a0	241	lgc	cleartable	medium	port/recovered_types/lua_core_leaf_ops.c | function_contracts: lua_gc_cleartable
+10f491a0	25	lgc	luaC_barrierback	medium	port/recovered_types/lua_core_leaf_ops.c | function_contracts: luac_barrierback
+10f491c0	48	lgc	luaC_barrierf	medium	port/recovered_types/lua_core_leaf_ops.c | function_contracts: luac_barrierf
+10f491f0	219	lgc	luaC_callgctm	low	function_contracts: luac_callgctm
+10f492d0	341	lgc	luaC_freeall	medium	port/recovered_types/lua_auxlib_state_ops.c | function_contracts: luac_freeall_10f492d0
+10f49450	132	lgc	luaC_fullgc	low	function_contracts: luac_fullgc_10f49450
+10f494e0	36	lgc	luaC_link	medium	port/recovered_types/lua_core_leaf_ops.c | function_contracts: luac_link
+10f49510	112	lgc	luaC_linkupval	medium	port/recovered_types/lua_core_leaf_ops.c | function_contracts: luac_linkupval
+10f49580	164	lgc	luaC_separateudata	low	function_contracts: luac_separateudata
+10f49630	485	lgc	singlestep	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luac_step
+10f49830	209	lgc	marktmu_mt	medium	port/recovered_types/lua_core_leaf_ops.c | function_contracts: lua_gc_markmt
+10f49920	119	lgc	markroot	medium	port/recovered_types/lua_core_leaf_ops.c | function_contracts: lua_gc_markroot
+10f499a0	551	lgc	propagateall	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: lua_gc_propagateall_10f499a0
+10f49be0	609	lgc	propagatemark	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: lua_gc_propagatemark_10f49be0
+10f49e60	188	lgc	reallymarkobject	medium	port/recovered_types/lua_core_leaf_ops.c | function_contracts: lua_gc_reallymarkobject
+10f49f40	332	lgc	luaC_singlestep	low	function_contracts: luac_singlestep_10f49f40
+10f4a0a0	282	lgc	sweeplist	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: lua_gc_sweeplist_10f4a0a0
+10f4a1e0	319	lgc	traverseclosure	medium	port/recovered_types/lua_core_leaf_ops.c | function_contracts: lua_gc_traverseclosure
+10f4a340	439	lgc	traversetable	medium	port/recovered_types/lua_core_leaf_ops.c | function_contracts: lua_gc_traversetable
+10f4a500	584	lstring	luaS_newlstr	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luas_newlstr
+10f4a750	99	lstring	luaS_newudata	medium	port/recovered_types/lua_auxlib_state_ops.c | function_contracts: luas_newudata
+10f4a7c0	211	lstring	luaS_resize	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luas_resize
+10f4a8a0	85	ltable	luaH_free	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luah_free
+10f4a900	124	ltable	luaH_get	medium	port/recovered_types/lua_core_leaf_ops.c | function_contracts: luah_get
+10f4a980	223	ltable	luaH_getn	medium	port/recovered_types/lua_core_leaf_ops.c | function_contracts: luah_getn
+10f4aa60	123	ltable	luaH_getnum	medium	port/recovered_types/lua_core_leaf_ops.c | function_contracts: luah_getnum
+10f4aae0	57	ltable	luaH_getstr	medium	port/recovered_types/lua_core_leaf_ops.c | function_contracts: luah_getstr
+10f4ab20	93	ltable	luaH_new	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luah_new
+10f4ab80	338	ltable	luaH_next	low	function_contracts: luah_next
+10f4ace0	63	ltable	luaH_resizearray	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luah_resizearray_10f4ace0
+10f4ad20	182	ltable	luaH_set	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luah_set_10f4ad20
+10f4ade0	73	ltable	luaH_setnum	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luah_setnum_10f4ade0
+10f4ae30	97	ltable	luaH_setstr	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luah_setstr_10f4ae30
+10f4aea0	147	ltable	mainposition	medium	port/recovered_types/lua_core_leaf_ops.c | function_contracts: luah_mainposition
+10f4af50	234	ltable	newkey	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luah_newkey_10f4af50
+10f4b040	507	ltable	rehash	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luah_rehash_10f4b040
+10f4b240	384	ltable	resize	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luah_resize_10f4b240
+10f4b3c0	102	ltable	setarrayvector	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luah_setarrayvector
+10f4b430	214	ltable	setnodevector	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luah_setnodevector
+10f4b510	329	ldump	luaU_dumpdebug	low	function_contracts: luau_dumpdebug
+10f4b660	614	ldump	luaU_dumpfunction	low	function_contracts: luau_dumpfunction
+10f4b8d0	134	ldump	luaU_dumpstring	low	function_contracts: luau_dumpstring
+10f4b960	112	ldump	luaU_dump	low	function_contracts: luau_dump_10f4b960
+10f4b9d0	567	lvm	arith	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luav_arith_10f4b9d0
+10f4bc30	136	lvm	callTMres	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luav_call_tm_res
+10f4bcc0	119	lvm	call_orderTM	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luav_call_order_tm
+10f4bd40	133	lvm	get_compTM	medium	port/recovered_types/lua_core_leaf_ops.c | function_contracts: luav_get_comptm
+10f4bdd0	115	lvm	l_strcmp	medium	port/recovered_types/lua_core_leaf_ops.c | function_contracts: luav_l_strcmp
+10f4be50	667	lvm	luaV_concat	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luav_concat_10f4be50
+10f4c0f0	6580	lvm	luaV_execute	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: game_for_initial_value_must_be_a_number
+10f4db60	210	lvm	luaV_gettable	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luav_gettable_10f4db60
+10f4dc40	105	lvm	luaV_lessthan	low	function_contracts: luav_lessthan_10f4dc40
+10f4dcb0	363	lvm	luaV_settable	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luav_settable_10f4dcb0
+10f4de20	65	lvm	luaV_tonumber	medium	port/recovered_types/lua_core_leaf_ops.c | function_contracts: luav_tonumber
+10f4de70	110	lvm	luaV_tostring	medium	port/recovered_types/lua_auxlib_state_ops.c | function_contracts: luav_tostring
+10f4dee0	42	ltm	luaT_gettm	medium	port/recovered_types/lua_core_leaf_ops.c | function_contracts: luat_gettm
+10f4df10	74	ltm	luaT_gettmbyobj	medium	port/recovered_types/lua_core_leaf_ops.c | function_contracts: luat_gettmbyobj
+10f4df60	83	ltm	luaT_init	low	function_contracts: luat_init
+10f4dfc0	192	lmem	luaM_growaux	low	function_contracts: luam_growaux
+10f4e080	72	lmem	luaM_realloc	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luam_realloc
+10f4e0d0	20	lmem	luaM_toobig	medium	port/recovered_types/lua_vm_gc_table_ops.c | function_contracts: luam_toobig
+10f4e0f0	92	llex	luaX_check_next	low	function_contracts: luax_check_next
+10f4e150	140	llex	luaX_inclinenumber	low	function_contracts: luax_inclinenumber_10f4e150
+10f4e1e0	1300	llex	llex (lexer main; strings at 0x10f4e1e0)	medium	this audit (strings/callers, not body-verified) | function_contracts: game_invalid_long_string_delimiter
+10f4e7a0	72	llex	luaX_init	low	function_contracts: luax_init
+10f4e7f0	188	llex	luaX_lexerror	low	function_contracts: luax_lexerror
+10f4e8b0	23	llex	luaX_lookahead	low	function_contracts: luax_lookahead
+10f4e8d0	67	llex	luaX_newstring	low	function_contracts: luax_newstring_10f4e8d0
+10f4e920	59	llex	luaX_next	low	function_contracts: luax_next
+10f4e960	139	llex	luaX_setinput	low	function_contracts: luax_setinput
+10f4e9f0	21	llex	luaX_syntaxerror	low	function_contracts: luax_syntaxerror
+10f4ea10	67	llex	luaX_token2str	low	function_contracts: luax_token2str
+10f4ea60	527	llex	luaX_read_long_string	low	function_contracts: luax_read_long_string_10f4ea60
+10f4ecf0	462	llex	luaX_read_numeral	low	function_contracts: luax_read_numeral_10f4ecf0
+10f4eec0	852	llex	read_string	medium	this audit (strings/callers, not body-verified) | function_contracts: game_escape_sequence_too_large
+10f4f330	209	llex	luaX_save	low	function_contracts: luax_save
+10f4f410	303	llex	luaX_skip_sep	low	function_contracts: luax_skip_sep
+10f4f540	120	lparser	adjust_assign	low	function_contracts: lua_parser_adjust_assign
+10f4f5c0	69	lparser	adjustlocalvars	low	function_contracts: lua_parser_adjustlocalvars
+10f4f610	364	lparser	assignment	low	function_contracts: lua_parser_assignment_10f4f610
+10f4f780	132	lparser	block	low	function_contracts: lua_parser_block_10f4f780
+10f4f810	683	lparser	body	low	function_contracts: lua_parser_body_10f4f810
+10f4fac0	99	lparser	breakstat	low	function_contracts: lua_parser_breakstat
+10f4fb30	103	lparser	check_match	low	function_contracts: lua_parser_check_match
+10f4fba0	101	lparser	checkname	low	function_contracts: lua_parser_checkname_10f4fba0
+10f4fc10	130	lparser	chunk	low	function_contracts: lua_parser_chunk_10f4fc10
+10f4fcc0	429	lparser	close_func	low	function_contracts: lua_parser_close_func_10f4fcc0
+10f4fe70	47	lparser	codestring	low	function_contracts: lua_parser_codestring_10f4fe70
+10f4fea0	653	lparser	constructor	low	function_contracts: lua_parser_constructor_10f4fea0
+10f50130	86	lparser	errorlimit	low	function_contracts: lua_parser_errorlimit_10f50130
+10f50190	74	lparser	explist1	low	function_contracts: lua_parser_explist1
+10f501e0	402	lparser	forbody	low	function_contracts: lua_parser_forbody_10f501e0
+10f50380	363	lparser	fornum	low	function_contracts: lua_parser_fornum_10f50380
+10f504f0	578	lparser	forstat	low	function_contracts: lua_parser_forstat_10f504f0
+10f50740	314	lparser	funcargs	low	function_contracts: lua_parser_funcargs_10f50740
+10f50880	325	lparser	indexupvalue	low	function_contracts: lua_parser_indexupvalue_10f50880
+10f509d0	195	lparser	luaY_parser	low	function_contracts: luay_parser_10f509d0
+10f50aa0	225	lparser	new_localvar	low	function_contracts: lua_parser_new_localvar_10f50aa0
+10f50b90	218	lparser	open_func	low	function_contracts: lua_parser_open_func_10f50b90
+10f50c70	372	lparser	primaryexp	low	function_contracts: lua_parser_primaryexp_10f50c70
+10f50ef0	214	lparser	recfield	low	function_contracts: lua_parser_recfield_10f50ef0
+10f50fd0	73	lparser	removevars	low	function_contracts: lua_parser_removevars
+10f51020	443	lparser	repeatstat	low	function_contracts: lua_parser_repeatstat_10f51020
+10f511e0	102	lparser	singlevar	low	function_contracts: lua_parser_singlevar_10f511e0
+10f51250	231	lparser	singlevaraux	low	function_contracts: lua_parser_singlevaraux_10f51250
+10f51340	1609	lparser	statement	medium	this audit (strings/callers, not body-verified) | function_contracts: game_s_expected
+10f519f0	762	lparser	subexpr	low	function_contracts: lua_parser_subexpr
+10f51ef0	130	lparser	test_then_block	low	function_contracts: lua_parser_test_then_block_10f51ef0
+10f51f80	31	lparser	testnext	low	function_contracts: lua_parser_testnext
+10f51fa0	87	lparser	yindex	low	function_contracts: lua_parser_yindex_10f51fa0
+10f52000	754	lundump	luaU_load_constants	low	function_contracts: luau_load_constants_10f52000
+10f52310	777	lundump	luaU_load_debug	low	function_contracts: luau_load_debug
+10f52620	532	lundump	luaU_load_function	low	function_contracts: luau_load_function_10f52620
+10f52840	107	lundump	luaU_load_int	low	function_contracts: luau_load_int
+10f528b0	155	lundump	luaU_load_string	low	function_contracts: luau_load_string
+10f52950	25	lundump	luaU_header	low	function_contracts: luau_header
+10f52970	244	lundump	luaU_undump	low	function_contracts: luau_undump_10f52970
+10f52a70	214	lcode	luaK_addk	low	function_contracts: luak_addk_10f52a70
+10f52d80	152	lcode	luaK_codecomp	low	function_contracts: luak_codecomp_10f52d80
+10f52e20	97	lcode	luaK_condjump	low	function_contracts: luak_condjump
+10f52e90	83	lcode	luaK_discharge2anyreg	low	function_contracts: luak_discharge2anyreg_10f52e90
+10f52ef0	425	lcode	luaK_discharge2reg	low	function_contracts: luak_discharge2reg_10f52ef0
+10f530d0	290	lcode	luaK_exp2reg	low	function_contracts: luak_exp2reg_10f530d0
+10f53200	36	lcode	luaK_freeexp	low	function_contracts: luak_freeexp
+10f53230	78	lcode	luaK_invertjump	low	function_contracts: luak_invertjump
+10f53280	131	lcode	luaK_jumponcond	low	function_contracts: luak_jumponcond_10f53280
+10f53310	55	lcode	luaK_checkstack	low	function_contracts: luak_checkstack
+10f53350	161	lcode	luaK_code	low	function_contracts: luak_code
+10f53400	46	lcode	luaK_codeabc	low	function_contracts: luak_codeabc
+10f53430	39	lcode	luaK_codeabx	low	function_contracts: luak_codeabx
+10f53460	130	lcode	luaK_concat	low	function_contracts: luak_concat
+10f534f0	287	lcode	luaK_dischargevars	low	function_contracts: luak_dischargevars
+10f53640	278	lcode	luaK_exp2rk	low	function_contracts: luak_exp2rk_10f53640
+10f53770	77	lcode	luaK_exp2anyreg	low	function_contracts: luak_exp2anyreg_10f53770
+10f537c0	115	lcode	luaK_exp2nextreg	low	function_contracts: luak_exp2nextreg
+10f53840	94	lcode	luaK_exp2val	low	function_contracts: luak_exp2val_10f53840
+10f538a0	21	lcode	luaK_fixline	low	function_contracts: luak_fixline
+10f538c0	11	lcode	luaK_getlabel	low	function_contracts: luak_getlabel
+10f538d0	131	lcode	luaK_goiftrue	low	function_contracts: luak_goiftrue_10f538d0
+10f53970	30	lcode	luaK_indexed	low	function_contracts: luak_indexed_10f53970
+10f53990	329	lcode	luaK_infix	low	function_contracts: luak_infix_10f53990
+10f53b20	59	lcode	luaK_jump	low	function_contracts: luak_jump
+10f53b60	141	lcode	luaK_nil	low	function_contracts: luak_nil
+10f53bf0	41	lcode	luaK_numberk	low	function_contracts: luak_numberk_10f53bf0
+10f53c20	57	lcode	luaK_patchlist	low	function_contracts: luak_patchlist
+10f53c60	28	lcode	luaK_patchtohere	low	function_contracts: luak_patchtohere
+10f53c80	2020	lcode	luaK_posfix	medium	this audit (strings/callers, not body-verified) | function_contracts: unknown_calls_concat44
+10f542a0	402	lcode	luaK_prefix	low	function_contracts: luak_prefix_10f542a0
+10f54460	62	lcode	luaK_reserveregs	low	function_contracts: luak_reserveregs
+10f544a0	43	lcode	luaK_ret	low	function_contracts: luak_ret
+10f544d0	236	lcode	luaK_self	low	function_contracts: luak_self_10f544d0
+10f545c0	131	lcode	luaK_setlist	low	function_contracts: luak_setlist
+10f54650	83	lcode	luaK_setoneret	low	function_contracts: luak_setoneret
+10f546b0	165	lcode	luaK_setreturns	low	function_contracts: luak_setreturns
+10f54760	216	lcode	luaK_storevar	low	function_contracts: luak_storevar_10f54760
+10f54850	36	lcode	luaK_stringk	low	function_contracts: luak_stringk_10f54850
+10f54880	88	lcode	luaK_need_value	low	function_contracts: luak_need_value
+10f548e0	204	lcode	luaK_patchlistaux	low	function_contracts: luak_patchlistaux
+10f549b0	140	lcode	luaK_patchtestreg	low	function_contracts: luak_patchtestreg
+10f54a40	122	lcode	luaK_removevalues	low	function_contracts: luak_removevalues
+116cfa80	59	linit	luaL_openlibs	medium	port/recovered_types/lua_auxlib_state_ops.c | function_contracts: lual_openlibs_116cfa80
+116cfac0	266	lbaselib	base.print (patched: hook 0x11fb5b30)	high	this audit | luaL_Reg 0x119220d0 | function_contracts: luab_print
+116cfbd0	276	lbaselib	base.tonumber	high	luaL_Reg 0x119220d0 | function_contracts: luab_tonumber
+116cfcf0	83	lbaselib	base.error	high	luaL_Reg 0x119220d0 | function_contracts: luab_error_116cfcf0
+116cfd50	67	lbaselib	base.getmetatable	high	luaL_Reg 0x119220d0 | function_contracts: luab_getmetatable
+116cfda0	115	lbaselib	base.setmetatable	high	luaL_Reg 0x119220d0 | function_contracts: luab_setmetatable
+116cfe20	65	lbaselib	base.getfenv	high	luaL_Reg 0x119220d0 | function_contracts: luab_getfenv_116cfe20
+116cfe70	161	lbaselib	base.setfenv	high	luaL_Reg 0x119220d0 | function_contracts: luab_setfenv_116cfe70
+116cff20	48	lbaselib	base.rawequal	high	luaL_Reg 0x119220d0 | function_contracts: luab_rawequal
+116cff50	49	lbaselib	base.rawget	high	luaL_Reg 0x119220d0 | function_contracts: luab_rawget
+116cff90	57	lbaselib	base.rawset	high	luaL_Reg 0x119220d0 | function_contracts: luab_rawset_116cff90
+116cffd0	32	lbaselib	base.gcinfo	high	luaL_Reg 0x119220d0 | function_contracts: luab_gcinfo_116cffd0
+116d0000	185	lbaselib	base.collectgarbage	high	luaL_Reg 0x119220d0 | function_contracts: luab_collectgarbage_116d0000
+116d00c0	45	lbaselib	base.type	high	luaL_Reg 0x119220d0 | function_contracts: luab_type
+116d00f0	61	lbaselib	base.next	high	luaL_Reg 0x119220d0 | function_contracts: luab_next_116d00f0
+116d0130	87	lbaselib	base.loadstring	high	luaL_Reg 0x119220d0 | function_contracts: luab_loadstring_116d0130
+116d0190	62	lbaselib	base.loadfile	high	luaL_Reg 0x119220d0 | function_contracts: luab_loadfile_116d0190
+116d01d0	95	lbaselib	base.load	high	luaL_Reg 0x119220d0 | function_contracts: luab_load_116d01d0
+116d0230	77	lbaselib	base.dofile	high	luaL_Reg 0x119220d0 | function_contracts: luab_dofile_116d0230
+116d0280	70	lbaselib	base.assert	high	luaL_Reg 0x119220d0 | function_contracts: luab_assert
+116d02d0	127	lbaselib	base.unpack	high	luaL_Reg 0x119220d0 | function_contracts: luab_unpack_116d02d0
+116d0350	125	lbaselib	base.select	high	luaL_Reg 0x119220d0 | function_contracts: luab_select
+116d03d0	70	lbaselib	base.pcall	high	luaL_Reg 0x119220d0 | function_contracts: luab_pcall
+116d0420	74	lbaselib	base.xpcall	high	luaL_Reg 0x119220d0 | function_contracts: luab_xpcall
+116d0470	220	lbaselib	base.tostring	high	luaL_Reg 0x119220d0 | function_contracts: luab_tostring_116d0470
+116d0560	119	lbaselib	coroutine.resume	high	luaL_Reg 0x11922198 | function_contracts: luab_coresume_116d0560
+116d05e0	89	lbaselib	coroutine.create	high	luaL_Reg 0x11922198 | function_contracts: luab_cocreate_116d05e0
+116d0640	102	lbaselib	coroutine.wrap	high	luaL_Reg 0x11922198 | function_contracts: luab_cowrap_116d0640
+116d06b0	23	lbaselib	coroutine.yield	high	luaL_Reg 0x11922198 | function_contracts: luab_coyield_116d06b0
+116d06d0	161	lbaselib	coroutine.status	high	luaL_Reg 0x11922198 | function_contracts: luab_costatus_116d06d0
+116d0780	18	lbaselib	coroutine.running	high	luaL_Reg 0x11922198 | function_contracts: luab_corunning_116d0780
+116d07a0	92	lbaselib	luaB_auxresume	low	function_contracts: luab_auxresume_116d07a0
+116d07fc	99	lbaselib	luaB_auxresume_tail	low	function_contracts: luab_auxresume_tail_116d07fc
+116d0860	123	lbaselib	luaB_generic_reader	low	function_contracts: luab_generic_reader_116d0860
+116d08e0	175	lbaselib	luaB_getfunc	low	function_contracts: luab_getfunc_116d08e0
+116d0990	64	lbaselib	(unnamed; lifted-only extra function)	none	port/lifted_live/extra_functions.tsv
+116d09d0	98	lbaselib	(unnamed; lifted-only extra function)	none	port/lifted_live/extra_functions.tsv
+116d0a40	52	lbaselib	luaB_ipairs	low	function_contracts: luab_ipairs
+116d0a80	212	lbaselib	luaB_newproxy	low	function_contracts: luab_newproxy_116d0a80
+116d0b60	50	lbaselib	luaB_pairs	low	function_contracts: luab_pairs
+116d0ba0	271	lbaselib	luaopen_base	high	lualibs[] 0x11921f10 | function_contracts: luaopen_base_116d0ba0
+116d0cb0	129	ltablib	table.foreachi	high	luaL_Reg 0x11922498 | function_contracts: lua_tab_foreachi
+116d0d40	131	ltablib	table.foreach	high	luaL_Reg 0x11922498 | function_contracts: lua_tab_foreach_116d0d40
+116d0dd0	151	ltablib	table.maxn	high	luaL_Reg 0x11922498 | function_contracts: lua_tab_maxn_116d0dd0
+116d0e70	40	ltablib	table.getn	high	luaL_Reg 0x11922498 | function_contracts: lua_tab_getn
+116d0ea0	44	ltablib	table.setn	high	luaL_Reg 0x11922498 | function_contracts: lua_tab_setn
+116d0ed0	157	ltablib	table.insert	high	luaL_Reg 0x11922498 | function_contracts: lua_tab_tinsert
+116d0f70	126	ltablib	table.remove	high	luaL_Reg 0x11922498 | function_contracts: lua_tab_tremove
+116d0ff0	223	ltablib	table.concat	high	luaL_Reg 0x11922498 | function_contracts: lua_tab_concat_116d0ff0
+116d10d0	92	ltablib	table.sort	high	luaL_Reg 0x11922498 | function_contracts: lua_tab_sort_116d10d0
+116d1130	956	ltablib	auxsort	high	this audit | function_contracts: game_invalid_order_function_for_sorting
+116d14f0	28	ltablib	luaopen_table	high	lualibs[] 0x11921f10 | function_contracts: luaopen_table
+116d1510	110	ltablib	sort_comp	low	function_contracts: lua_tab_sort_comp_116d1510
+116d1580	149	liolib	io.type	high	luaL_Reg 0x11922570 | function_contracts: lua_io_type
+116d1620	115	liolib	io FILE* method.close; io.close	high	luaL_Reg 0x11922570; luaL_Reg 0x119225d0 | function_contracts: lua_io_close_116d1620
+116d16a0	84	liolib	io FILE* method.__gc	high	luaL_Reg 0x119225d0 | function_contracts: lua_io_f_gc_116d16a0
+116d1700	70	liolib	io FILE* method.__tostring	high	luaL_Reg 0x119225d0 | function_contracts: lua_io_tostring
+116d1750	199	liolib	io.open	high	luaL_Reg 0x11922570 | function_contracts: lua_io_open
+116d1820	199	liolib	io.popen	high	luaL_Reg 0x11922570 | function_contracts: lua_io_popen
+116d18f0	117	liolib	io.tmpfile	high	luaL_Reg 0x11922570 | function_contracts: lua_io_tmpfile
+116d1970	20	liolib	io.input	high	luaL_Reg 0x11922570 | function_contracts: lua_io_input_116d1970
+116d1990	20	liolib	io.output	high	luaL_Reg 0x11922570 | function_contracts: lua_io_output_116d1990
+116d19b0	79	liolib	io FILE* method.lines	high	luaL_Reg 0x119225d0 | function_contracts: lua_io_f_lines
+116d1a00	274	liolib	io.lines	high	luaL_Reg 0x11922570 | function_contracts: lua_io_lines
+116d1b20	71	liolib	io.read	high	luaL_Reg 0x11922570 | function_contracts: lua_io_read_116d1b20
+116d1b70	61	liolib	io FILE* method.read	high	luaL_Reg 0x119225d0 | function_contracts: lua_io_f_read_116d1b70
+116d1bb0	71	liolib	io.write	high	luaL_Reg 0x11922570 | function_contracts: lua_io_write_116d1bb0
+116d1c00	61	liolib	io FILE* method.write	high	luaL_Reg 0x119225d0 | function_contracts: lua_io_f_write_116d1c00
+116d1c40	173	liolib	io FILE* method.seek	high	luaL_Reg 0x119225d0 | function_contracts: lua_io_f_seek_116d1c40
+116d1cf0	170	liolib	io FILE* method.setvbuf	high	luaL_Reg 0x119225d0 | function_contracts: lua_io_f_setvbuf_116d1cf0
+116d1da0	140	liolib	io.flush	high	luaL_Reg 0x11922570 | function_contracts: lua_io_flush
+116d1e30	130	liolib	io FILE* method.flush	high	luaL_Reg 0x119225d0 | function_contracts: lua_io_f_flush
+116d1ec0	48	liolib	aux_close	low	function_contracts: lua_io_aux_close_116d1ec0
+116d1ef0	59	liolib	fileerror	low	function_contracts: lua_io_fileerror
+116d1f30	34	liolib	fscanf (UCRT inline copy, not Lua)	high	this audit | function_contracts: fprintf
+116d1f60	209	liolib	g_iofile	low	function_contracts: lua_io_g_iofile_116d1f60
+116d2040	481	liolib	g_read	low	function_contracts: lua_io_g_read_116d2040
+116d2230	231	liolib	g_write	low	function_contracts: lua_io_g_write
+116d2320	119	liolib	(unnamed; lifted-only extra function)	none	port/lifted_live/extra_functions.tsv
+116d23a0	122	liolib	(unnamed; lifted-only extra function)	none	port/lifted_live/extra_functions.tsv
+116d2420	159	liolib	(unnamed; lifted-only extra function)	none	port/lifted_live/extra_functions.tsv
+116d24c0	441	liolib	luaopen_io	high	lualibs[] 0x11921f10 | function_contracts: luaopen_io_116d24c0
+116d2680	152	liolib	read_chars	low	function_contracts: lua_io_read_chars_116d2680
+116d2720	204	liolib	read_line	low	function_contracts: lua_io_read_line_116d2720
+116d27f0	40	loslib	os.execute	high	luaL_Reg 0x11922820 | function_contracts: lua_os_execute
+116d2820	45	loslib	os.remove	high	luaL_Reg 0x11922820 | function_contracts: lua_os_remove_116d2820
+116d2850	60	loslib	os.rename	high	luaL_Reg 0x11922820 | function_contracts: lua_os_rename_116d2850
+116d2890	80	loslib	os.tmpname	high	luaL_Reg 0x11922820 | function_contracts: lua_os_tmpname
+116d28e0	38	loslib	os.getenv	high	luaL_Reg 0x11922820 | function_contracts: lua_os_getenv
+116d2910	44	loslib	os.clock	high	luaL_Reg 0x11922820 | function_contracts: lua_os_clock
+116d2940	520	loslib	os.date	high	luaL_Reg 0x11922820 | function_contracts: lua_os_date_116d2940
+116d2b50	602	loslib	os.time	high	luaL_Reg 0x11922820 | function_contracts: lua_os_time_116d2b50
+116d2db0	78	loslib	os.difftime	high	luaL_Reg 0x11922820 | function_contracts: lua_os_difftime_116d2db0
+116d2e00	109	loslib	os.setlocale	high	luaL_Reg 0x11922820 | function_contracts: lua_os_setlocale_116d2e00
+116d2e70	23	loslib	os.exit	high	luaL_Reg 0x11922820
+116d2e90	28	loslib	luaopen_os	high	lualibs[] 0x11921f10 | function_contracts: luaopen_os
+116d2eb0	132	loslib	pushresult	low	function_contracts: lua_os_pushresult
+116d2f40	38	lstrlib	string.len	high	luaL_Reg 0x11922b18 | function_contracts: lua_str_len
+116d2f70	150	lstrlib	string.sub	high	luaL_Reg 0x11922b18 | function_contracts: lua_str_sub
+116d3010	154	lstrlib	string.reverse	high	luaL_Reg 0x11922b18 | function_contracts: lua_str_reverse_116d3010
+116d30b0	150	lstrlib	string.lower	high	luaL_Reg 0x11922b18 | function_contracts: lua_str_lower_116d30b0
+116d3150	150	lstrlib	string.upper	high	luaL_Reg 0x11922b18 | function_contracts: lua_str_upper_116d3150
+116d31f0	115	lstrlib	string.rep	high	luaL_Reg 0x11922b18 | function_contracts: lua_str_rep_116d31f0
+116d3270	192	lstrlib	string.byte	high	luaL_Reg 0x11922b18 | function_contracts: lua_str_byte_116d3270
+116d3330	154	lstrlib	string.char	high	luaL_Reg 0x11922b18 | function_contracts: lua_str_char_116d3330
+116d33d0	106	lstrlib	string.dump	high	luaL_Reg 0x11922b18 | function_contracts: lua_str_dump_116d33d0
+116d3440	15	lstrlib	string.find	high	luaL_Reg 0x11922b18 | function_contracts: lua_str_find_116d3440
+116d3450	15	lstrlib	string.match	high	luaL_Reg 0x11922b18 | function_contracts: lua_str_match_116d3450
+116d3460	64	lstrlib	string.gmatch	high	luaL_Reg 0x11922b18 | function_contracts: lua_str_gmatch
+116d34a0	18	lstrlib	string.gfind	high	luaL_Reg 0x11922b18 | function_contracts: lua_str_gfind_nodef
+116d34c0	349	lstrlib	string.gsub	high	luaL_Reg 0x11922b18 | function_contracts: lua_str_gsub_116d34c0
+116d3620	1169	lstrlib	string.format	high	luaL_Reg 0x11922b18 | function_contracts: game_invalid_option_to_format
+116d3b70	469	lstrlib	add_value	low	function_contracts: lua_str_add_value_116d3b70
+116d3d60	111	lstrlib	class_end	low	function_contracts: lua_str_class_end
+116d3dd0	200	lstrlib	(unnamed; lifted-only extra function)	none	port/lifted_live/extra_functions.tsv
+116d3ea0	136	lstrlib	luaopen_string	high	lualibs[] 0x11921f10 | function_contracts: luaopen_string
+116d3f30	968	lstrlib	match (lstrlib)	high	this audit | function_contracts: script_lua_strlib_pattern_match_core
+116d4370	234	lstrlib	match_class	low	function_contracts: lua_str_match_class
+116d44b0	335	lstrlib	matchbracketclass	low	function_contracts: lua_str_matchbracketclass
+116d4650	160	lstrlib	max_expand	low	function_contracts: lua_str_max_expand_116d4650
+116d46f0	179	lstrlib	push_captures	low	function_contracts: lua_str_push_captures
+116d47b0	134	lstrlib	push_onecapture	low	function_contracts: lua_str_push_onecapture
+116d4840	76	lstrlib	start_capture	low	function_contracts: lua_str_start_capture
+116d4890	598	lstrlib	find_aux	low	function_contracts: lua_str_find_aux_116d4890
+116d4af0	23	lstrlib	(unnamed; lifted-only extra function)	none	port/lifted_live/extra_functions.tsv
+116d4b10	55	lmathlib	math.abs	high	luaL_Reg 0x11922c10 | function_contracts: lua_math_abs
+116d4b50	53	lmathlib	math.sin	high	luaL_Reg 0x11922c10 | function_contracts: lua_math_sin_116d4b50
+116d4b90	52	lmathlib	math.sinh	high	luaL_Reg 0x11922c10 | function_contracts: lua_math_sinh
+116d4bd0	53	lmathlib	math.cos	high	luaL_Reg 0x11922c10 | function_contracts: lua_math_cos_116d4bd0
+116d4c10	52	lmathlib	math.cosh	high	luaL_Reg 0x11922c10 | function_contracts: lua_math_cosh
+116d4c50	53	lmathlib	math.tan	high	luaL_Reg 0x11922c10 | function_contracts: lua_math_tan
+116d4c90	52	lmathlib	math.tanh	high	luaL_Reg 0x11922c10 | function_contracts: lua_math_tanh
+116d4cd0	53	lmathlib	math.asin	high	luaL_Reg 0x11922c10 | function_contracts: lua_math_asin
+116d4d10	53	lmathlib	math.acos	high	luaL_Reg 0x11922c10 | function_contracts: lua_math_acos
+116d4d50	53	lmathlib	math.atan	high	luaL_Reg 0x11922c10 | function_contracts: lua_math_atan
+116d4d90	69	lmathlib	math.atan2	high	luaL_Reg 0x11922c10 | function_contracts: lua_math_atan2
+116d4de0	56	lmathlib	math.ceil	high	luaL_Reg 0x11922c10 | function_contracts: lua_math_ceil
+116d4e20	122	lmathlib	math.floor	high	luaL_Reg 0x11922c10 | function_contracts: lua_math_floor
+116d4ea0	77	lmathlib	math.fmod	high	luaL_Reg 0x11922c10 | function_contracts: lua_math_fmod
+116d4ef0	94	lmathlib	math.modf	high	luaL_Reg 0x11922c10 | function_contracts: lua_math_modf
+116d4f50	52	lmathlib	math.sqrt	high	luaL_Reg 0x11922c10 | function_contracts: lua_math_sqrt
+116d4f90	76	lmathlib	math.pow	high	luaL_Reg 0x11922c10 | function_contracts: lua_math_pow
+116d4fe0	53	lmathlib	math.log	high	luaL_Reg 0x11922c10 | function_contracts: lua_math_log
+116d5020	53	lmathlib	math.log10	high	luaL_Reg 0x11922c10 | function_contracts: lua_math_log10
+116d5060	53	lmathlib	math.exp	high	luaL_Reg 0x11922c10 | function_contracts: math_exp
+116d50a0	41	lmathlib	math.deg	high	luaL_Reg 0x11922c10 | function_contracts: math_deg
+116d50d0	41	lmathlib	math.rad	high	luaL_Reg 0x11922c10 | function_contracts: math_rad
+116d5100	60	lmathlib	math.frexp	high	luaL_Reg 0x11922c10 | function_contracts: lua_math_frexp_116d5100
+116d5140	55	lmathlib	math.ldexp	high	luaL_Reg 0x11922c10 | function_contracts: lua_math_ldexp_116d5140
+116d5180	118	lmathlib	math.min	high	luaL_Reg 0x11922c10 | function_contracts: math_min
+116d5200	118	lmathlib	math.max	high	luaL_Reg 0x11922c10 | function_contracts: math_max
+116d5280	413	lmathlib	math.random	high	luaL_Reg 0x11922c10 | function_contracts: math_random
+116d5420	23	lmathlib	math.randomseed	high	luaL_Reg 0x11922c10 | function_contracts: lua_math_randomseed
+116d5440	86	lmathlib	luaopen_math	high	lualibs[] 0x11921f10 | function_contracts: luaopen_math
+116d54a0	23	ldblib	debug.getregistry	high	luaL_Reg 0x11922dd0 | function_contracts: db_getregistry
+116d54c0	44	ldblib	debug.getmetatable	high	luaL_Reg 0x11922dd0 | function_contracts: db_getmetatable
+116d54f0	74	ldblib	debug.setmetatable	high	luaL_Reg 0x11922dd0 | function_contracts: db_setmetatable
+116d5540	20	ldblib	debug.getfenv	high	luaL_Reg 0x11922dd0 | function_contracts: db_getfenv
+116d5560	59	ldblib	debug.setfenv	high	luaL_Reg 0x11922dd0 | function_contracts: db_setfenv_116d5560
+116d55a0	659	ldblib	debug.getinfo	high	luaL_Reg 0x11922dd0 | function_contracts: db_getinfo_116d55a0
+116d5840	219	ldblib	debug.getlocal	high	luaL_Reg 0x11922dd0 | function_contracts: db_getlocal_116d5840
+116d5920	210	ldblib	debug.setlocal	high	luaL_Reg 0x11922dd0 | function_contracts: db_setlocal_116d5920
+116d5a00	88	ldblib	debug.getupvalue	high	luaL_Reg 0x11922dd0 | function_contracts: db_getupvalue
+116d5a60	96	ldblib	debug.setupvalue	high	luaL_Reg 0x11922dd0 | function_contracts: db_setupvalue_116d5a60
+116d5ac0	296	ldblib	debug.sethook	high	luaL_Reg 0x11922dd0 | function_contracts: db_sethook_116d5ac0
+116d5bf0	218	ldblib	debug.gethook	high	luaL_Reg 0x11922dd0 | function_contracts: db_gethook_116d5bf0
+116d5cd0	311	ldblib	debug.debug	high	luaL_Reg 0x11922dd0 | function_contracts: db_debug_116d5cd0
+116d5e20	585	ldblib	debug.traceback	high	luaL_Reg 0x11922dd0 | function_contracts: db_errorfb_116d5e20
+116d6070	96	ldblib	gethooktable	low	function_contracts: ldblib_gethooktable_116d6070
+116d60d0	138	ldblib	hookf	low	function_contracts: ldblib_hookf
+116d6160	28	ldblib	luaopen_debug	high	lualibs[] 0x11921f10 | function_contracts: luaopen_debug
+116d6180	78	ldblib	treatstackoption	low	function_contracts: ldblib_treatstackoption
+116d61d0	99	loadlib	package.loadlib	high	luaL_Reg 0x11922f8c
+116d6240	493	loadlib	global.require	high	luaL_Reg 0x11922fa4
+116d6430	402	loadlib	global.module	high	luaL_Reg 0x11922fa4
+116d65d0	89	loadlib	package.seeall	high	luaL_Reg 0x11922f8c
+116d6630	280	loadlib	findfile	low	function_contracts: loadlib_findfile_116d6630
+116d6750	41	loadlib	(unnamed; lifted-only extra function)	none	port/lifted_live/extra_functions.tsv
+116d6780	252	loadlib	loadfunc	low	function_contracts: loadlib_loadfunc
+116d6880	164	loadlib	loader_c	low	function_contracts: loadlib_loader_c_116d6880
+116d6930	146	loadlib	(unnamed; lifted-only extra function)	none	port/lifted_live/extra_functions.tsv
+116d69d0	102	loadlib	loader_lua	low	function_contracts: loadlib_loader_lua_116d69d0
+116d6a40	111	loadlib	loader_preload	low	function_contracts: loadlib_loader_preload
+116d6ab0	53	loadlib	(unnamed; lifted-only extra function)	none	port/lifted_live/extra_functions.tsv
+116d6af0	313	loadlib	luaopen_package	high	lualibs[] 0x11921f10 | function_contracts: luaopen_package_116d6af0
+116d6c30	75	loadlib	(unnamed; lifted-only extra function)	none	port/lifted_live/extra_functions.tsv
+116d6c80	104	loadlib	pusherror	low	function_contracts: loadlib_pusherror
+116d6cf0	232	loadlib	setpath	low	function_contracts: loadlib_setpath_116d6cf0
+116d6de0	30	bit (non-stock)	bit.cast	high	luaL_Reg 0x11923210 | function_contracts: bit_cast
+116d6e00	32	bit (non-stock)	bit.bnot	high	luaL_Reg 0x11923210 | function_contracts: bit_bnot
+116d6e20	75	bit (non-stock)	bit.band	high	luaL_Reg 0x11923210 | function_contracts: bit_band
+116d6e70	75	bit (non-stock)	bit.bor	high	luaL_Reg 0x11923210 | function_contracts: bit_bor
+116d6ec0	75	bit (non-stock)	bit.bxor	high	luaL_Reg 0x11923210 | function_contracts: bit_bxor
+116d6f10	66	bit (non-stock)	bit.lshift	high	luaL_Reg 0x11923210 | function_contracts: bit_lshift
+116d6f60	74	bit (non-stock)	bit.rshift	high	luaL_Reg 0x11923210 | function_contracts: bit_rshift
+116d6fb0	66	bit (non-stock)	bit.arshift	high	luaL_Reg 0x11923210 | function_contracts: bit_arshift
+116d7000	60	bit (non-stock)	luaopen_bit	high	lualibs[] 0x11921f10 | function_contracts: luaopen_bit
