@@ -1,6 +1,9 @@
 """Compares the lifted DLL start-up with the original DLL's.
 
-    python scripts/lift/compare_orig.py
+    python scripts/lift/compare_orig.py [arguments for live.exe]
+
+Arguments are for checking a runner option against the original (--selftest-reenter 1); with any, the committed
+result file is left alone.
 
 Runs DLL_PROCESS_ATTACH twice: the game's own 32-bit empire.retail.dll in
 port/lifted_live/orig32.c, and the lifted code in live.exe (build it first:
@@ -188,7 +191,7 @@ def main() -> int:
         return 1
     run = subprocess.run([str(OUT / "live.exe"), "--image", str(OUT / "image.bin"), "--game-dir", str(game_dir),
                           "--record", str(OUT / "lifted"), "--mirror", str(OUT / "orig.env"),
-                          "--place", str(OUT / "orig.valloc")],
+                          "--place", str(OUT / "orig.valloc"), *sys.argv[1:]],
                          capture_output=True, text=True, errors="replace", timeout=1800)
     (OUT / "last_compare_run.txt").write_text(run.stdout + run.stderr, encoding="utf-8", newline="\n")
     print("\n".join(line for line in (run.stdout + run.stderr).splitlines() if line.startswith(("STOP", "  eip", "instructions exec"))))
@@ -208,7 +211,8 @@ def main() -> int:
     result["memory"] = compare_memory("writable sections after start-up", orig, lifted, cookies, PREFERRED)
     result["engine_heap"] = compare_memory("VirtualAlloc regions after start-up", read_mem(OUT / "orig.heap"),
                                            read_mem(OUT / "lifted.heap"), cookies, 0)
-    RESULT.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8", newline="\n")
+    if not sys.argv[1:]:
+        RESULT.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8", newline="\n")
     return 0
 
 

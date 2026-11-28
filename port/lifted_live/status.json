@@ -1,14 +1,16 @@
 {
   "reached": [
-    "DLL entry returned 1 for DLL_PROCESS_ATTACH (CRT start-up and static initializers ran)"
+    "DLL entry returned 1 for DLL_PROCESS_ATTACH (CRT start-up and static initializers ran)",
+    "saved screenshot X:\\decompilation\\generated\\lifted\\live\\main_menu.bmp (2560x1440 fmt=28) at frame 180",
+    "rendered 180 frames (stopped at --max-frames 180)"
   ],
-  "stopped_at": "import without a shim: USER32.dll!LoadStringW (called from 100df2a6)",
-  "extra_functions": 2553,
-  "instructions_executed": 100924848,
-  "functions_executed": 10403,
-  "functions_linked": 83833,
-  "distinct_instructions_reached": 199273,
-  "instructions_linked": 6617602,
-  "static_imports_with_shim": 131,
+  "stopped_at": null,
+  "extra_functions": 11827,
+  "instructions_executed": 93145586611,
+  "functions_executed": 20734,
+  "functions_linked": 93107,
+  "distinct_instructions_reached": 949792,
+  "instructions_linked": 6839732,
+  "static_imports_with_shim": 375,
   "static_imports": 615
 }

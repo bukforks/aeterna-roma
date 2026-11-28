@@ -11,8 +11,8 @@
  * without a shim, an address with no lifted code, a guest fault) and prints
  * what it was and how far execution got.
  *
- * Guest pointers stay 32 bits wide: guest address a is host address
- * g_mem + a. One guest thread.
+ * Guest pointers stay 32 bits wide and the guest space is identity mapped:
+ * guest address a is host address a. Guest threads run as host threads.
  */
 #include "live.h"
 
@@ -26,45 +26,69 @@
 #define COBJMACROS
 #define CINTERFACE
 #include <windows.h>
+#include <d3d9.h>
+#define DIRECTINPUT_VERSION 0x0800
+#include <dinput.h>
 #include <mmsystem.h>
 #include <objbase.h>
 #include <oleauto.h>
 #include <gameux.h>
+#include <rpc.h>
 #include <shlobj.h>
 #include <shlwapi.h>
 
 #pragma warning(disable : 4996) /* GetVersion, GetVersionEx: the guest asks for them */
 #pragma comment(lib, "advapi32.lib")
+#pragma comment(lib, "d3d9.lib")
+#pragma comment(lib, "dinput8.lib")
+#pragma comment(lib, "dxguid.lib")
+#pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "oleaut32.lib")
+#pragma comment(lib, "rpcrt4.lib")
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "shlwapi.lib")
+#pragma comment(lib, "synchronization.lib")
+#pragma comment(lib, "user32.lib")
+#pragma comment(lib, "version.lib")
 #pragma comment(lib, "winmm.lib")
 
-/* Guest address space. [VM_LO, VM_HI) is the 2 GiB user range of a 32-bit process: the image, the heap, the stack
- * and everything VirtualAlloc hands out. The runner's own objects (import slots, module handles, thread block) are
- * above it, where such a process has nothing, so any address the original process used is free here. */
+/* Guest address space, identity mapped: the low 4 GiB of this process is the guest's (reserve_guest_space).
+ * [VM_LO, g_vm_hi) is the user range of a large-address-aware 32-bit process: the image, the heap, the stack and
+ * everything VirtualAlloc hands out. [HOLE_LO, HOLE_HI) is the shared-data block and the 64 KiB no-access block
+ * below 2 GiB, which no 32-bit process can allocate; the main thread's block, the PEB and the TLS array live in
+ * its upper half, so they cannot be where the original process had anything. Import addresses, module handles
+ * and the return sentinel are tokens above the user range and are never mapped. */
 #define VM_LO 0x00010000u
-#define VM_HI 0x7ffe0000u
+#define VM_HI_LAA 0xfffe0000u
+#define VM_HI_2G 0x7ffe0000u /* --mirror: orig32.exe is not large-address-aware */
+#define HOLE_LO 0x7ffe0000u
+#define HOLE_HI 0x80000000u
 #define HEAP_LO 0x60000000u /* process-heap blocks (HeapAlloc) */
 #define HEAP_HI 0x6f000000u
 #define STACK_SIZE 0x00100000u /* Rome2.exe's stack reserve */
 #define FAKE_EXE 0x00400000u
-#define IMPORT_BASE 0x80000000u
-#define IMPORT_STEP 16u
+#define MAIN_TEB 0x7fff0000u
+#define FS_BASE (g_c->env.fs_base) /* the calling guest thread's block */
+#define PEB_ADDR 0x7fff1000u
+#define TLS_ARRAY 0x7fff2000u /* TLS_SLOTS dwords */
+#define PROC_PARAMS_ADDR 0x7fff4000u /* 32-bit RTL_USER_PROCESS_PARAMETERS */
+#define IMPORT_BASE 0xfffe0000u
+#define IMPORT_STEP 8u
 #define MAX_IMPORTS 8192u
-#define FAKE_MODULE 0x90000000u /* + 0x10000 per registered module name */
-#define RET_SENTINEL 0xa0000000u
-#define FS_BASE 0xa1000000u
-#define PEB_ADDR 0xa1010000u
-#define TLS_ARRAY 0xa1020000u
+#define FAKE_MODULE 0xffff0000u /* + MODULE_STEP per registered module name */
+#define MODULE_STEP 0x100u
+#define RET_SENTINEL 0xfffffff0u
 #define SELF_DLL "empire.retail.dll"
 #define TEB_LAST_ERROR 0x34u
 #define TLS_SLOTS 1088u
 #define RING 32u
 
-static uint8_t *g_mem;
-static lift_ctx *g_c;
+static uint32_t g_vm_hi = VM_HI_LAA;
+static LARGE_INTEGER g_started; /* first guest instruction */
+static __declspec(thread) lift_ctx *g_c; /* the calling guest thread's CPU state */
+static lift_ctx *g_main_ctx;
+static uint8_t **g_pt; /* host page of each guest page; every context shares it */
 static const live_core *g_core;
 static char g_stop[512];
 static char g_game_dir[MAX_PATH] = "Total War Rome II";
@@ -72,11 +96,42 @@ static uint64_t g_trace;
 /* --record: what scripts/lift/compare_orig.py compares with the original DLL (see orig32.c for the formats). */
 static FILE *g_rec;
 static uint32_t g_image_size;
+static uint32_t g_dll_entry;
+static uint64_t g_max_insns = 200000000000ull;
+static uint64_t g_max_frames = 0ull;
+static uint64_t g_screenshot_frame = 0ull;
+static char g_screenshot_path[MAX_PATH] = "";
+static int g_log_d3d_fail = 0;
+static uint32_t g_profile_top = 0u;
+static volatile LONG64 g_present_count = 0;
+static volatile LONG g_frame_limit_hit = 0;
+static volatile LONG g_d3d_fail_logged = 0;
+
+static HWND g_main_hwnd = NULL;
+typedef struct input_evt {
+    uint64_t frame;
+    UINT msg;
+    uint32_t wp, lp;
+    int x, y;
+    int has_xy;
+    int sent;
+} input_evt;
+static input_evt g_input_evts[128];
+static uint32_t g_input_n = 0u;
+static int g_input_lbtn = 0, g_input_x = 0, g_input_y = 0;
+
+typedef struct shot_req {
+    uint64_t frame;
+    char path[MAX_PATH];
+    int taken;
+} shot_req;
+static shot_req g_shots[16];
+static uint32_t g_shot_n = 0u;
 static char g_exe_path[MAX_PATH]; /* --mirror: the executable path the guest sees */
 static uint32_t g_stack_top = 0x70000000u, g_entry_esp; /* --mirror: the original's stack, and ESP at its DLL entry */
 static uint32_t (*g_place)[5], g_place_n, g_place_i; /* --place: the original's VirtualAlloc calls */
 
-#define GP(a) (g_mem + (uint32_t)(a))
+#define GP(a) ((uint8_t *)(uintptr_t)(uint32_t)(a))
 #define PTR(a) ((a) != 0u ? (void *)GP(a) : NULL)
 #define H(x) ((HANDLE)(intptr_t)(int32_t)(x))
 
@@ -88,12 +143,44 @@ static uint32_t rd32(uint32_t a) {
 static void wr32(uint32_t a, uint32_t v) {
     memcpy(GP(a), &v, 4u);
 }
+
+/* Guest threads are host threads. g_lock guards the runner's tables and the guest virtual-memory map and is held
+ * around every shim without SH_FREE; g_heap_lock guards the process heap; g_loader_lock serialises the DLL entry
+ * (process and thread attach and detach), as the Windows loader lock does; g_stop_lock guards stop metadata. */
+static CRITICAL_SECTION g_lock, g_heap_lock, g_loader_lock, g_stop_lock, g_win_lock;
+static HANDLE g_stop_event;
+static volatile long g_stopping, g_stop_thread; /* the first stop wins; its thread's snapshot is reported */
+static uint32_t g_stop_eip, g_stop_r[LM_GPR_COUNT];
+static uint32_t g_stop_ring[RING];
+static uint64_t g_stop_transfers;
+static __declspec(thread) uint32_t g_ring[RING];
+static __declspec(thread) uint64_t g_thread_transfers;
+static __declspec(thread) int g_thread_exiting;
+static __declspec(thread) uint32_t g_thread_exit_code;
+static volatile LONG64 g_other_steps, g_other_transfers;
+
 static void stop(const char *fmt, ...) {
     va_list ap;
+    uint32_t i;
     va_start(ap, fmt);
-    if (g_stop[0] == '\0') {
+    EnterCriticalSection(&g_stop_lock);
+    if (g_stopping == 0) {
+        g_stop_thread = (long)GetCurrentThreadId();
         vsnprintf(g_stop, sizeof g_stop, fmt, ap);
+        if (g_c != NULL) {
+            g_stop_eip = g_c->eip;
+            memcpy(g_stop_r, g_c->r, sizeof g_stop_r);
+        }
+        g_stop_transfers = g_thread_transfers;
+        for (i = 0u; i < RING; ++i) {
+            g_stop_ring[i] = g_ring[i];
+        }
+        _InterlockedExchange(&g_stopping, 1);
+        if (g_stop_event != NULL) {
+            SetEvent(g_stop_event);
+        }
     }
+    LeaveCriticalSection(&g_stop_lock);
     va_end(ap);
 }
 static void die(const char *what) {
@@ -119,18 +206,19 @@ static void vm_set(uint32_t lo, uint32_t hi, int state, uint32_t base) {
     }
     if (state == PG_COMMITTED) {
         if (VirtualAlloc(GP(lo), (SIZE_T)hi - lo, MEM_COMMIT, PAGE_READWRITE) == NULL) {
-            die("host cannot commit guest memory");
+            fprintf(stderr, "live: host cannot commit guest memory %08x-%08x (error %lu)\n", lo, hi, GetLastError());
+            exit(2);
         }
     } else {
         VirtualFree(GP(lo), (SIZE_T)hi - lo, MEM_DECOMMIT);
     }
     for (pn = lo >> 12; pn < hi >> 12; ++pn) {
-        if (pn < VM_HI >> 12) { /* the runner's own pages above the user range are not the guest's */
+        if (pn < g_vm_hi >> 12) { /* the runner's own pages above the user range are not the guest's */
             g_vm_reserved += (uint64_t)(state != PG_FREE) - (g_pstate[pn] != PG_FREE);
             g_vm_committed += (uint64_t)(state == PG_COMMITTED) - (g_pstate[pn] == PG_COMMITTED);
         }
         g_pstate[pn] = (uint8_t)state;
-        g_c->pt[pn] = state == PG_COMMITTED ? GP(pn << 12) : NULL;
+        g_pt[pn] = state == PG_COMMITTED ? GP(pn << 12) : NULL;
         if (base != KEEP_BASE) {
             g_pbase[pn] = base;
         }
@@ -146,9 +234,9 @@ static uint32_t vm_run(uint32_t pn, uint32_t limit) {
     return n;
 }
 
-static uint32_t vm_alloc(uint32_t addr, uint32_t size, uint32_t type) {
+static uint32_t vm_alloc_locked(uint32_t addr, uint32_t size, uint32_t type) {
     uint32_t lo, hi, pn;
-    if (size == 0u || size > VM_HI - VM_LO) {
+    if (size == 0u || size > g_vm_hi - VM_LO) {
         return 0u;
     }
     if (addr == 0u || ((type & MEM_RESERVE) != 0u && g_pstate[addr >> 12] == PG_FREE)) {
@@ -156,12 +244,12 @@ static uint32_t vm_alloc(uint32_t addr, uint32_t size, uint32_t type) {
         uint32_t pages = (uint32_t)(((uint64_t)size + (addr & 0xffffu) + 0xffffu) >> 16) << 4, run = 0u;
         if (addr != 0u) {
             lo = addr & ~0xffffu;
-            if (lo < VM_LO || lo >= VM_HI || (lo >> 12) + pages > VM_HI >> 12 || g_pstate[lo >> 12] != PG_FREE
-                || vm_run(lo >> 12, VM_HI >> 12) < pages) {
+            if (lo < VM_LO || lo >= g_vm_hi || (lo >> 12) + pages > g_vm_hi >> 12 || g_pstate[lo >> 12] != PG_FREE
+                || vm_run(lo >> 12, g_vm_hi >> 12) < pages) {
                 return 0u;
             }
         } else if ((type & MEM_TOP_DOWN) != 0u) {
-            for (pn = VM_HI >> 12; pn > VM_LO >> 12 && run < pages; pn -= 16u) {
+            for (pn = g_vm_hi >> 12; pn > VM_LO >> 12 && run < pages; pn -= 16u) {
                 run = g_pstate[pn - 16u] == PG_FREE && vm_run(pn - 16u, pn) == 16u ? run + 16u : 0u;
             }
             if (run < pages) {
@@ -169,7 +257,7 @@ static uint32_t vm_alloc(uint32_t addr, uint32_t size, uint32_t type) {
             }
             lo = pn << 12;
         } else {
-            for (pn = VM_LO >> 12; pn < VM_HI >> 12 && run < pages; pn += 16u) {
+            for (pn = VM_LO >> 12; pn < g_vm_hi >> 12 && run < pages; pn += 16u) {
                 run = g_pstate[pn] == PG_FREE && vm_run(pn, pn + 16u) == 16u ? run + 16u : 0u;
             }
             if (run < pages) {
@@ -187,7 +275,7 @@ static uint32_t vm_alloc(uint32_t addr, uint32_t size, uint32_t type) {
     /* Commit inside an existing allocation. */
     lo = addr & ~0xfffu;
     hi = (uint32_t)(((uint64_t)addr + size + 0xfffu) & ~0xfffull);
-    if ((type & MEM_COMMIT) == 0u || hi <= lo || hi > VM_HI) {
+    if ((type & MEM_COMMIT) == 0u || hi <= lo || hi > g_vm_hi) {
         return 0u;
     }
     for (pn = lo >> 12; pn < hi >> 12; ++pn) {
@@ -203,16 +291,24 @@ static uint32_t vm_alloc(uint32_t addr, uint32_t size, uint32_t type) {
     return lo;
 }
 
-static int vm_free(uint32_t addr, uint32_t size, uint32_t type) {
+static uint32_t vm_alloc(uint32_t addr, uint32_t size, uint32_t type) {
+    uint32_t p;
+    EnterCriticalSection(&g_lock);
+    p = vm_alloc_locked(addr, size, type);
+    LeaveCriticalSection(&g_lock);
+    return p;
+}
+
+static int vm_free_locked(uint32_t addr, uint32_t size, uint32_t type) {
     uint32_t pn = addr >> 12, n;
-    if (addr < VM_LO || addr >= VM_HI || g_pstate[pn] == PG_FREE) {
+    if (addr < VM_LO || addr >= g_vm_hi || g_pstate[pn] == PG_FREE) {
         return 0;
     }
     if ((type & MEM_RELEASE) != 0u) {
         if (size != 0u || g_pbase[pn] != pn) {
             return 0;
         }
-        for (n = 1u; pn + n < VM_HI >> 12 && g_pstate[pn + n] != PG_FREE && g_pbase[pn + n] == pn; ++n) {
+        for (n = 1u; pn + n < g_vm_hi >> 12 && g_pstate[pn + n] != PG_FREE && g_pbase[pn + n] == pn; ++n) {
         }
         vm_set(addr, addr + (n << 12), PG_FREE, 0u);
         return 1;
@@ -220,7 +316,7 @@ static int vm_free(uint32_t addr, uint32_t size, uint32_t type) {
     if ((type & MEM_DECOMMIT) != 0u) {
         uint32_t hi = size != 0u ? (uint32_t)(((uint64_t)addr + size + 0xfffu) & ~0xfffull) : 0u;
         if (size == 0u) {
-            for (n = 0u; pn + n < VM_HI >> 12 && g_pstate[pn + n] != PG_FREE && g_pbase[pn + n] == g_pbase[pn]; ++n) {
+            for (n = 0u; pn + n < g_vm_hi >> 12 && g_pstate[pn + n] != PG_FREE && g_pbase[pn + n] == g_pbase[pn]; ++n) {
             }
             hi = (pn + n) << 12;
         }
@@ -230,9 +326,17 @@ static int vm_free(uint32_t addr, uint32_t size, uint32_t type) {
     return 0;
 }
 
-/* MEMORY_BASIC_INFORMATION, 32-bit layout (28 bytes). */
+static int vm_free(uint32_t addr, uint32_t size, uint32_t type) {
+    int ok;
+    EnterCriticalSection(&g_lock);
+    ok = vm_free_locked(addr, size, type);
+    LeaveCriticalSection(&g_lock);
+    return ok;
+}
+
+/* MEMORY_BASIC_INFORMATION, 32-bit layout (28 bytes). Called under g_lock. */
 static void vm_query(uint32_t addr, uint32_t mbi) {
-    uint32_t pn = addr >> 12, n = vm_run(pn, VM_HI >> 12), state = g_pstate[pn];
+    uint32_t pn = addr >> 12, n = vm_run(pn, g_vm_hi >> 12), state = g_pstate[pn];
     uint32_t image = state != PG_FREE && g_pbase[pn] == LM_IMAGE_BASE >> 12;
     uint32_t out[7];
     out[0] = pn << 12;
@@ -257,30 +361,34 @@ static uint32_t g_free[32];
 static uint64_t g_heap_live, g_heap_allocs;
 
 static uint32_t galloc(uint32_t size, int zero) {
-    uint32_t cls = 4u, a;
+    uint32_t cls = 4u, a = 0u;
     if (size > 0x20000000u) {
         return 0u;
     }
     while ((1u << cls) < size + 8u) {
         ++cls;
     }
+    EnterCriticalSection(&g_heap_lock);
     a = g_free[cls];
     if (a != 0u) {
         g_free[cls] = rd32(a + 8u);
-    } else {
-        if ((1u << cls) > HEAP_HI - g_heap_top) {
-            return 0u;
-        }
+    } else if ((1u << cls) <= HEAP_HI - g_heap_top) {
         a = g_heap_top;
         g_heap_top += 1u << cls;
     }
-    wr32(a, size);
-    wr32(a + 4u, BLK_LIVE | cls);
+    if (a != 0u) {
+        wr32(a, size);
+        wr32(a + 4u, BLK_LIVE | cls);
+        g_heap_live += size;
+        ++g_heap_allocs;
+    }
+    LeaveCriticalSection(&g_heap_lock);
+    if (a == 0u) {
+        return 0u;
+    }
     if (zero) {
         memset(GP(a + 8u), 0, size);
     }
-    g_heap_live += size;
-    ++g_heap_allocs;
     return a + 8u;
 }
 static uint32_t blk_class(uint32_t p, const char *who) {
@@ -296,10 +404,12 @@ static void gfree(uint32_t p) {
     if (p == 0u || (cls = blk_class(p, "free")) == 0u) {
         return;
     }
+    EnterCriticalSection(&g_heap_lock);
     g_heap_live -= rd32(p - 8u);
     wr32(p - 4u, BLK_FREE | cls);
     wr32(p, g_free[cls]);
     g_free[cls] = p - 8u;
+    LeaveCriticalSection(&g_heap_lock);
 }
 static uint32_t gdup(const void *src, uint32_t n) {
     uint32_t p = galloc(n, 0);
@@ -312,24 +422,30 @@ static uint32_t gdup(const void *src, uint32_t n) {
 
 /* ---- modules and imports ----------------------------------------------------------- */
 
+#define SH_FREE 1u /* shim is thread-safe / blocking and runs without holding g_lock */
+
 typedef uint32_t (*shim_fn)(lift_ctx *c, const uint32_t *a);
 typedef struct shim {
+    const char *dll; /* NULL matches any DLL; non-NULL scopes ordinals and COM methods */
     const char *name;
     uint32_t nargs; /* stack dwords the callee removes (stdcall) */
     shim_fn fn;
+    uint32_t flags;
 } shim;
 typedef struct import {
     char dll[64], name[96];
     const shim *sh;
-    uint64_t calls;
+    volatile LONG64 calls;
     uint32_t iat; /* RVA of the import-table slot; 0 for an address handed out by GetProcAddress or a COM bridge */
+    uint8_t is_d3d;
+    uint8_t is_present;
 } import;
 
 static import g_imp[MAX_IMPORTS];
 static uint32_t g_nimp, g_static_imports;
 static char g_mod[128][64];
 static uint32_t g_nmod;
-static const shim *find_shim(const char *name);
+static const shim *find_shim(const char *dll, const char *name);
 static uint32_t export_addr(const char *name);
 
 /* Import-table slots and addresses obtained at run time are separate records, so calls through each can be told apart. */
@@ -345,8 +461,14 @@ static uint32_t import_addr(const char *dll, const char *name, uint32_t iat) {
     }
     snprintf(g_imp[i].dll, sizeof g_imp[i].dll, "%s", dll);
     snprintf(g_imp[i].name, sizeof g_imp[i].name, "%s", name);
-    g_imp[i].sh = find_shim(name);
+    g_imp[i].sh = find_shim(dll, name);
     g_imp[i].iat = iat;
+    g_imp[i].is_d3d = (uint8_t)(_stricmp(dll, "d3d11.dll") == 0 || _stricmp(dll, "dxgi.dll") == 0
+                                || _stricmp(dll, "D3DCompiler_42.dll") == 0
+                                || (_stricmp(dll, "com") == 0
+                                    && (strncmp(name, "ID3D11", 6) == 0 || strncmp(name, "IDXGI", 5) == 0
+                                        || strncmp(name, "ID3D10", 6) == 0 || strncmp(name, "IUnknown", 8) == 0)));
+    g_imp[i].is_present = (uint8_t)(_stricmp(dll, "com") == 0 && strcmp(name, "IDXGISwapChain#8") == 0);
     ++g_nimp;
     return IMPORT_BASE + i * IMPORT_STEP;
 }
@@ -368,17 +490,17 @@ static uint32_t module_handle(const char *path) {
     }
     for (i = 0u; i < g_nmod; ++i) {
         if (strcmp(g_mod[i], name) == 0) {
-            return FAKE_MODULE + (i << 16);
+            return FAKE_MODULE + i * MODULE_STEP;
         }
     }
     if (g_nmod == 128u) {
         die("module table full");
     }
     strcpy(g_mod[g_nmod], name);
-    return FAKE_MODULE + (g_nmod++ << 16);
+    return FAKE_MODULE + g_nmod++ * MODULE_STEP;
 }
 static const char *module_name(uint32_t h) {
-    uint32_t i = (h - FAKE_MODULE) >> 16;
+    uint32_t i = (h - FAKE_MODULE) / MODULE_STEP;
     return h == LM_IMAGE_BASE ? SELF_DLL : (h >= FAKE_MODULE && i < g_nmod) ? g_mod[i] : NULL;
 }
 static void narrow(uint32_t wide, char *out, int cap) {
@@ -392,7 +514,8 @@ static void narrow(uint32_t wide, char *out, int cap) {
 #define SHIM(n) static uint32_t sh_##n(lift_ctx *c, const uint32_t *a)
 #define LAST_ERROR() wr32(FS_BASE + TEB_LAST_ERROR, GetLastError())
 
-static uint32_t g_tls[TLS_SLOTS], g_tls_next = 1u;
+static __declspec(thread) uint32_t g_tls[TLS_SLOTS]; /* this thread's TlsAlloc and FlsAlloc slots */
+static uint32_t g_tls_next = 1u;
 static uint32_t g_cmdline_a, g_cmdline_w, g_unhandled_filter;
 
 SHIM(GetLastError) { return rd32(FS_BASE + TEB_LAST_ERROR); }
@@ -410,17 +533,177 @@ SHIM(GetVersionExA) { return (uint32_t)GetVersionExA((OSVERSIONINFOA *)GP(a[0]))
 SHIM(GetVersionExW) { return (uint32_t)GetVersionExW((OSVERSIONINFOW *)GP(a[0])); }
 SHIM(IsProcessorFeaturePresent) { return (uint32_t)IsProcessorFeaturePresent(a[0]); }
 SHIM(IsDebuggerPresent) { return 0u; }
-SHIM(Sleep) { Sleep(a[0]); return 0u; }
+SHIM(Sleep) {
+    if (g_stop_event != NULL && a[0] != 0u) {
+        WaitForSingleObject(g_stop_event, a[0]);
+    } else {
+        Sleep(a[0]);
+    }
+    return 0u;
+}
+SHIM(SleepEx) {
+    if (g_stop_event != NULL && a[0] != 0u) {
+        DWORD r = WaitForSingleObjectEx(g_stop_event, a[0], (BOOL)a[1]);
+        return r == WAIT_IO_COMPLETION ? WAIT_IO_COMPLETION : 0u;
+    }
+    return SleepEx(a[0], (BOOL)a[1]);
+}
+SHIM(SwitchToThread) { return (uint32_t)SwitchToThread(); }
 SHIM(EncodePointer) { return a[0]; }
 SHIM(DecodePointer) { return a[0]; }
 SHIM(SetUnhandledExceptionFilter) { uint32_t old = g_unhandled_filter; g_unhandled_filter = a[0]; return old; }
 SHIM(OutputDebugStringA) { fprintf(stderr, "guest: %s", (const char *)GP(a[0])); return 0u; }
+SHIM(OutputDebugStringW) {
+    char buf[1024] = "";
+    if (a[0] != 0u) {
+        narrow(a[0], buf, sizeof buf);
+    }
+    fprintf(stderr, "guest: %s", buf);
+    return 0u;
+}
 SHIM(ExitProcess) { stop("guest called ExitProcess(%u)", a[0]); return 0u; }
 SHIM(TerminateProcess) { stop("guest called TerminateProcess(%08x, %u)", a[0], a[1]); return 0u; }
 
+/* ---- shims: guest x86 SEH (RaiseException, RtlUnwind) ------------------------------------------ */
+
+static int guest_call(uint32_t entry, uint32_t nargs, const uint32_t *args);
+
+static void ctx_save(uint32_t dst, const lift_ctx *c, uint32_t eip, uint32_t esp) {
+    uint32_t eflags = 0x202u | c->cf | ((uint32_t)c->pf << 2) | ((uint32_t)c->af << 4) | ((uint32_t)c->zf << 6)
+                      | ((uint32_t)c->sf << 7) | ((uint32_t)c->df << 10) | ((uint32_t)c->of << 11);
+    memset(GP(dst), 0, 0x2ccu);
+    wr32(dst + 0x00u, 0x00010007u); /* CONTEXT_FULL */
+    wr32(dst + 0x90u, 0x53u);       /* SegFs */
+    wr32(dst + 0x94u, 0x2bu);       /* SegEs */
+    wr32(dst + 0x98u, 0x2bu);       /* SegDs */
+    wr32(dst + 0x9cu, c->r[LM_EDI]);
+    wr32(dst + 0xa0u, c->r[LM_ESI]);
+    wr32(dst + 0xa4u, c->r[LM_EBX]);
+    wr32(dst + 0xa8u, c->r[LM_EDX]);
+    wr32(dst + 0xacu, c->r[LM_ECX]);
+    wr32(dst + 0xb0u, c->r[LM_EAX]);
+    wr32(dst + 0xb4u, c->r[LM_EBP]);
+    wr32(dst + 0xb8u, eip);
+    wr32(dst + 0xbcu, 0x23u); /* SegCs */
+    wr32(dst + 0xc0u, eflags);
+    wr32(dst + 0xc4u, esp);
+    wr32(dst + 0xc8u, 0x2bu); /* SegSs */
+}
+
+static void ctx_restore(lift_ctx *c, uint32_t src) {
+    uint32_t eflags = rd32(src + 0xc0u);
+    c->r[LM_EDI] = rd32(src + 0x9cu);
+    c->r[LM_ESI] = rd32(src + 0xa0u);
+    c->r[LM_EBX] = rd32(src + 0xa4u);
+    c->r[LM_EDX] = rd32(src + 0xa8u);
+    c->r[LM_ECX] = rd32(src + 0xacu);
+    c->r[LM_EAX] = rd32(src + 0xb0u);
+    c->r[LM_EBP] = rd32(src + 0xb4u);
+    c->eip = rd32(src + 0xb8u);
+    c->r[LM_ESP] = rd32(src + 0xc4u);
+    c->cf = (uint8_t)(eflags & 1u);
+    c->pf = (uint8_t)((eflags >> 2) & 1u);
+    c->af = (uint8_t)((eflags >> 4) & 1u);
+    c->zf = (uint8_t)((eflags >> 6) & 1u);
+    c->sf = (uint8_t)((eflags >> 7) & 1u);
+    c->df = (uint8_t)((eflags >> 10) & 1u);
+    c->of = (uint8_t)((eflags >> 11) & 1u);
+}
+
+SHIM(RaiseException) {
+    uint32_t orig_esp = c->r[LM_ESP], ret_ip = rd32(orig_esp), caller_esp = orig_esp + 20u;
+    uint32_t frame = (orig_esp - 0x380u) & ~15u;
+    uint32_t exc_rec = frame, ctx_addr = frame + 0x60u, disp_ctx = frame + 0x340u;
+    uint32_t n = a[2] > 15u ? 15u : a[2], i, reg;
+    memset(GP(exc_rec), 0, 80u);
+    wr32(exc_rec + 0x00u, a[0]);
+    wr32(exc_rec + 0x04u, a[1]);
+    wr32(exc_rec + 0x0cu, ret_ip);
+    wr32(exc_rec + 0x10u, n);
+    if (n != 0u && a[3] != 0u) {
+        for (i = 0u; i < n; ++i) {
+            wr32(exc_rec + 0x14u + 4u * i, rd32(a[3] + 4u * i));
+        }
+    }
+    ctx_save(ctx_addr, c, ret_ip, caller_esp);
+    memset(GP(disp_ctx), 0, 16u);
+    c->r[LM_ESP] = frame;
+    reg = rd32(FS_BASE + 0x00u);
+    while (reg != 0xffffffffu && reg != 0u) {
+        uint32_t next = rd32(reg), handler = rd32(reg + 4u);
+        uint32_t hargs[4] = {exc_rec, reg, ctx_addr, disp_ctx};
+        uint32_t disp;
+        if (guest_call(handler, 4u, hargs)) {
+            return 0u;
+        }
+        disp = c->r[LM_EAX];
+        if (disp == 0u) { /* ExceptionContinueExecution */
+            ctx_restore(c, ctx_addr);
+            lift_leave(c);
+            return 0u;
+        }
+        if (disp == 1u) { /* ExceptionContinueSearch */
+            reg = next;
+            continue;
+        }
+        stop("SEH handler %08x returned disposition %u for exception %08x", handler, disp, a[0]);
+        return 0u;
+    }
+    stop("unhandled guest exception %08x at %08x", a[0], ret_ip);
+    return 0u;
+}
+
+SHIM(RtlUnwind) {
+    uint32_t target_frame = a[0], target_ip = a[1], exc_rec = a[2], ret_val = a[3];
+    uint32_t orig_esp = c->r[LM_ESP], caller_ret = rd32(orig_esp);
+    uint32_t ebx = c->r[LM_EBX], esi = c->r[LM_ESI], edi = c->r[LM_EDI], ebp = c->r[LM_EBP];
+    uint32_t frame = (orig_esp - 0x380u) & ~15u;
+    uint32_t ctx_addr = frame + 0x60u, disp_ctx = frame + 0x340u, reg;
+    if (exc_rec == 0u) {
+        exc_rec = frame;
+        memset(GP(exc_rec), 0, 80u);
+        wr32(exc_rec + 0x00u, 0xc0000027u); /* STATUS_UNWIND */
+        wr32(exc_rec + 0x0cu, caller_ret);
+    }
+    wr32(exc_rec + 0x04u, rd32(exc_rec + 0x04u) | (target_frame == 0u ? 6u : 2u));
+    ctx_save(ctx_addr, c, target_ip != 0u ? target_ip : caller_ret, orig_esp + 20u);
+    wr32(ctx_addr + 0xb0u, ret_val);
+    memset(GP(disp_ctx), 0, 16u);
+    c->r[LM_ESP] = frame;
+    reg = rd32(FS_BASE + 0x00u);
+    while (reg != 0xffffffffu && reg != 0u && reg != target_frame) {
+        uint32_t next = rd32(reg), handler = rd32(reg + 4u);
+        uint32_t hargs[4] = {exc_rec, reg, ctx_addr, disp_ctx};
+        if (guest_call(handler, 4u, hargs)) {
+            return 0u;
+        }
+        wr32(FS_BASE + 0x00u, next);
+        reg = next;
+    }
+    c->r[LM_EBX] = ebx;
+    c->r[LM_ESI] = esi;
+    c->r[LM_EDI] = edi;
+    c->r[LM_EBP] = ebp;
+    if (target_ip != 0u && target_ip != caller_ret) {
+        c->r[LM_EAX] = ret_val;
+        c->r[LM_ESP] = orig_esp + 20u;
+        c->eip = target_ip;
+        lift_leave(c);
+        return 0u;
+    }
+    c->r[LM_ESP] = orig_esp;
+    return ret_val;
+}
+
 /* Heap: one guest heap serves every heap handle. */
 SHIM(GetProcessHeap) { return 0x00010000u; }
-SHIM(HeapCreate) { static uint32_t n; return 0x00020000u + (++n << 4); }
+SHIM(GetProcessHeaps) {
+    if (a[0] >= 1u && a[1] != 0u) {
+        wr32(a[1], 0x00010000u);
+    }
+    return 1u;
+}
+SHIM(HeapCreate) { static volatile long n; return 0x00020000u + ((uint32_t)_InterlockedIncrement(&n) << 4); }
 SHIM(HeapDestroy) { return 1u; }
 SHIM(HeapSetInformation) { return 1u; }
 SHIM(HeapValidate) { return 1u; }
@@ -438,15 +721,19 @@ SHIM(HeapReAlloc) {
     if (cls == 0u) {
         return 0u;
     }
+    EnterCriticalSection(&g_heap_lock);
     old = rd32(p - 8u);
     if (size + 8u <= (1u << cls) && size <= 0x20000000u) {
         wr32(p - 8u, size);
         g_heap_live += (uint64_t)size - old;
+        LeaveCriticalSection(&g_heap_lock);
         q = p;
-    } else if ((a[1] & HEAP_REALLOC_IN_PLACE_ONLY) != 0u || (q = galloc(size, 0)) == 0u) {
-        wr32(FS_BASE + TEB_LAST_ERROR, ERROR_NOT_ENOUGH_MEMORY);
-        return 0u;
     } else {
+        LeaveCriticalSection(&g_heap_lock);
+        if ((a[1] & HEAP_REALLOC_IN_PLACE_ONLY) != 0u || (q = galloc(size, 0)) == 0u) {
+            wr32(FS_BASE + TEB_LAST_ERROR, ERROR_NOT_ENOUGH_MEMORY);
+            return 0u;
+        }
         memcpy(GP(q), GP(p), old < size ? old : size);
         gfree(p);
     }
@@ -505,16 +792,69 @@ SHIM(VirtualProtect) {
     return 1u;
 }
 
-/* Thread-local and fiber-local slots (one guest thread). */
-SHIM(TlsAlloc) { return g_tls_next < TLS_SLOTS ? g_tls_next++ : 0xffffffffu; }
+/* Thread-local and fiber-local slots share one index space; the values are per guest thread. An FLS slot's
+ * callback runs when a thread ends with a nonzero value in it (worker_thread_proc). */
+static uint32_t g_fls_callback[TLS_SLOTS];
+SHIM(TlsAlloc) {
+    uint32_t i = (uint32_t)_InterlockedExchangeAdd((volatile long *)&g_tls_next, 1);
+    return i < TLS_SLOTS ? i : 0xffffffffu;
+}
 SHIM(TlsFree) { return 1u; }
 SHIM(TlsGetValue) { wr32(FS_BASE + TEB_LAST_ERROR, 0u); return a[0] < TLS_SLOTS ? g_tls[a[0]] : 0u; }
 SHIM(TlsSetValue) { if (a[0] >= TLS_SLOTS) { return 0u; } g_tls[a[0]] = a[1]; return 1u; }
-SHIM(FlsAlloc) { return g_tls_next < TLS_SLOTS ? g_tls_next++ : 0xffffffffu; }
+SHIM(FlsAlloc) {
+    uint32_t i = sh_TlsAlloc(c, a);
+    if (i != 0xffffffffu) {
+        g_fls_callback[i] = a[0];
+    }
+    return i;
+}
 SHIM(FlsSetValue) { if (a[0] >= TLS_SLOTS) { return 0u; } g_tls[a[0]] = a[1]; return 1u; }
 
-/* Critical sections keep the 32-bit layout in guest memory:
- * DebugInfo, LockCount, RecursionCount, OwningThread, LockSemaphore, SpinCount. */
+/* Locks work on the guest's own fields, so they need no table and cost one interlocked operation when free. A
+ * waiter sleeps in WaitOnAddress on a guest dword.
+ *
+ * Critical sections keep the 32-bit layout: DebugInfo, LockCount, RecursionCount, OwningThread, LockSemaphore,
+ * SpinCount. LockCount is -1 when free and counts owners' entries and waiters above that; LockSemaphore counts
+ * wake-ups handed to waiters. At rest the fields hold what Windows leaves in an uncontended section. */
+#define CS_COUNT(cs) ((volatile long *)GP((cs) + 4u))
+#define CS_WAKES(cs) ((volatile long *)GP((cs) + 16u))
+
+static void cs_enter(uint32_t cs) {
+    uint32_t self = GetCurrentThreadId();
+    if (_InterlockedIncrement(CS_COUNT(cs)) != 0) {
+        if (rd32(cs + 12u) == self) {
+            wr32(cs + 8u, rd32(cs + 8u) + 1u);
+            return;
+        }
+        for (;;) { /* take one wake-up */
+            long wakes = *CS_WAKES(cs);
+            if (g_stopping != 0) {
+                return;
+            }
+            if (wakes <= 0) {
+                WaitOnAddress(CS_WAKES(cs), &wakes, sizeof wakes, 50u);
+            } else if (_InterlockedCompareExchange(CS_WAKES(cs), wakes - 1, wakes) == wakes) {
+                break;
+            }
+        }
+    }
+    wr32(cs + 12u, self);
+    wr32(cs + 8u, 1u);
+}
+static void cs_leave(uint32_t cs) {
+    uint32_t depth = rd32(cs + 8u) - 1u;
+    wr32(cs + 8u, depth);
+    if (depth != 0u) {
+        _InterlockedDecrement(CS_COUNT(cs));
+        return;
+    }
+    wr32(cs + 12u, 0u);
+    if (_InterlockedDecrement(CS_COUNT(cs)) >= 0) { /* somebody waits */
+        _InterlockedIncrement(CS_WAKES(cs));
+        WakeByAddressSingle((void *)CS_WAKES(cs));
+    }
+}
 SHIM(InitializeCriticalSection) {
     memset(GP(a[0]), 0, 24u);
     wr32(a[0], 0xffffffffu); /* no debug record, as Windows 10 and later leave it */
@@ -527,18 +867,19 @@ SHIM(InitializeCriticalSectionAndSpinCount) {
     wr32(a[0] + 20u, a[1]);
     return 1u;
 }
-SHIM(EnterCriticalSection) {
-    wr32(a[0] + 4u, rd32(a[0] + 4u) + 1u);
-    wr32(a[0] + 8u, rd32(a[0] + 8u) + 1u);
-    wr32(a[0] + 12u, GetCurrentThreadId());
-    return 1u;
-}
-SHIM(LeaveCriticalSection) {
-    uint32_t depth = rd32(a[0] + 8u) - 1u;
-    wr32(a[0] + 4u, rd32(a[0] + 4u) - 1u);
-    wr32(a[0] + 8u, depth);
-    if (depth == 0u) {
-        wr32(a[0] + 12u, 0u);
+SHIM(EnterCriticalSection) { cs_enter(a[0]); return 1u; }
+SHIM(LeaveCriticalSection) { cs_leave(a[0]); return 0u; }
+SHIM(TryEnterCriticalSection) {
+    uint32_t self = GetCurrentThreadId();
+    if (_InterlockedCompareExchange(CS_COUNT(a[0]), 0, -1) == -1) {
+        wr32(a[0] + 12u, self);
+        wr32(a[0] + 8u, 1u);
+        return 1u;
+    }
+    if (rd32(a[0] + 12u) == self) {
+        _InterlockedIncrement(CS_COUNT(a[0]));
+        wr32(a[0] + 8u, rd32(a[0] + 8u) + 1u);
+        return 1u;
     }
     return 0u;
 }
@@ -552,44 +893,106 @@ SHIM(InterlockedCompareExchange) {
     return (uint32_t)_InterlockedCompareExchange((long *)GP(a[0]), (long)a[1], (long)a[2]);
 }
 
-/* Condition variables and slim locks. With one guest thread nobody can be
- * waiting and a lock is never contended; a wait that would need another
- * thread to end it stops the run. */
+/* A condition variable is one guest dword: waiters in the low word, a wake sequence in the high word. It is 0
+ * whenever nobody waits, as on Windows. Every wake releases all waiters, which the interface allows (a waiter
+ * must recheck its condition). */
 SHIM(InitializeConditionVariable) { wr32(a[0], 0u); return 0u; }
-SHIM(WakeConditionVariable) { return 0u; }
-SHIM(SleepConditionVariableCS) { stop("SleepConditionVariableCS: no second guest thread to wake the first"); return 0u; }
-SHIM(AcquireSRWLock) {
-    if (rd32(a[0]) != 0u) {
-        stop("slim lock %08x acquired twice by the only guest thread", a[0]);
+SHIM(WakeConditionVariable) {
+    volatile long *cv = (volatile long *)GP(a[0]);
+    long seen = *cv;
+    while ((seen & 0xffff) != 0) {
+        long was = _InterlockedCompareExchange(cv, seen + 0x10000, seen);
+        if (was == seen) {
+            WakeByAddressAll((void *)cv);
+            break;
+        }
+        seen = was;
     }
-    wr32(a[0], 1u);
+    return 0u;
+}
+SHIM(SleepConditionVariableCS) {
+    volatile long *cv = (volatile long *)GP(a[0]);
+    long mine = _InterlockedIncrement(cv), now;
+    uint32_t woke = 1u;
+    ULONGLONG deadline = a[2] == INFINITE ? ~0ull : GetTickCount64() + a[2];
+    cs_leave(a[1]);
+    while ((((now = *cv) ^ mine) >> 16) == 0) { /* no wake since this thread joined */
+        DWORD slice = 50u;
+        if (g_stopping != 0) {
+            woke = 0u;
+            break;
+        }
+        if (a[2] != INFINITE) {
+            ULONGLONG t = GetTickCount64();
+            if (t >= deadline) {
+                woke = 0u;
+                break;
+            }
+            if (deadline - t < slice) {
+                slice = (DWORD)(deadline - t);
+            }
+        }
+        if (!WaitOnAddress(cv, &now, sizeof now, slice) && GetLastError() != ERROR_TIMEOUT) {
+            woke = 0u;
+            break;
+        }
+    }
+    do { /* one waiter fewer; the last one clears the sequence */
+        now = *cv;
+    } while (_InterlockedCompareExchange(cv, ((now - 1) & 0xffff) != 0 ? now - 1 : 0, now) != now);
+    cs_enter(a[1]);
+    if (!woke) {
+        wr32(FS_BASE + TEB_LAST_ERROR, ERROR_TIMEOUT);
+    }
+    return woke;
+}
+/* A slim lock held exclusively is 1, as on Windows; shared acquisition has no shim yet. */
+SHIM(AcquireSRWLock) {
+    volatile long *lock = (volatile long *)GP(a[0]);
+    long seen;
+    while ((seen = _InterlockedCompareExchange(lock, 1, 0)) != 0) {
+        if (g_stopping != 0) {
+            return 0u;
+        }
+        WaitOnAddress(lock, &seen, sizeof seen, 50u);
+    }
     return 1u;
 }
-SHIM(ReleaseSRWLock) { wr32(a[0], 0u); return 0u; }
+SHIM(ReleaseSRWLock) {
+    _InterlockedExchange((volatile long *)GP(a[0]), 0);
+    WakeByAddressAll(GP(a[0]));
+    return 0u;
+}
 
-/* Interlocked singly linked lists, 32-bit header: Next, Depth (word), Sequence (word). */
+/* Interlocked singly linked lists, 32-bit header: Next, Depth (word), Sequence (word); one 64-bit compare and
+ * exchange per operation. */
 SHIM(InitializeSListHead) { memset(GP(a[0]), 0, 8u); return 0u; }
-SHIM(InterlockedPushEntrySList) {
-    uint32_t old = rd32(a[0]);
-    wr32(a[1], old);
-    wr32(a[0], a[1]);
-    wr32(a[0] + 4u, rd32(a[0] + 4u) + 0x00010001u);
-    return old;
-}
-SHIM(InterlockedPopEntrySList) {
-    uint32_t e = rd32(a[0]);
-    if (e != 0u) {
-        wr32(a[0], rd32(e));
-        wr32(a[0] + 4u, rd32(a[0] + 4u) + 0x0000ffffu);
+static uint32_t slist_swap(uint32_t head, uint32_t push, int flush) {
+    volatile LONG64 *h = (volatile LONG64 *)GP(head);
+    for (;;) {
+        LONG64 old = *h;
+        uint32_t first = (uint32_t)old, counts = (uint32_t)((uint64_t)old >> 32), next;
+        if (push != 0u) {
+            wr32(push, first);
+            next = push;
+            counts += 0x00010001u; /* depth + 1, sequence + 1 */
+        } else if (first == 0u) {
+            return 0u;
+        } else if (flush) {
+            next = 0u;
+            counts &= 0xffff0000u;
+        } else {
+            next = rd32(first);
+            counts += 0x0000ffffu; /* depth - 1, sequence + 1 */
+        }
+        if (_InterlockedCompareExchange64(h, (LONG64)((uint64_t)counts << 32 | next), old) == old) {
+            return first;
+        }
     }
-    return e;
 }
-SHIM(InterlockedFlushSList) {
-    uint32_t e = rd32(a[0]);
-    wr32(a[0], 0u);
-    wr32(a[0] + 4u, rd32(a[0] + 4u) & 0xffff0000u);
-    return e;
-}
+SHIM(InterlockedPushEntrySList) { return slist_swap(a[0], a[1], 0); }
+SHIM(InterlockedPopEntrySList) { return slist_swap(a[0], 0u, 0); }
+SHIM(InterlockedFlushSList) { return slist_swap(a[0], 0u, 1); }
 SHIM(QueryDepthSList) { return rd32(a[0] + 4u) & 0xffffu; }
 
 /* Process start-up data. */
@@ -700,10 +1103,79 @@ SHIM(GetModuleHandleW) {
     narrow(a[0], name, sizeof name);
     return module_handle(name);
 }
-SHIM(LoadLibraryA) { return module_handle((const char *)GP(a[0])); }
-SHIM(LoadLibraryW) { return sh_GetModuleHandleW(c, a); }
-SHIM(LoadLibraryExA) { return module_handle((const char *)GP(a[0])); }
-SHIM(LoadLibraryExW) { return sh_GetModuleHandleW(c, a); }
+static uint32_t module_handle_ex(uint32_t flags, uint32_t name_or_addr, int is_wide, uint32_t out_ptr) {
+    uint32_t h = 0u;
+    if (out_ptr == 0u) {
+        wr32(FS_BASE + TEB_LAST_ERROR, ERROR_INVALID_PARAMETER);
+        return 0u;
+    }
+    if ((flags & GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS) != 0u) {
+        if (name_or_addr >= LM_IMAGE_BASE && name_or_addr < LM_IMAGE_BASE + g_image_size) {
+            h = LM_IMAGE_BASE;
+        } else if (name_or_addr >= FAKE_EXE && name_or_addr < FAKE_EXE + 0x100000u) {
+            h = FAKE_EXE;
+        } else {
+            wr32(out_ptr, 0u);
+            wr32(FS_BASE + TEB_LAST_ERROR, ERROR_MOD_NOT_FOUND);
+            return 0u;
+        }
+        wr32(out_ptr, h);
+        return 1u;
+    }
+    if (name_or_addr == 0u) {
+        h = FAKE_EXE;
+    } else if (is_wide) {
+        char name[MAX_PATH];
+        narrow(name_or_addr, name, sizeof name);
+        h = module_handle(name);
+    } else {
+        h = module_handle((const char *)GP(name_or_addr));
+    }
+    wr32(out_ptr, h);
+    return h != 0u ? 1u : 0u;
+}
+SHIM(GetModuleHandleExA) { return module_handle_ex(a[0], a[1], 0, a[2]); }
+SHIM(GetModuleHandleExW) { return module_handle_ex(a[0], a[1], 1, a[2]); }
+static int is_optional_absent_dll(const char *path) {
+    static const char *const absent[] = {
+        "atiadlxx.dll", "atiadlxy.dll", "aticfx32.dll", "aticfx64.dll",
+        "nvapi.dll", "nvapi64.dll", "amdxc32.dll", "calibswinext.zintelunityrelease.dll"
+    };
+    const char *base = path, *p;
+    size_t i;
+    for (p = path; *p != '\0'; ++p) {
+        if (*p == '\\' || *p == '/') base = p + 1;
+    }
+    for (i = 0u; i < sizeof absent / sizeof absent[0]; ++i) {
+        if (_stricmp(base, absent[i]) == 0) return 1;
+    }
+    return 0;
+}
+SHIM(LoadLibraryA) {
+    const char *p = a[0] != 0u ? (const char *)GP(a[0]) : "";
+    (void)c;
+    if (p[0] == '\0' || is_optional_absent_dll(p)) {
+        wr32(FS_BASE + TEB_LAST_ERROR, ERROR_MOD_NOT_FOUND);
+        return 0u;
+    }
+    return module_handle(p);
+}
+SHIM(LoadLibraryW) {
+    char name[MAX_PATH];
+    (void)c;
+    if (a[0] == 0u) {
+        wr32(FS_BASE + TEB_LAST_ERROR, ERROR_MOD_NOT_FOUND);
+        return 0u;
+    }
+    narrow(a[0], name, sizeof name);
+    if (is_optional_absent_dll(name)) {
+        wr32(FS_BASE + TEB_LAST_ERROR, ERROR_MOD_NOT_FOUND);
+        return 0u;
+    }
+    return module_handle(name);
+}
+SHIM(LoadLibraryExA) { return sh_LoadLibraryA(c, a); }
+SHIM(LoadLibraryExW) { return sh_LoadLibraryW(c, a); }
 SHIM(FreeLibrary) { return 1u; }
 SHIM(GetProcAddress) {
     const char *dll = module_name(a[0]);
@@ -746,14 +1218,20 @@ SHIM(GetModuleFileNameW) {
     return n > 0 ? (uint32_t)n - 1u : 0u;
 }
 
-/* System description. The guest sees a 32-bit x86 process: 4 KiB pages, a 2 GiB user range. */
+/* System description. The guest sees a 32-bit x86 process: 4 KiB pages, the user range of a large-address-aware
+ * process (0xfffeffff; 0x7ffeffff when mirroring orig32). */
+SHIM(IsWow64Process) {
+    (void)c;
+    if (a[1] != 0u) wr32(a[1], 1u);
+    return 1u;
+}
 SHIM(GetSystemInfo) {
     SYSTEM_INFO si;
     GetNativeSystemInfo(&si);
     memset(GP(a[0]), 0, 36u);
     wr32(a[0] + 4u, 4096u);
     wr32(a[0] + 8u, 0x00010000u);
-    wr32(a[0] + 12u, 0x7ffeffffu);
+    wr32(a[0] + 12u, g_vm_hi + 0xffffu);
     wr32(a[0] + 16u, (uint32_t)si.dwActiveProcessorMask);
     wr32(a[0] + 20u, si.dwNumberOfProcessors > 32u ? 32u : si.dwNumberOfProcessors);
     wr32(a[0] + 24u, 586u);
@@ -764,8 +1242,8 @@ SHIM(GetSystemInfo) {
 SHIM(GlobalMemoryStatusEx) {
     MEMORYSTATUSEX *ms = (MEMORYSTATUSEX *)GP(a[0]);
     BOOL ok = GlobalMemoryStatusEx(ms); /* physical and page-file figures are the host's */
-    ms->ullTotalVirtual = VM_HI;
-    ms->ullAvailVirtual = VM_HI - VM_LO - (g_vm_reserved << 12);
+    ms->ullTotalVirtual = g_vm_hi;
+    ms->ullAvailVirtual = g_vm_hi - VM_LO - (g_vm_reserved << 12);
     ms->ullAvailExtendedVirtual = 0u;
     return (uint32_t)ok;
 }
@@ -783,10 +1261,562 @@ SHIM(GetEnvironmentVariableA) { uint32_t r = GetEnvironmentVariableA(PTR(a[0]), 
 SHIM(GetEnvironmentVariableW) { uint32_t r = GetEnvironmentVariableW(PTR(a[0]), PTR(a[1]), a[2]); LAST_ERROR(); return r; }
 SHIM(GetCurrentDirectoryA) { return GetCurrentDirectoryA(a[0], PTR(a[1])); }
 SHIM(GetCurrentDirectoryW) { return GetCurrentDirectoryW(a[0], PTR(a[1])); }
+SHIM(SetCurrentDirectoryA) { uint32_t r = (uint32_t)SetCurrentDirectoryA(PTR(a[0])); LAST_ERROR(); return r; }
+SHIM(SetCurrentDirectoryW) { uint32_t r = (uint32_t)SetCurrentDirectoryW(PTR(a[0])); LAST_ERROR(); return r; }
+SHIM(SetEnvironmentVariableW) { uint32_t r = (uint32_t)SetEnvironmentVariableW(PTR(a[0]), PTR(a[1])); LAST_ERROR(); return r; }
+SHIM(ExpandEnvironmentStringsA) { uint32_t r = ExpandEnvironmentStringsA(PTR(a[0]), PTR(a[1]), a[2]); LAST_ERROR(); return r; }
+SHIM(ExpandEnvironmentStringsW) { uint32_t r = ExpandEnvironmentStringsW(PTR(a[0]), PTR(a[1]), a[2]); LAST_ERROR(); return r; }
+SHIM(GetSystemDirectoryW) { uint32_t r = GetSystemDirectoryW(PTR(a[0]), a[1]); LAST_ERROR(); return r; }
+SHIM(GetSystemWindowsDirectoryW) { uint32_t r = GetSystemWindowsDirectoryW(PTR(a[0]), a[1]); LAST_ERROR(); return r; }
+SHIM(GetDriveTypeW) { return GetDriveTypeW(PTR(a[0])); }
+SHIM(GetTimeZoneInformation) { return GetTimeZoneInformation((TIME_ZONE_INFORMATION *)GP(a[0])); }
+SHIM(SystemTimeToTzSpecificLocalTime) {
+    uint32_t r = (uint32_t)SystemTimeToTzSpecificLocalTime(PTR(a[0]), PTR(a[1]), PTR(a[2]));
+    LAST_ERROR();
+    return r;
+}
+SHIM(GetComputerNameA) { uint32_t r = (uint32_t)GetComputerNameA(PTR(a[0]), PTR(a[1])); LAST_ERROR(); return r; }
+SHIM(GetSystemPowerStatus) { uint32_t r = (uint32_t)GetSystemPowerStatus(PTR(a[0])); LAST_ERROR(); return r; }
+SHIM(lstrcmpW) { return (uint32_t)lstrcmpW(PTR(a[0]), PTR(a[1])); }
+SHIM(lstrlenA) { return (uint32_t)lstrlenA(PTR(a[0])); }
+SHIM(VerifyVersionInfoW) {
+    ULONGLONG mask = ((uint64_t)a[3] << 32) | a[2];
+    uint32_t r = (uint32_t)VerifyVersionInfoW((LPOSVERSIONINFOEXW)GP(a[0]), a[1], mask);
+    LAST_ERROR();
+    return r;
+}
+SHIM(VerSetConditionMask) {
+    ULONGLONG mask = ((uint64_t)a[1] << 32) | a[0];
+    ULONGLONG r = VerSetConditionMask(mask, a[2], (BYTE)a[3]);
+    c->r[LM_EDX] = (uint32_t)(r >> 32);
+    return (uint32_t)r;
+}
+SHIM(FormatMessageA) {
+    DWORD flags = a[0];
+    if (a[6] == 0u) {
+        flags |= FORMAT_MESSAGE_IGNORE_INSERTS;
+    }
+    if ((flags & FORMAT_MESSAGE_ALLOCATE_BUFFER) != 0u) {
+        LPSTR host_buf = NULL;
+        DWORD n = FormatMessageA(flags, PTR(a[1]), a[2], a[3], (LPSTR)&host_buf, a[5], NULL);
+        LAST_ERROR();
+        if (n != 0u && host_buf != NULL) {
+            wr32(a[4], gdup(host_buf, n + 1u));
+            LocalFree(host_buf);
+        } else if (a[4] != 0u) {
+            wr32(a[4], 0u);
+        }
+        return n;
+    }
+    {
+        DWORD n = FormatMessageA(flags, PTR(a[1]), a[2], a[3], PTR(a[4]), a[5], NULL);
+        LAST_ERROR();
+        return n;
+    }
+}
+SHIM(LocalAlloc) {
+    uint32_t p = galloc(a[1], (a[0] & LMEM_ZEROINIT) != 0u);
+    if (p == 0u) {
+        wr32(FS_BASE + TEB_LAST_ERROR, ERROR_NOT_ENOUGH_MEMORY);
+    }
+    return p;
+}
+SHIM(LocalFree) { gfree(a[0]); return 0u; }
+SHIM(GlobalAlloc) {
+    uint32_t p = galloc(a[1], (a[0] & GMEM_ZEROINIT) != 0u);
+    if (p == 0u) {
+        wr32(FS_BASE + TEB_LAST_ERROR, ERROR_NOT_ENOUGH_MEMORY);
+    }
+    return p;
+}
+SHIM(GlobalLock) { return a[0]; }
+SHIM(GlobalUnlock) { return 0u; }
+SHIM(timeBeginPeriod) { return timeBeginPeriod(a[0]); }
+SHIM(timeEndPeriod) { return timeEndPeriod(a[0]); }
+SHIM(GetFileVersionInfoSizeW) { uint32_t r = GetFileVersionInfoSizeW(PTR(a[0]), PTR(a[1])); LAST_ERROR(); return r; }
+SHIM(GetFileVersionInfoW) { uint32_t r = (uint32_t)GetFileVersionInfoW(PTR(a[0]), a[1], a[2], PTR(a[3])); LAST_ERROR(); return r; }
+SHIM(VerQueryValueW) {
+    LPVOID val = NULL;
+    UINT len = 0u;
+    BOOL ok = VerQueryValueW(PTR(a[0]), PTR(a[1]), &val, &len);
+    if (ok) {
+        if (a[2] != 0u) {
+            wr32(a[2], val != NULL ? (uint32_t)(uintptr_t)val : 0u);
+        }
+        if (a[3] != 0u) {
+            wr32(a[3], len);
+        }
+    }
+    return (uint32_t)ok;
+}
+SHIM(UuidToStringA) {
+    RPC_CSTR s = NULL;
+    RPC_STATUS st = UuidToStringA((const UUID *)PTR(a[0]), &s);
+    if (st == RPC_S_OK && s != NULL) {
+        wr32(a[1], gdup(s, (uint32_t)strlen((const char *)s) + 1u));
+        RpcStringFreeA(&s);
+    }
+    return (uint32_t)st;
+}
+SHIM(UuidFromStringA) { return (uint32_t)UuidFromStringA((RPC_CSTR)PTR(a[0]), (UUID *)PTR(a[1])); }
+SHIM(RpcStringFreeA) {
+    uint32_t p = a[0] != 0u ? rd32(a[0]) : 0u;
+    if (p != 0u) {
+        gfree(p);
+        wr32(a[0], 0u);
+    }
+    return RPC_S_OK;
+}
+
+static uint32_t app_policy_query(const char *name, uint32_t token, uint32_t out_ptr, uint32_t desktop_default) {
+    typedef LONG(WINAPI *app_policy_fn)(HANDLE, DWORD *);
+    HMODULE kb = GetModuleHandleA("kernelbase.dll");
+    app_policy_fn fn = kb != NULL ? (app_policy_fn)GetProcAddress(kb, name) : NULL;
+    DWORD val = desktop_default;
+    LONG r = fn != NULL ? fn((HANDLE)(intptr_t)(int32_t)token, &val) : ERROR_SUCCESS;
+    if (out_ptr != 0u) {
+        wr32(out_ptr, val);
+    }
+    return (uint32_t)r;
+}
+SHIM(AppPolicyGetThreadInitializationType) {
+    return app_policy_query("AppPolicyGetThreadInitializationType", a[0], a[1], 0u);
+}
+SHIM(AppPolicyGetProcessTerminationMethod) {
+    return app_policy_query("AppPolicyGetProcessTerminationMethod", a[0], a[1], 0u);
+}
+SHIM(AppPolicyGetWindowingModel) {
+    return app_policy_query("AppPolicyGetWindowingModel", a[0], a[1], 2u);
+}
+SHIM(AppPolicyGetShowDeveloperDiagnostic) {
+    return app_policy_query("AppPolicyGetShowDeveloperDiagnostic", a[0], a[1], 0u);
+}
+
+/* ---- shims: USER32 (resources, system parameters, message boxes) ------------------------------- */
+
+static HMODULE res_module(uint32_t h) {
+    static HMODULE exe_mod, dll_mod;
+    char path[MAX_PATH];
+    if (h == 0u || h == FAKE_EXE) {
+        if (exe_mod == NULL) {
+            module_path(FAKE_EXE, path, sizeof path);
+            exe_mod = LoadLibraryExA(path, NULL, LOAD_LIBRARY_AS_DATAFILE);
+        }
+        return exe_mod;
+    }
+    if (h == LM_IMAGE_BASE) {
+        if (dll_mod == NULL) {
+            module_path(LM_IMAGE_BASE, path, sizeof path);
+            dll_mod = LoadLibraryExA(path, NULL, LOAD_LIBRARY_AS_DATAFILE);
+        }
+        return dll_mod;
+    }
+    return NULL;
+}
+
+#define RES_HANDLE_BASE 0x80020000u
+#define MAX_GUEST_RES 256u
+static struct {
+    HMODULE hm;
+    HRSRC hr;
+    HGLOBAL hg;
+    uint32_t size;
+    uint32_t guest_ptr;
+} g_res[MAX_GUEST_RES];
+static uint32_t g_nres;
+
+static int res_index(uint32_t h) {
+    if (h < RES_HANDLE_BASE || h >= RES_HANDLE_BASE + g_nres) {
+        return -1;
+    }
+    return (int)(h - RES_HANDLE_BASE);
+}
+
+SHIM(FindResourceW) {
+    HMODULE hm = res_module(a[0]);
+    LPCWSTR name = a[1] < 0x10000u ? (LPCWSTR)(uintptr_t)a[1] : (LPCWSTR)GP(a[1]);
+    LPCWSTR type = a[2] < 0x10000u ? (LPCWSTR)(uintptr_t)a[2] : (LPCWSTR)GP(a[2]);
+    HRSRC hr;
+    uint32_t i;
+    if (hm == NULL) {
+        wr32(FS_BASE + TEB_LAST_ERROR, ERROR_INVALID_HANDLE);
+        return 0u;
+    }
+    hr = FindResourceW(hm, name, type);
+    LAST_ERROR();
+    if (hr == NULL) {
+        return 0u;
+    }
+    for (i = 0u; i < g_nres; ++i) {
+        if (g_res[i].hm == hm && g_res[i].hr == hr) {
+            return RES_HANDLE_BASE + i;
+        }
+    }
+    if (g_nres == MAX_GUEST_RES) {
+        die("guest resource table full");
+    }
+    i = g_nres++;
+    g_res[i].hm = hm;
+    g_res[i].hr = hr;
+    g_res[i].hg = NULL;
+    g_res[i].size = (uint32_t)SizeofResource(hm, hr);
+    g_res[i].guest_ptr = 0u;
+    return RES_HANDLE_BASE + i;
+}
+SHIM(SizeofResource) {
+    int i = res_index(a[1]);
+    if (i < 0) {
+        wr32(FS_BASE + TEB_LAST_ERROR, ERROR_INVALID_HANDLE);
+        return 0u;
+    }
+    return g_res[i].size;
+}
+SHIM(LoadResource) {
+    int i = res_index(a[1]);
+    HMODULE hm;
+    if (i < 0) {
+        wr32(FS_BASE + TEB_LAST_ERROR, ERROR_INVALID_HANDLE);
+        return 0u;
+    }
+    hm = a[0] != 0u ? res_module(a[0]) : g_res[i].hm;
+    if (hm == NULL) hm = g_res[i].hm;
+    if (g_res[i].hg == NULL) {
+        g_res[i].hg = LoadResource(hm, g_res[i].hr);
+        LAST_ERROR();
+        if (g_res[i].hg == NULL) return 0u;
+    }
+    return a[1];
+}
+SHIM(LockResource) {
+    int i = res_index(a[0]);
+    if (i < 0 || g_res[i].hg == NULL) {
+        wr32(FS_BASE + TEB_LAST_ERROR, ERROR_INVALID_HANDLE);
+        return 0u;
+    }
+    if (g_res[i].guest_ptr == 0u && g_res[i].size > 0u) {
+        const void *p = LockResource(g_res[i].hg);
+        if (p == NULL) {
+            LAST_ERROR();
+            return 0u;
+        }
+        g_res[i].guest_ptr = gdup(p, g_res[i].size);
+    }
+    return g_res[i].guest_ptr;
+}
+
+SHIM(LoadStringW) {
+    HMODULE hm = res_module(a[0]);
+    if (hm == NULL) {
+        wr32(FS_BASE + TEB_LAST_ERROR, ERROR_INVALID_HANDLE);
+        return 0u;
+    }
+    if (a[3] == 0u) {
+        const wchar_t *src = NULL;
+        int len = LoadStringW(hm, a[1], (LPWSTR)&src, 0);
+        LAST_ERROR();
+        if (len > 0 && a[2] != 0u) {
+            wchar_t *copy = malloc(((size_t)len + 1u) * sizeof *copy);
+            uint32_t g;
+            if (copy == NULL) {
+                die("out of memory");
+            }
+            memcpy(copy, src, (size_t)len * sizeof *copy);
+            copy[len] = L'\0';
+            g = gdup(copy, (uint32_t)(((size_t)len + 1u) * sizeof *copy));
+            free(copy);
+            wr32(a[2], g);
+        }
+        return (uint32_t)len;
+    }
+    {
+        uint32_t r = (uint32_t)LoadStringW(hm, a[1], PTR(a[2]), (int)a[3]);
+        LAST_ERROR();
+        return r;
+    }
+}
+
+SHIM(SystemParametersInfoW) {
+    switch (a[0]) {
+    case SPI_GETMOUSETRAILS:
+    case SPI_GETWORKAREA:
+    case SPI_GETBEEP:
+    case SPI_GETMOUSE:
+    case SPI_GETBORDER:
+    case SPI_GETKEYBOARDSPEED:
+    case SPI_GETSCREENSAVETIMEOUT:
+    case SPI_GETSCREENSAVEACTIVE:
+    case SPI_GETKEYBOARDDELAY:
+    case SPI_GETWHEELSCROLLLINES: {
+        uint32_t r = (uint32_t)SystemParametersInfoW(a[0], a[1], PTR(a[2]), 0u);
+        LAST_ERROR();
+        return r;
+    }
+    case SPI_SETMOUSETRAILS:
+        return 1u; /* do not mutate the host's desktop mouse-trail setting */
+    default:
+        stop("SystemParametersInfoW(action=0x%x) is not implemented", a[0]);
+        return 0u;
+    }
+}
+
+SHIM(MessageBoxW) {
+    char text[512] = "", title[256] = "";
+    if (a[1] != 0u) {
+        narrow(a[1], text, sizeof text);
+    }
+    if (a[2] != 0u) {
+        narrow(a[2], title, sizeof title);
+    }
+    fprintf(stderr, "guest MessageBoxW [%s]: %s\n", title, text);
+    stop("guest called MessageBoxW(%s: %s)", title, text);
+    return IDCANCEL;
+}
+
+SHIM(MessageBoxA) {
+    const char *text = a[1] != 0u ? (const char *)GP(a[1]) : "";
+    const char *title = a[2] != 0u ? (const char *)GP(a[2]) : "";
+    fprintf(stderr, "guest MessageBoxA [%s]: %s\n", title, text);
+    stop("guest called MessageBoxA(%s: %s)", title, text);
+    return IDCANCEL;
+}
+
+static void write_msg32(uint32_t dst, const MSG *m) {
+    wr32(dst + 0u, (uint32_t)(uintptr_t)m->hwnd);
+    wr32(dst + 4u, m->message);
+    wr32(dst + 8u, (uint32_t)m->wParam);
+    wr32(dst + 12u, (uint32_t)m->lParam);
+    wr32(dst + 16u, m->time);
+    wr32(dst + 20u, (uint32_t)m->pt.x);
+    wr32(dst + 24u, (uint32_t)m->pt.y);
+}
+
+static int next_synthetic_msg(HWND filter_hwnd, UINT wmin, UINT wmax, UINT flags, MSG *out) {
+    uint32_t i;
+    uint64_t cur;
+    int found = 0;
+    if (g_input_n == 0u || g_main_hwnd == NULL) {
+        return 0;
+    }
+    if (filter_hwnd != NULL && filter_hwnd != g_main_hwnd) {
+        return 0;
+    }
+    cur = (uint64_t)g_present_count;
+    EnterCriticalSection(&g_win_lock);
+    for (i = 0u; i < g_input_n; ++i) {
+        input_evt *ev = &g_input_evts[i];
+        POINT pt;
+        if (ev->sent || ev->frame > cur) {
+            continue;
+        }
+        if ((wmin != 0u || wmax != 0u) && (ev->msg < wmin || ev->msg > wmax)) {
+            continue;
+        }
+        pt.x = ev->has_xy ? ev->x : g_input_x;
+        pt.y = ev->has_xy ? ev->y : g_input_y;
+        ClientToScreen(g_main_hwnd, &pt);
+        memset(out, 0, sizeof *out);
+        out->hwnd = g_main_hwnd;
+        out->message = ev->msg;
+        out->wParam = (WPARAM)ev->wp;
+        out->lParam = (LPARAM)(int32_t)ev->lp;
+        out->time = GetTickCount();
+        out->pt = pt;
+        if ((flags & PM_REMOVE) != 0u) {
+            ev->sent = 1;
+            if (ev->has_xy) {
+                g_input_x = ev->x;
+                g_input_y = ev->y;
+            }
+            if (ev->msg == WM_LBUTTONDOWN) g_input_lbtn = 1;
+            else if (ev->msg == WM_LBUTTONUP) g_input_lbtn = 0;
+            printf("[input] frame=%llu msg=0x%x wp=0x%x lp=0x%x (%d,%d)\n",
+                   (unsigned long long)cur, ev->msg, ev->wp, ev->lp, pt.x, pt.y);
+        }
+        found = 1;
+        break;
+    }
+    LeaveCriticalSection(&g_win_lock);
+    return found;
+}
+
+SHIM(PeekMessageW) {
+    MSG m;
+    HWND filter_hwnd = a[1] != 0u ? (HWND)(uintptr_t)(int32_t)a[1] : NULL;
+    BOOL ok;
+    if (next_synthetic_msg(filter_hwnd, a[2], a[3], a[4], &m)) {
+        if (a[0] != 0u) write_msg32(a[0], &m);
+        return 1u;
+    }
+    ok = PeekMessageW(&m, filter_hwnd, a[2], a[3], a[4]);
+    LAST_ERROR();
+    if (ok && a[0] != 0u) {
+        write_msg32(a[0], &m);
+    }
+    return (uint32_t)ok;
+}
+
+SHIM(PeekMessageA) {
+    MSG m;
+    HWND filter_hwnd = a[1] != 0u ? (HWND)(uintptr_t)(int32_t)a[1] : NULL;
+    BOOL ok;
+    if (next_synthetic_msg(filter_hwnd, a[2], a[3], a[4], &m)) {
+        if (a[0] != 0u) write_msg32(a[0], &m);
+        return 1u;
+    }
+    ok = PeekMessageA(&m, filter_hwnd, a[2], a[3], a[4]);
+    LAST_ERROR();
+    if (ok && a[0] != 0u) {
+        write_msg32(a[0], &m);
+    }
+    return (uint32_t)ok;
+}
+
+static struct {
+    int in_use;
+    HANDLE hmap;
+    uint64_t size;
+    int writable;
+} g_maps[256];
+static struct {
+    uint32_t addr, size;
+} g_views[512];
+
+static uint32_t map_create(HANDLE hfile, uint32_t protect, uint32_t max_hi, uint32_t max_lo, int is_wide, uint32_t name) {
+    uint64_t size = ((uint64_t)max_hi << 32) | max_lo;
+    HANDLE hmap = NULL;
+    uint32_t i;
+    int writable = (protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)) != 0u;
+    (void)is_wide;
+    (void)name;
+    if (hfile != INVALID_HANDLE_VALUE && size == 0u) {
+        LARGE_INTEGER fsz;
+        if (!GetFileSizeEx(hfile, &fsz)) {
+            LAST_ERROR();
+            return 0u;
+        }
+        size = (uint64_t)fsz.QuadPart;
+    }
+    if (size == 0u || (hfile == INVALID_HANDLE_VALUE && size > (uint64_t)(g_vm_hi - VM_LO))) {
+        wr32(FS_BASE + TEB_LAST_ERROR, ERROR_INVALID_PARAMETER);
+        return 0u;
+    }
+    if (hfile != INVALID_HANDLE_VALUE) {
+        hmap = CreateFileMappingW(hfile, NULL, protect, max_hi, max_lo, NULL);
+        if (hmap == NULL) {
+            LAST_ERROR();
+            return 0u;
+        }
+    }
+    for (i = 0u; i < 256u; ++i) {
+        if (!g_maps[i].in_use) {
+            g_maps[i].in_use = 1;
+            g_maps[i].hmap = hmap;
+            g_maps[i].size = size;
+            g_maps[i].writable = writable;
+            wr32(FS_BASE + TEB_LAST_ERROR, 0u);
+            return 0x00e00000u + (i << 2);
+        }
+    }
+    if (hmap != NULL) {
+        CloseHandle(hmap);
+    }
+    stop("too many open file mappings");
+    return 0u;
+}
+SHIM(CreateFileMappingA) { return map_create(H(a[0]), a[2], a[3], a[4], 0, a[5]); }
+SHIM(CreateFileMappingW) { return map_create(H(a[0]), a[2], a[3], a[4], 1, a[5]); }
+SHIM(MapViewOfFileEx) {
+    uint32_t i = (a[0] - 0x00e00000u) >> 2, size, guest;
+    uint64_t off = ((uint64_t)a[2] << 32) | a[3], size64 = a[4];
+    uint32_t v;
+    if ((a[0] & 0xfffffc00u) != 0x00e00000u || i >= 256u || !g_maps[i].in_use) {
+        wr32(FS_BASE + TEB_LAST_ERROR, ERROR_INVALID_HANDLE);
+        return 0u;
+    }
+    if (off >= g_maps[i].size) {
+        wr32(FS_BASE + TEB_LAST_ERROR, ERROR_INVALID_PARAMETER);
+        return 0u;
+    }
+    if (size64 == 0u || off + size64 > g_maps[i].size) {
+        size64 = g_maps[i].size - off;
+    }
+    if (size64 == 0u || size64 > (uint64_t)(g_vm_hi - VM_LO)) {
+        wr32(FS_BASE + TEB_LAST_ERROR, ERROR_NOT_ENOUGH_MEMORY);
+        return 0u;
+    }
+    size = (uint32_t)size64;
+    guest = vm_alloc(a[5], size, MEM_RESERVE | MEM_COMMIT);
+    if (guest == 0u) {
+        wr32(FS_BASE + TEB_LAST_ERROR, ERROR_NOT_ENOUGH_MEMORY);
+        return 0u;
+    }
+    if (g_maps[i].hmap != NULL) {
+        uint64_t base_off = off & ~0xffffull;
+        uint32_t delta = (uint32_t)(off - base_off);
+        void *view = MapViewOfFile(g_maps[i].hmap, FILE_MAP_READ, (DWORD)(base_off >> 32), (DWORD)base_off,
+                                   (SIZE_T)delta + (SIZE_T)size);
+        if (view == NULL) {
+            LAST_ERROR();
+            vm_free(guest, 0u, MEM_RELEASE);
+            return 0u;
+        }
+        memcpy(GP(guest), (const uint8_t *)view + delta, size);
+        UnmapViewOfFile(view);
+    }
+    for (v = 0u; v < 512u; ++v) {
+        if (g_views[v].addr == 0u) {
+            g_views[v].addr = guest;
+            g_views[v].size = size;
+            break;
+        }
+    }
+    return guest;
+}
+SHIM(MapViewOfFile) {
+    uint32_t ex_args[6] = {a[0], a[1], a[2], a[3], a[4], 0u};
+    return sh_MapViewOfFileEx(c, ex_args);
+}
+SHIM(UnmapViewOfFile) {
+    uint32_t v;
+    for (v = 0u; v < 512u; ++v) {
+        if (g_views[v].addr == a[0]) {
+            g_views[v].addr = 0u;
+            g_views[v].size = 0u;
+            return (uint32_t)vm_free(a[0], 0u, MEM_RELEASE);
+        }
+    }
+    return (uint32_t)vm_free(a[0], 0u, MEM_RELEASE);
+}
 
 /* Kernel objects are the host's; a handle value fits 32 bits. */
 #define HANDLE32(h) ((uint32_t)(uintptr_t)(h))
-SHIM(CloseHandle) { uint32_t r = (uint32_t)CloseHandle(H(a[0])); LAST_ERROR(); return r; }
+SHIM(CloseHandle) {
+    if ((a[0] & 0xfffffc00u) == 0x00e00000u) {
+        uint32_t i = (a[0] - 0x00e00000u) >> 2;
+        if (i < 256u && g_maps[i].in_use) {
+            if (g_maps[i].hmap != NULL) {
+                CloseHandle(g_maps[i].hmap);
+            }
+            g_maps[i].in_use = 0;
+            g_maps[i].hmap = NULL;
+            return 1u;
+        }
+    }
+    {
+        uint32_t r = (uint32_t)CloseHandle(H(a[0]));
+        LAST_ERROR();
+        return r;
+    }
+}
+SHIM(DuplicateHandle) {
+    HANDLE out = NULL;
+    BOOL ok = DuplicateHandle(H(a[0]), H(a[1]), H(a[2]), &out, a[4], (BOOL)a[5], a[6]);
+    LAST_ERROR();
+    if (ok && a[3] != 0u) {
+        wr32(a[3], HANDLE32(out));
+    }
+    return (uint32_t)ok;
+}
 SHIM(CreateEventA) { uint32_t r = HANDLE32(CreateEventA(NULL, (BOOL)a[1], (BOOL)a[2], PTR(a[3]))); LAST_ERROR(); return r; }
 SHIM(CreateEventW) { uint32_t r = HANDLE32(CreateEventW(NULL, (BOOL)a[1], (BOOL)a[2], PTR(a[3]))); LAST_ERROR(); return r; }
 SHIM(SetEvent) { return (uint32_t)SetEvent(H(a[0])); }
@@ -797,7 +1827,229 @@ SHIM(ReleaseMutex) { return (uint32_t)ReleaseMutex(H(a[0])); }
 SHIM(CreateSemaphoreA) { uint32_t r = HANDLE32(CreateSemaphoreA(NULL, (LONG)a[1], (LONG)a[2], PTR(a[3]))); LAST_ERROR(); return r; }
 SHIM(CreateSemaphoreW) { uint32_t r = HANDLE32(CreateSemaphoreW(NULL, (LONG)a[1], (LONG)a[2], PTR(a[3]))); LAST_ERROR(); return r; }
 SHIM(ReleaseSemaphore) { return (uint32_t)ReleaseSemaphore(H(a[0]), (LONG)a[1], PTR(a[2])); }
-SHIM(WaitForSingleObject) { uint32_t r = WaitForSingleObject(H(a[0]), a[1]); LAST_ERROR(); return r; }
+SHIM(WaitForSingleObjectEx) {
+    if (g_stop_event != NULL) {
+        HANDLE hh[2] = {H(a[0]), g_stop_event};
+        DWORD r = WaitForMultipleObjectsEx(2u, hh, FALSE, a[1], (BOOL)a[2]);
+        if (r == WAIT_OBJECT_0 + 1u) {
+            return WAIT_FAILED;
+        }
+        LAST_ERROR();
+        return r;
+    }
+    {
+        uint32_t r = WaitForSingleObjectEx(H(a[0]), a[1], (BOOL)a[2]);
+        LAST_ERROR();
+        return r;
+    }
+}
+SHIM(WaitForSingleObject) {
+    uint32_t ex_args[3] = {a[0], a[1], 0u};
+    return sh_WaitForSingleObjectEx(c, ex_args);
+}
+SHIM(WaitForMultipleObjectsEx) {
+    HANDLE handles[MAXIMUM_WAIT_OBJECTS];
+    uint32_t i, n = a[0], r;
+    if (n == 0u || n > MAXIMUM_WAIT_OBJECTS) {
+        wr32(FS_BASE + TEB_LAST_ERROR, ERROR_INVALID_PARAMETER);
+        return WAIT_FAILED;
+    }
+    for (i = 0u; i < n; ++i) {
+        handles[i] = H(rd32(a[1] + 4u * i));
+    }
+    if (!a[2] && n < MAXIMUM_WAIT_OBJECTS && g_stop_event != NULL) {
+        handles[n] = g_stop_event;
+        r = WaitForMultipleObjectsEx(n + 1u, handles, FALSE, a[3], (BOOL)a[4]);
+        if (r == WAIT_OBJECT_0 + n) {
+            return WAIT_FAILED;
+        }
+        LAST_ERROR();
+        return r;
+    }
+    {
+        ULONGLONG deadline = a[3] == INFINITE ? ~0ull : GetTickCount64() + a[3];
+        for (;;) {
+            DWORD slice = 50u;
+            if (g_stopping != 0) {
+                return WAIT_FAILED;
+            }
+            if (a[3] != INFINITE) {
+                ULONGLONG t = GetTickCount64();
+                if (t >= deadline) {
+                    return WAIT_TIMEOUT;
+                }
+                if (deadline - t < slice) {
+                    slice = (DWORD)(deadline - t);
+                }
+            }
+            r = WaitForMultipleObjectsEx(n, handles, (BOOL)a[2], slice, (BOOL)a[4]);
+            if (r != WAIT_TIMEOUT) {
+                LAST_ERROR();
+                return r;
+            }
+        }
+    }
+}
+SHIM(WaitForMultipleObjects) {
+    uint32_t ex_args[5] = {a[0], a[1], a[2], a[3], 0u};
+    return sh_WaitForMultipleObjectsEx(c, ex_args);
+}
+
+/* ---- guest threads ------------------------------------------------------------------------------ */
+
+static uint32_t data_dir(uint32_t n);
+static int guest_call(uint32_t entry, uint32_t nargs, const uint32_t *args);
+
+typedef struct worker_start {
+    uint32_t start, param;
+    uint32_t stack_base, stack_top;
+    uint32_t teb, tls_block;
+} worker_start;
+
+static void write_teb(uint32_t teb, uint32_t stack_top, uint32_t stack_size, uint32_t tls_array) {
+    wr32(teb + 0x00u, 0xffffffffu); /* empty exception handler chain */
+    wr32(teb + 0x04u, stack_top);
+    wr32(teb + 0x08u, stack_top - stack_size);
+    wr32(teb + 0x18u, teb);
+    wr32(teb + 0x20u, GetCurrentProcessId());
+    wr32(teb + 0x24u, GetCurrentThreadId());
+    wr32(teb + 0x2cu, tls_array);
+    wr32(teb + 0x30u, PEB_ADDR);
+}
+
+static DWORD WINAPI worker_thread_proc(LPVOID raw) {
+    worker_start *p = (worker_start *)raw;
+    uint32_t i, args[3] = {LM_IMAGE_BASE, DLL_THREAD_ATTACH, 0u};
+    DWORD exit_code = 0u;
+    int stopped = 0;
+
+    g_c = live_ctx_create_worker(g_pt);
+    lift_set_image(g_c, GP(LM_IMAGE_BASE), g_image_size);
+    lift_set_thunks(g_c, g_core->thunks, g_core->n_thunks);
+    lift_set_env(g_c, p->teb, NULL, NULL, 0u);
+    g_c->limit = g_c->budget = g_max_insns != 0ull ? g_max_insns : ~0ull;
+    g_c->mode = 0u;
+    g_c->status = LM_S_OK;
+    g_c->r[LM_ESP] = p->stack_top - 0x1000u;
+    live_fp_enter(g_c);
+    write_teb(p->teb, p->stack_top, p->stack_top - p->stack_base, p->teb + 0x1000u);
+    if (p->tls_block != 0u) {
+        wr32(p->teb + 0x1000u, p->tls_block);
+    }
+
+    if (g_dll_entry != 0u && g_stopping == 0) {
+        EnterCriticalSection(&g_loader_lock);
+        if (g_stopping == 0) {
+            stopped = guest_call(g_dll_entry, 3u, args);
+        }
+        LeaveCriticalSection(&g_loader_lock);
+    }
+    if (!stopped && g_stopping == 0) {
+        guest_call(p->start, 1u, &p->param);
+    }
+    exit_code = g_thread_exiting ? g_thread_exit_code : g_c->r[LM_EAX];
+    if (g_stopping == 0) {
+        g_thread_exiting = 0;
+        for (i = 0u; i < TLS_SLOTS && g_stopping == 0; ++i) {
+            if (g_fls_callback[i] != 0u && g_tls[i] != 0u) {
+                uint32_t v = g_tls[i];
+                g_tls[i] = 0u;
+                guest_call(g_fls_callback[i], 1u, &v);
+            }
+        }
+        if (g_dll_entry != 0u && g_stopping == 0) {
+            args[1] = DLL_THREAD_DETACH;
+            EnterCriticalSection(&g_loader_lock);
+            if (g_stopping == 0) {
+                guest_call(g_dll_entry, 3u, args);
+            }
+            LeaveCriticalSection(&g_loader_lock);
+        }
+    }
+
+    _InterlockedExchangeAdd64(&g_other_steps, (LONG64)g_c->steps);
+    _InterlockedExchangeAdd64(&g_other_transfers, (LONG64)g_thread_transfers);
+    if (g_stopping == 0) {
+        if (p->tls_block != 0u) {
+            gfree(p->tls_block);
+        }
+        vm_free(p->stack_base, 0u, MEM_RELEASE);
+        vm_free(p->teb, 0u, MEM_RELEASE);
+    }
+    live_ctx_destroy_worker(g_c);
+    g_c = NULL;
+    free(p);
+    return exit_code;
+}
+
+SHIM(CreateThread) {
+    uint32_t stack_size = a[1] > STACK_SIZE ? ((a[1] + 0xffffu) & ~0xffffu) : STACK_SIZE;
+    uint32_t tls = data_dir(9u);
+    worker_start *p = calloc(1u, sizeof *p);
+    HANDLE h;
+    DWORD tid = 0u;
+    if (p == NULL) {
+        wr32(FS_BASE + TEB_LAST_ERROR, ERROR_NOT_ENOUGH_MEMORY);
+        return 0u;
+    }
+    p->start = a[2];
+    p->param = a[3];
+    p->stack_base = vm_alloc(0u, stack_size, MEM_RESERVE | MEM_COMMIT);
+    p->teb = vm_alloc(0u, 0x10000u, MEM_RESERVE | MEM_COMMIT);
+    if (p->stack_base == 0u || p->teb == 0u) {
+        if (p->stack_base != 0u) {
+            vm_free(p->stack_base, 0u, MEM_RELEASE);
+        }
+        if (p->teb != 0u) {
+            vm_free(p->teb, 0u, MEM_RELEASE);
+        }
+        free(p);
+        wr32(FS_BASE + TEB_LAST_ERROR, ERROR_NOT_ENOUGH_MEMORY);
+        return 0u;
+    }
+    p->stack_top = p->stack_base + stack_size;
+    if (tls != 0u) {
+        uint32_t start = rd32(tls), end = rd32(tls + 4u);
+        p->tls_block = galloc(end - start + rd32(tls + 16u), 1);
+        if (p->tls_block != 0u) {
+            memcpy(GP(p->tls_block), GP(start), end - start);
+        }
+    }
+    h = CreateThread(NULL, 64u << 20, worker_thread_proc, p,
+                     STACK_SIZE_PARAM_IS_A_RESERVATION | (a[4] & CREATE_SUSPENDED), &tid);
+    LAST_ERROR();
+    if (h == NULL) {
+        if (p->tls_block != 0u) {
+            gfree(p->tls_block);
+        }
+        vm_free(p->stack_base, 0u, MEM_RELEASE);
+        vm_free(p->teb, 0u, MEM_RELEASE);
+        free(p);
+        return 0u;
+    }
+    if (a[5] != 0u) {
+        wr32(a[5], tid);
+    }
+    return HANDLE32(h);
+}
+SHIM(ExitThread) { g_thread_exit_code = a[0]; g_thread_exiting = 1; return 0u; }
+SHIM(FreeLibraryAndExitThread) { g_thread_exit_code = a[1]; g_thread_exiting = 1; return 0u; }
+SHIM(ResumeThread) { uint32_t r = ResumeThread(H(a[0])); LAST_ERROR(); return r; }
+SHIM(SetThreadPriority) { uint32_t r = (uint32_t)SetThreadPriority(H(a[0]), (int)a[1]); LAST_ERROR(); return r; }
+SHIM(SetThreadAffinityMask) {
+    DWORD_PTR r = SetThreadAffinityMask(H(a[0]), (DWORD_PTR)a[1]);
+    LAST_ERROR();
+    return (uint32_t)r;
+}
+SHIM(GetExitCodeThread) {
+    DWORD code = 0u;
+    BOOL ok = GetExitCodeThread(H(a[0]), &code);
+    LAST_ERROR();
+    if (ok && a[1] != 0u) {
+        wr32(a[1], code);
+    }
+    return (uint32_t)ok;
+}
 
 /* ---- shims: files ------------------------------------------------------------------------------
  * Files are the host's. Opening for write, creating and deleting stop the
@@ -893,7 +2145,7 @@ SHIM(GetFullPathNameA) {
     uint32_t r = GetFullPathNameA(PTR(a[0]), a[1], PTR(a[2]), &part);
     LAST_ERROR();
     if (a[3] != 0u) {
-        wr32(a[3], part != NULL ? (uint32_t)((uint8_t *)part - g_mem) : 0u);
+        wr32(a[3], (uint32_t)(uintptr_t)part);
     }
     return r;
 }
@@ -902,7 +2154,7 @@ SHIM(GetFullPathNameW) {
     uint32_t r = GetFullPathNameW(PTR(a[0]), a[1], PTR(a[2]), &part);
     LAST_ERROR();
     if (a[3] != 0u) {
-        wr32(a[3], part != NULL ? (uint32_t)((uint8_t *)part - g_mem) : 0u);
+        wr32(a[3], (uint32_t)(uintptr_t)part);
     }
     return r;
 }
@@ -929,6 +2181,7 @@ static HANDLE *find_slot(uint32_t h) {
 }
 SHIM(FindFirstFileA) { return find_open(FindFirstFileA(PTR(a[0]), PTR(a[1]))); }
 SHIM(FindFirstFileW) { return find_open(FindFirstFileW(PTR(a[0]), PTR(a[1]))); }
+SHIM(FindFirstFileExW) { return find_open(FindFirstFileExW(PTR(a[0]), a[1], PTR(a[2]), a[3], PTR(a[4]), a[5])); }
 SHIM(FindNextFileA) { HANDLE *s = find_slot(a[0]); uint32_t r = s != NULL ? (uint32_t)FindNextFileA(*s, PTR(a[1])) : 0u; LAST_ERROR(); return r; }
 SHIM(FindNextFileW) { HANDLE *s = find_slot(a[0]); uint32_t r = s != NULL ? (uint32_t)FindNextFileW(*s, PTR(a[1])) : 0u; LAST_ERROR(); return r; }
 SHIM(FindClose) {
@@ -939,6 +2192,92 @@ SHIM(FindClose) {
     FindClose(*s);
     *s = NULL;
     return 1u;
+}
+SHIM(GetFileInformationByHandle) {
+    uint32_t r = (uint32_t)GetFileInformationByHandle(H(a[0]), (BY_HANDLE_FILE_INFORMATION *)GP(a[1]));
+    LAST_ERROR();
+    return r;
+}
+SHIM(SetEndOfFile) { uint32_t r = (uint32_t)SetEndOfFile(H(a[0])); LAST_ERROR(); return r; }
+SHIM(FlushFileBuffers) { uint32_t r = (uint32_t)FlushFileBuffers(H(a[0])); LAST_ERROR(); return r; }
+SHIM(CreateDirectoryW) {
+    DWORD attrs = GetFileAttributesW(PTR(a[0]));
+    if (attrs != INVALID_FILE_ATTRIBUTES) {
+        wr32(FS_BASE + TEB_LAST_ERROR, ERROR_ALREADY_EXISTS);
+        return 0u;
+    }
+    if (!write_allowed("CreateDirectoryW", NULL, PTR(a[0]))) {
+        wr32(FS_BASE + TEB_LAST_ERROR, ERROR_ACCESS_DENIED);
+        return 0u;
+    }
+    {
+        uint32_t r = (uint32_t)CreateDirectoryW(PTR(a[0]), NULL);
+        LAST_ERROR();
+        return r;
+    }
+}
+SHIM(DeleteFileW) {
+    if (!write_allowed("DeleteFileW", NULL, PTR(a[0]))) {
+        wr32(FS_BASE + TEB_LAST_ERROR, ERROR_ACCESS_DENIED);
+        return 0u;
+    }
+    {
+        uint32_t r = (uint32_t)DeleteFileW(PTR(a[0]));
+        LAST_ERROR();
+        return r;
+    }
+}
+SHIM(MoveFileExW) {
+    if (!write_allowed("MoveFileExW(src)", NULL, PTR(a[0])) || !write_allowed("MoveFileExW(dst)", NULL, PTR(a[1]))) {
+        wr32(FS_BASE + TEB_LAST_ERROR, ERROR_ACCESS_DENIED);
+        return 0u;
+    }
+    {
+        uint32_t r = (uint32_t)MoveFileExW(PTR(a[0]), PTR(a[1]), a[2]);
+        LAST_ERROR();
+        return r;
+    }
+}
+SHIM(SetFileAttributesW) {
+    if (!write_allowed("SetFileAttributesW", NULL, PTR(a[0]))) {
+        wr32(FS_BASE + TEB_LAST_ERROR, ERROR_ACCESS_DENIED);
+        return 0u;
+    }
+    {
+        uint32_t r = (uint32_t)SetFileAttributesW(PTR(a[0]), a[1]);
+        LAST_ERROR();
+        return r;
+    }
+}
+SHIM(GetTempPathW) {
+    if (g_profile[0] != '\0') {
+        wchar_t tmp[MAX_PATH];
+        int n;
+        MultiByteToWideChar(CP_ACP, 0, g_profile, -1, tmp, MAX_PATH - 2);
+        wcscat(tmp, L"\\");
+        n = (int)wcslen(tmp);
+        if (a[0] > (uint32_t)n && a[1] != 0u) {
+            wcscpy(PTR(a[1]), tmp);
+            return (uint32_t)n;
+        }
+        return (uint32_t)(n + 1);
+    }
+    {
+        uint32_t r = GetTempPathW(a[0], PTR(a[1]));
+        LAST_ERROR();
+        return r;
+    }
+}
+SHIM(GetTempFileNameW) {
+    if (a[2] == 0u && !write_allowed("GetTempFileNameW", NULL, PTR(a[0]))) {
+        wr32(FS_BASE + TEB_LAST_ERROR, ERROR_ACCESS_DENIED);
+        return 0u;
+    }
+    {
+        uint32_t r = GetTempFileNameW(PTR(a[0]), PTR(a[1]), a[2], PTR(a[3]));
+        LAST_ERROR();
+        return r;
+    }
 }
 
 /* ---- shims: COM ----------------------------------------------------------------------------------
@@ -955,6 +2294,9 @@ typedef struct com_iface {
 } com_iface;
 static com_iface g_ifaces[] = {
     {"IGameExplorer", {0xe7b2fb72u, 0xd728u, 0x49b3u, {0xa5u, 0xf2u, 0x18u, 0xebu, 0xf5u, 0xf1u, 0x34u, 0x9eu}}, 7u, 0u},
+    {"IDirect3D9", {0x81bdcbaau, 0x64d4u, 0x426du, {0xaeu, 0x8du, 0xadu, 0x01u, 0x47u, 0xf4u, 0x27u, 0x5cu}}, 17u, 0u},
+    {"IDirectInput8W", {0xbf798031u, 0x483au, 0x4da2u, {0xaau, 0x99u, 0x5du, 0x64u, 0xedu, 0x36u, 0x97u, 0x00u}}, 11u, 0u},
+    {"IDirectInputDevice8W", {0x54d41081u, 0xdc15u, 0x4833u, {0xa4u, 0x1bu, 0x74u, 0x8fu, 0x73u, 0xa3u, 0x81u, 0x79u}}, 32u, 0u},
 };
 static struct {
     uint32_t guest; /* guest object: one dword, the vtable pointer */
@@ -1011,11 +2353,26 @@ static void guid_text(uint32_t g, char out[40]) {
 SHIM(CoInitialize) { return (uint32_t)CoInitializeEx(NULL, COINIT_APARTMENTTHREADED); }
 SHIM(CoInitializeEx) { return (uint32_t)CoInitializeEx(NULL, a[1]); }
 SHIM(CoUninitialize) { CoUninitialize(); return 0u; }
+SHIM(CoCreateGuid) { return (uint32_t)CoCreateGuid((GUID *)PTR(a[0])); }
+SHIM(CoTaskMemAlloc) { return galloc(a[0], 0); }
+SHIM(CoTaskMemFree) { gfree(a[0]); return 0u; }
 SHIM(CoCreateInstance) {
+    static const GUID CLSID_XAudio2_27 = {0x5a508685, 0xa254, 0x4fba, {0x9b, 0x82, 0x9a, 0x24, 0xb0, 0x03, 0x06, 0xaf}};
+    static const GUID CLSID_XAudio2_27_Debug = {0xdb05ea35, 0x0329, 0x4d4b, {0xa5, 0x3a, 0x6d, 0xea, 0xd0, 0x3d, 0x38, 0x52}};
+    static const GUID CLSID_DirectSound8_32 = {0x3901cc3f, 0x84b5, 0x4fa4, {0xba, 0x35, 0xaa, 0x81, 0x72, 0xb8, 0xa0, 0x9b}};
+    static const GUID CLSID_DirectSound_32 = {0x47d4d946, 0x62e8, 0x11cf, {0x93, 0xbc, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00}};
+    static const GUID CLSID_MMDeviceEnumerator_32 = {0xbcde0395, 0xe52f, 0x467c, {0x8e, 0x3d, 0xc4, 0x57, 0x92, 0x91, 0x69, 0x2e}};
+    const GUID *rclsid = (const GUID *)GP(a[0]);
     char clsid[40], iid[40];
     IUnknown *object = NULL;
-    HRESULT hr = CoCreateInstance((const CLSID *)GP(a[0]), NULL, a[2], (const IID *)GP(a[3]), (void **)&object);
+    HRESULT hr;
     wr32(a[4], 0u);
+    if (IsEqualGUID(rclsid, &CLSID_XAudio2_27) || IsEqualGUID(rclsid, &CLSID_XAudio2_27_Debug) ||
+        IsEqualGUID(rclsid, &CLSID_DirectSound8_32) || IsEqualGUID(rclsid, &CLSID_DirectSound_32) ||
+        IsEqualGUID(rclsid, &CLSID_MMDeviceEnumerator_32)) {
+        return (uint32_t)REGDB_E_CLASSNOTREG; /* let Wwise fall back to CAkSinkDummy */
+    }
+    hr = CoCreateInstance(rclsid, NULL, a[2], (const IID *)GP(a[3]), (void **)&object);
     if (FAILED(hr)) {
         return (uint32_t)hr; /* the class is not available on this system: the guest gets the real answer */
     }
@@ -1087,6 +2444,246 @@ SHIM(IGameExplorer_change) {
     return (uint32_t)E_ACCESSDENIED;
 }
 
+/* d3d9 (IDirect3D9 adapter & capability queries). */
+/* x86 D3DADAPTER_IDENTIFIER9 has no 4-byte tail padding (1100 bytes); host x64 pads to 1104. */
+_Static_assert(offsetof(D3DADAPTER_IDENTIFIER9, WHQLLevel) == 1096 && sizeof(D3DCAPS9) == 304
+                   && sizeof(D3DDISPLAYMODE) == 16,
+               "d3d9 x64 layout matches x86");
+static const GUID IID_IDirect3D9_g = {0x81bdcbaau, 0x64d4u, 0x426du, {0xaeu, 0x8du, 0xadu, 0x01u, 0x47u, 0xf4u, 0x27u, 0x5cu}};
+
+SHIM(Direct3DCreate9Ex) {
+    (void)c;
+    if (a[1] != 0u) wr32(a[1], 0u);
+    return 0x80004002u; /* E_NOINTERFACE -> Direct3DCreate9 fallback */
+}
+SHIM(Direct3DCreate9) {
+    IDirect3D9 *d = Direct3DCreate9(a[0]);
+    (void)c;
+    return d != NULL ? com_wrap((IUnknown *)d, &IID_IDirect3D9_g) : 0u;
+}
+static IDirect3D9 *d3d9_this(uint32_t g) {
+    int i = com_index(g);
+    return i >= 0 ? (IDirect3D9 *)g_proxy[i].host : NULL;
+}
+SHIM(IDirect3D9_RegisterSoftwareDevice) { (void)c; (void)a; return 0x80004001u; /* E_NOTIMPL */ }
+SHIM(IDirect3D9_GetAdapterCount) {
+    IDirect3D9 *d = d3d9_this(a[0]);
+    (void)c;
+    return d != NULL ? (uint32_t)IDirect3D9_GetAdapterCount(d) : 0u;
+}
+SHIM(IDirect3D9_GetAdapterIdentifier) {
+    IDirect3D9 *d = d3d9_this(a[0]);
+    D3DADAPTER_IDENTIFIER9 tmp;
+    HRESULT hr;
+    (void)c;
+    if (d == NULL || a[3] == 0u) return (uint32_t)E_POINTER;
+    hr = IDirect3D9_GetAdapterIdentifier(d, a[1], a[2], &tmp);
+    if (SUCCEEDED(hr)) memcpy(GP(a[3]), &tmp, 1100u);
+    return (uint32_t)hr;
+}
+SHIM(IDirect3D9_GetAdapterModeCount) {
+    IDirect3D9 *d = d3d9_this(a[0]);
+    (void)c;
+    return d != NULL ? (uint32_t)IDirect3D9_GetAdapterModeCount(d, a[1], (D3DFORMAT)a[2]) : 0u;
+}
+SHIM(IDirect3D9_EnumAdapterModes) {
+    IDirect3D9 *d = d3d9_this(a[0]);
+    (void)c;
+    return d != NULL ? (uint32_t)IDirect3D9_EnumAdapterModes(d, a[1], (D3DFORMAT)a[2], a[3], (D3DDISPLAYMODE *)PTR(a[4]))
+                     : (uint32_t)E_POINTER;
+}
+SHIM(IDirect3D9_GetAdapterDisplayMode) {
+    IDirect3D9 *d = d3d9_this(a[0]);
+    (void)c;
+    return d != NULL ? (uint32_t)IDirect3D9_GetAdapterDisplayMode(d, a[1], (D3DDISPLAYMODE *)PTR(a[2]))
+                     : (uint32_t)E_POINTER;
+}
+SHIM(IDirect3D9_CheckDeviceType) {
+    IDirect3D9 *d = d3d9_this(a[0]);
+    (void)c;
+    return d != NULL ? (uint32_t)IDirect3D9_CheckDeviceType(d, a[1], (D3DDEVTYPE)a[2], (D3DFORMAT)a[3],
+                                                             (D3DFORMAT)a[4], (BOOL)a[5])
+                     : (uint32_t)E_POINTER;
+}
+SHIM(IDirect3D9_CheckDeviceFormat) {
+    IDirect3D9 *d = d3d9_this(a[0]);
+    (void)c;
+    return d != NULL ? (uint32_t)IDirect3D9_CheckDeviceFormat(d, a[1], (D3DDEVTYPE)a[2], (D3DFORMAT)a[3], a[4],
+                                                               (D3DRESOURCETYPE)a[5], (D3DFORMAT)a[6])
+                     : (uint32_t)E_POINTER;
+}
+SHIM(IDirect3D9_CheckDeviceMultiSampleType) {
+    IDirect3D9 *d = d3d9_this(a[0]);
+    (void)c;
+    return d != NULL ? (uint32_t)IDirect3D9_CheckDeviceMultiSampleType(d, a[1], (D3DDEVTYPE)a[2], (D3DFORMAT)a[3],
+                                                                        (BOOL)a[4], (D3DMULTISAMPLE_TYPE)a[5],
+                                                                        (DWORD *)PTR(a[6]))
+                     : (uint32_t)E_POINTER;
+}
+SHIM(IDirect3D9_CheckDepthStencilMatch) {
+    IDirect3D9 *d = d3d9_this(a[0]);
+    (void)c;
+    return d != NULL ? (uint32_t)IDirect3D9_CheckDepthStencilMatch(d, a[1], (D3DDEVTYPE)a[2], (D3DFORMAT)a[3],
+                                                                    (D3DFORMAT)a[4], (D3DFORMAT)a[5])
+                     : (uint32_t)E_POINTER;
+}
+SHIM(IDirect3D9_CheckDeviceFormatConversion) {
+    IDirect3D9 *d = d3d9_this(a[0]);
+    (void)c;
+    return d != NULL ? (uint32_t)IDirect3D9_CheckDeviceFormatConversion(d, a[1], (D3DDEVTYPE)a[2],
+                                                                         (D3DFORMAT)a[3], (D3DFORMAT)a[4])
+                     : (uint32_t)E_POINTER;
+}
+SHIM(IDirect3D9_GetDeviceCaps) {
+    IDirect3D9 *d = d3d9_this(a[0]);
+    (void)c;
+    return d != NULL ? (uint32_t)IDirect3D9_GetDeviceCaps(d, a[1], (D3DDEVTYPE)a[2], (D3DCAPS9 *)PTR(a[3]))
+                     : (uint32_t)E_POINTER;
+}
+SHIM(IDirect3D9_GetAdapterMonitor) {
+    IDirect3D9 *d = d3d9_this(a[0]);
+    (void)c;
+    return d != NULL ? (uint32_t)(uintptr_t)IDirect3D9_GetAdapterMonitor(d, a[1]) : 0u;
+}
+
+/* dinput8 (IDirectInput8W & IDirectInputDevice8W keyboard/mouse COM bridge). */
+static const GUID IID_IDirectInput8W_g = {
+    0xbf798031u, 0x483au, 0x4da2u, {0xaau, 0x99u, 0x5du, 0x64u, 0xedu, 0x36u, 0x97u, 0x00u}
+};
+static const GUID IID_IDirectInputDevice8W_g = {
+    0x54d41081u, 0xdc15u, 0x4833u, {0xa4u, 0x1bu, 0x74u, 0x8fu, 0x73u, 0xa3u, 0x81u, 0x79u}
+};
+
+SHIM(DirectInput8Create) {
+    void *out = NULL;
+    HRESULT hr;
+    (void)c;
+    if (a[3] == 0u || a[2] == 0u) return (uint32_t)E_POINTER;
+    hr = DirectInput8Create(GetModuleHandleW(NULL), a[1], (REFIID)GP(a[2]), &out, NULL);
+    wr32(a[3], SUCCEEDED(hr) && out != NULL ? com_wrap((IUnknown *)out, &IID_IDirectInput8W_g) : 0u);
+    return (uint32_t)hr;
+}
+static IDirectInput8W *di8_this(uint32_t g) {
+    int i = com_index(g);
+    return i >= 0 ? (IDirectInput8W *)g_proxy[i].host : NULL;
+}
+static IDirectInputDevice8W *didev8_this(uint32_t g) {
+    int i = com_index(g);
+    return i >= 0 ? (IDirectInputDevice8W *)g_proxy[i].host : NULL;
+}
+SHIM(IDirectInput8W_CreateDevice) {
+    IDirectInput8W *di = di8_this(a[0]);
+    LPDIRECTINPUTDEVICE8W dev = NULL;
+    HRESULT hr;
+    (void)c;
+    if (di == NULL || a[1] == 0u || a[2] == 0u) return (uint32_t)E_POINTER;
+    hr = IDirectInput8_CreateDevice(di, (REFGUID)GP(a[1]), &dev, NULL);
+    wr32(a[2], SUCCEEDED(hr) && dev != NULL ? com_wrap((IUnknown *)dev, &IID_IDirectInputDevice8W_g) : 0u);
+    return (uint32_t)hr;
+}
+SHIM(IDirectInput8W_EnumDevices) {
+    (void)c; (void)a;
+    return DI_OK;
+}
+SHIM(IDirectInputDevice8W_GetProperty) {
+    IDirectInputDevice8W *dev = didev8_this(a[0]);
+    REFGUID prop = a[1] < 0x10000u ? (REFGUID)(uintptr_t)a[1] : (REFGUID)GP(a[1]);
+    (void)c;
+    _Static_assert(sizeof(DIPROPHEADER) == 16u && sizeof(DIPROPSTRING) == 0x218u, "DIPROP layout");
+    if (dev == NULL || a[2] == 0u) return (uint32_t)E_POINTER;
+    if (rd32(a[2]) < sizeof(DIPROPHEADER) || rd32(a[2] + 4u) != sizeof(DIPROPHEADER)) return (uint32_t)E_INVALIDARG;
+    return (uint32_t)IDirectInputDevice8_GetProperty(dev, prop, (LPDIPROPHEADER)PTR(a[2]));
+}
+SHIM(IDirectInputDevice8W_SetProperty) {
+    IDirectInputDevice8W *dev = didev8_this(a[0]);
+    REFGUID prop = a[1] < 0x10000u ? (REFGUID)(uintptr_t)a[1] : (REFGUID)GP(a[1]);
+    (void)c;
+    if (dev == NULL || a[2] == 0u) return (uint32_t)E_POINTER;
+    if (rd32(a[2]) < sizeof(DIPROPHEADER) || rd32(a[2] + 4u) != sizeof(DIPROPHEADER)) return (uint32_t)E_INVALIDARG;
+    return (uint32_t)IDirectInputDevice8_SetProperty(dev, prop, (LPCDIPROPHEADER)PTR(a[2]));
+}
+SHIM(IDirectInputDevice8W_Acquire) {
+    IDirectInputDevice8W *dev = didev8_this(a[0]);
+    (void)c;
+    return dev != NULL ? (uint32_t)IDirectInputDevice8_Acquire(dev) : (uint32_t)E_POINTER;
+}
+SHIM(IDirectInputDevice8W_Unacquire) {
+    IDirectInputDevice8W *dev = didev8_this(a[0]);
+    (void)c;
+    return dev != NULL ? (uint32_t)IDirectInputDevice8_Unacquire(dev) : (uint32_t)E_POINTER;
+}
+SHIM(IDirectInputDevice8W_GetDeviceState) {
+    IDirectInputDevice8W *dev = didev8_this(a[0]);
+    HRESULT hr;
+    (void)c;
+    if (dev == NULL) return (uint32_t)E_POINTER;
+    hr = IDirectInputDevice8_GetDeviceState(dev, a[1], PTR(a[2]));
+    if (g_input_n > 0u && a[2] != 0u) {
+        if (hr == (HRESULT)DIERR_INPUTLOST || hr == (HRESULT)DIERR_NOTACQUIRED) {
+            memset(GP(a[2]), 0, a[1]);
+            hr = DI_OK;
+        }
+        if (SUCCEEDED(hr) && (a[1] == 16u || a[1] == 20u)) {
+            ((uint8_t *)GP(a[2]))[12] = g_input_lbtn ? 0x80u : 0x00u;
+        }
+    }
+    return (uint32_t)hr;
+}
+SHIM(IDirectInputDevice8W_GetDeviceData) {
+    IDirectInputDevice8W *dev = didev8_this(a[0]);
+    DIDEVICEOBJECTDATA tmp[256];
+    DWORD cnt, i;
+    HRESULT hr;
+    (void)c;
+    if (dev == NULL || a[3] == 0u) return (uint32_t)E_POINTER;
+    cnt = rd32(a[3]);
+    if (a[2] == 0u) {
+        hr = IDirectInputDevice8_GetDeviceData(dev, sizeof(DIDEVICEOBJECTDATA), NULL, &cnt, a[4]);
+        wr32(a[3], (uint32_t)cnt);
+        return (uint32_t)hr;
+    }
+    if (a[1] < 16u) return (uint32_t)E_INVALIDARG;
+    if (cnt > 256u) cnt = 256u;
+    hr = IDirectInputDevice8_GetDeviceData(dev, sizeof(DIDEVICEOBJECTDATA), tmp, &cnt, a[4]);
+    wr32(a[3], (uint32_t)cnt);
+    if (SUCCEEDED(hr)) {
+        for (i = 0u; i < cnt; ++i) {
+            uint32_t dst = a[2] + i * a[1];
+            wr32(dst + 0u, tmp[i].dwOfs);
+            wr32(dst + 4u, tmp[i].dwData);
+            wr32(dst + 8u, tmp[i].dwTimeStamp);
+            wr32(dst + 12u, tmp[i].dwSequence);
+            if (a[1] >= 20u) wr32(dst + 16u, (uint32_t)tmp[i].uAppData);
+        }
+    }
+    return (uint32_t)hr;
+}
+SHIM(IDirectInputDevice8W_SetDataFormat) {
+    IDirectInputDevice8W *dev = didev8_this(a[0]);
+    uint32_t data_sz = a[1] != 0u ? rd32(a[1] + 12u) : 0u;
+    const DIDATAFORMAT *fmt;
+    (void)c;
+    if (dev == NULL || a[1] == 0u) return (uint32_t)E_POINTER;
+    fmt = data_sz == 256u ? &c_dfDIKeyboard : data_sz == 16u ? &c_dfDIMouse : data_sz == 20u ? &c_dfDIMouse2 : NULL;
+    if (fmt == NULL) {
+        stop("IDirectInputDevice8::SetDataFormat unsupported dwDataSize=%u", data_sz);
+        return (uint32_t)E_INVALIDARG;
+    }
+    return (uint32_t)IDirectInputDevice8_SetDataFormat(dev, fmt);
+}
+SHIM(IDirectInputDevice8W_SetCooperativeLevel) {
+    IDirectInputDevice8W *dev = didev8_this(a[0]);
+    DWORD flags = (a[2] & ~(DWORD)DISCL_EXCLUSIVE) | DISCL_NONEXCLUSIVE;
+    (void)c;
+    return dev != NULL ? (uint32_t)IDirectInputDevice8_SetCooperativeLevel(dev, (HWND)H(a[1]), flags)
+                       : (uint32_t)E_POINTER;
+}
+SHIM(IDirectInputDevice8W_Poll) {
+    IDirectInputDevice8W *dev = didev8_this(a[0]);
+    (void)c;
+    return dev != NULL ? (uint32_t)IDirectInputDevice8_Poll(dev) : (uint32_t)E_POINTER;
+}
+
 /* BSTR (OLEAUT32 ordinals 2, 4, 6, 7): byte length, then UTF-16 text and a terminator, in the guest heap. */
 static uint32_t bstr_alloc(const void *text, uint32_t chars) {
     uint32_t p = galloc(4u + 2u * chars + 2u, 1);
@@ -1133,6 +2730,7 @@ static struct {
     uint32_t object, id;
 } g_steam_callbacks[1024];
 static uint32_t g_steam_ncallbacks;
+static volatile long g_steam_ctx_counter = 1;
 
 SHIM(SteamAPI_RegisterCallback) {
     if (g_steam_ncallbacks == 1024u) {
@@ -1158,83 +2756,1342 @@ SHIM(SteamAPI_UnregisterCallback) {
     *GP(a[0] + 4u) &= (uint8_t)~1u;
     return 0u;
 }
+SHIM(SteamAPI_Init) { (void)c; (void)a; return 0u; }
+SHIM(SteamAPI_Shutdown) {
+    (void)c; (void)a;
+    _InterlockedIncrement(&g_steam_ctx_counter);
+    return 0u;
+}
+SHIM(SteamAPI_RunCallbacks) { (void)c; (void)a; return 0u; }
+SHIM(SteamAPI_GetHSteamPipe) { (void)c; (void)a; return 0u; }
+SHIM(SteamAPI_GetHSteamUser) { (void)c; (void)a; return 0u; }
+SHIM(SteamInternal_CreateInterface) { (void)c; (void)a; return 0u; }
+SHIM(SteamInternal_ContextInit) {
+    uint32_t p = a[0], ctx_ptr = p + 8u;
+    uint32_t cur = (uint32_t)g_steam_ctx_counter;
+    (void)c;
+    if (p != 0u && rd32(p + 4u) != cur) {
+        uint32_t fn;
+        wr32(p + 4u, cur);
+        fn = rd32(p);
+        if (fn != 0u) {
+            guest_call(fn, 1u, &ctx_ptr);
+        }
+    }
+    return ctx_ptr;
+}
+SHIM(SteamAPI_RegisterCallResult) { (void)c; (void)a; return 0u; }
+SHIM(SteamAPI_UnregisterCallResult) { (void)c; (void)a; return 0u; }
+SHIM(SteamGameServer_Shutdown) { (void)c; (void)a; return 0u; }
+SHIM(SteamGameServer_RunCallbacks) { (void)c; (void)a; return 0u; }
+SHIM(SteamGameServer_GetHSteamPipe) { (void)c; (void)a; return 0u; }
+SHIM(SteamGameServer_GetHSteamUser) { (void)c; (void)a; return 0u; }
+SHIM(SteamInternal_GameServer_Init) { (void)c; (void)a; return 0u; }
 
-/* ---- shims: ADVAPI32 (registry, read side) ----------------------------------------------- */
+/* ---- shims: offline OpenSSL (SSLEAY32 / LIBEAY32, cdecl) and Winsock (WS2_32, stdcall) ---- */
+
+SHIM(ret0) { (void)c; (void)a; return 0u; }
+SHIM(ret1) { (void)c; (void)a; return 1u; }
+SHIM(WSAStartup) {
+    (void)c;
+    if (a[1] != 0u) {
+        uint8_t *wsadata = GP(a[1]);
+        memset(wsadata, 0, 400u); /* 32-bit WSADATA is 0x190 bytes */
+        wr32(a[1], 0x02020202u);   /* wVersion = 2.2, wHighVersion = 2.2 */
+    }
+    return 0u;
+}
+SHIM(WSACleanup) { (void)c; (void)a; return 0u; }
+SHIM(WSAGetLastError) { (void)c; (void)a; return rd32(FS_BASE + TEB_LAST_ERROR); }
+SHIM(WSASetLastError) { (void)c; wr32(FS_BASE + TEB_LAST_ERROR, a[0]); return 0u; }
+SHIM(getaddrinfo) {
+    (void)c;
+    if (a[3] != 0u) wr32(a[3], 0u);
+    wr32(FS_BASE + TEB_LAST_ERROR, 11001u); /* WSAHOST_NOT_FOUND */
+    return 11001u;
+}
+SHIM(freeaddrinfo) { (void)c; (void)a; return 0u; }
+SHIM(gethostbyname) {
+    (void)c; (void)a;
+    wr32(FS_BASE + TEB_LAST_ERROR, 11001u); /* WSAHOST_NOT_FOUND */
+    return 0u;
+}
+SHIM(gethostname) {
+    (void)c;
+    if (a[0] == 0u || (int32_t)a[1] < 10) {
+        wr32(FS_BASE + TEB_LAST_ERROR, 10014u); /* WSAEFAULT */
+        return 0xffffffffu;
+    }
+    memcpy(GP(a[0]), "localhost", 10u);
+    return 0u;
+}
+SHIM(htonl) {
+    uint32_t v = a[0];
+    (void)c;
+    return (v >> 24) | ((v >> 8) & 0xff00u) | ((v << 8) & 0xff0000u) | (v << 24);
+}
+SHIM(htons) {
+    uint32_t v = a[0] & 0xffffu;
+    (void)c;
+    return ((v >> 8) & 0xffu) | ((v & 0xffu) << 8);
+}
+SHIM(inet_addr) {
+    const char *s = a[0] != 0u ? (const char *)GP(a[0]) : NULL;
+    uint32_t parts[4] = {0u, 0u, 0u, 0u};
+    int idx;
+    (void)c;
+    if (s == NULL || *s == '\0') return 0xffffffffu;
+    for (idx = 0; idx < 4; ++idx) {
+        uint32_t val = 0u;
+        int digits = 0;
+        while (*s >= '0' && *s <= '9') {
+            val = val * 10u + (uint32_t)(*s - '0');
+            if (val > 255u) return 0xffffffffu;
+            ++digits;
+            ++s;
+        }
+        if (digits == 0) return 0xffffffffu;
+        parts[idx] = val;
+        if (idx < 3) {
+            if (*s != '.') return 0xffffffffu;
+            ++s;
+        }
+    }
+    if (*s != '\0') return 0xffffffffu;
+    return parts[0] | (parts[1] << 8) | (parts[2] << 16) | (parts[3] << 24);
+}
+SHIM(socket) {
+    (void)c; (void)a;
+    wr32(FS_BASE + TEB_LAST_ERROR, 10050u); /* WSAENETDOWN */
+    return 0xffffffffu;                     /* INVALID_SOCKET */
+}
+SHIM(wsa_enotsock) {
+    (void)c; (void)a;
+    wr32(FS_BASE + TEB_LAST_ERROR, 10038u); /* WSAENOTSOCK */
+    return 0xffffffffu;                     /* SOCKET_ERROR */
+}
+
+/* ---- shims: USER32 windowing, display, input & GDI32, plus temp DXGI placeholder ------------ */
+
+#define H32(T, x) ((T)(intptr_t)(int32_t)(x))
+#define RES_STR(v) ((v) < 0x10000u ? (LPCWSTR)(uintptr_t)(v) : (LPCWSTR)GP(v))
+
+static struct {
+    int used;
+    wchar_t name[128];
+    uint32_t guest_wndproc;
+} g_wndclasses[64];
+
+static struct {
+    int used;
+    HWND hwnd;
+    uint32_t guest_wndproc;
+    uint32_t user_data;
+} g_windows[64];
+
+static __declspec(thread) uint32_t g_creating_wndproc, g_creating_param;
+
+static void win_set_class(const wchar_t *name, uint32_t proc) {
+    size_t i, empty = 64u;
+    if (name == NULL || (uintptr_t)name < 0x10000u) return;
+    EnterCriticalSection(&g_win_lock);
+    for (i = 0u; i < 64u; ++i) {
+        if (g_wndclasses[i].used && _wcsicmp(g_wndclasses[i].name, name) == 0) {
+            g_wndclasses[i].guest_wndproc = proc;
+            LeaveCriticalSection(&g_win_lock);
+            return;
+        }
+        if (!g_wndclasses[i].used && empty == 64u) empty = i;
+    }
+    if (empty < 64u) {
+        g_wndclasses[empty].used = 1;
+        wcsncpy(g_wndclasses[empty].name, name, 127u);
+        g_wndclasses[empty].name[127] = L'\0';
+        g_wndclasses[empty].guest_wndproc = proc;
+    }
+    LeaveCriticalSection(&g_win_lock);
+}
+
+static uint32_t win_find_class(const wchar_t *name) {
+    size_t i;
+    uint32_t proc = 0u;
+    if (name == NULL || (uintptr_t)name < 0x10000u) return 0u;
+    EnterCriticalSection(&g_win_lock);
+    for (i = 0u; i < 64u; ++i) {
+        if (g_wndclasses[i].used && _wcsicmp(g_wndclasses[i].name, name) == 0) {
+            proc = g_wndclasses[i].guest_wndproc;
+            break;
+        }
+    }
+    LeaveCriticalSection(&g_win_lock);
+    return proc;
+}
+
+static void win_remove_class(const wchar_t *name) {
+    size_t i;
+    if (name == NULL || (uintptr_t)name < 0x10000u) return;
+    EnterCriticalSection(&g_win_lock);
+    for (i = 0u; i < 64u; ++i) {
+        if (g_wndclasses[i].used && _wcsicmp(g_wndclasses[i].name, name) == 0) {
+            g_wndclasses[i].used = 0;
+            g_wndclasses[i].name[0] = L'\0';
+            g_wndclasses[i].guest_wndproc = 0u;
+        }
+    }
+    LeaveCriticalSection(&g_win_lock);
+}
+
+static uint32_t win_bind_hwnd(HWND hwnd, uint32_t default_proc) {
+    size_t i, empty = 64u;
+    uint32_t proc = 0u;
+    EnterCriticalSection(&g_win_lock);
+    for (i = 0u; i < 64u; ++i) {
+        if (g_windows[i].used && g_windows[i].hwnd == hwnd) {
+            if (g_windows[i].guest_wndproc == 0u && default_proc != 0u) {
+                g_windows[i].guest_wndproc = default_proc;
+            }
+            proc = g_windows[i].guest_wndproc;
+            LeaveCriticalSection(&g_win_lock);
+            return proc;
+        }
+        if (!g_windows[i].used && empty == 64u) empty = i;
+    }
+    if (default_proc != 0u && empty < 64u) {
+        g_windows[empty].used = 1;
+        g_windows[empty].hwnd = hwnd;
+        g_windows[empty].guest_wndproc = default_proc;
+        g_windows[empty].user_data = 0u;
+        proc = default_proc;
+    }
+    LeaveCriticalSection(&g_win_lock);
+    return proc;
+}
+
+static void win_unbind_hwnd(HWND hwnd) {
+    size_t i;
+    EnterCriticalSection(&g_win_lock);
+    for (i = 0u; i < 64u; ++i) {
+        if (g_windows[i].used && g_windows[i].hwnd == hwnd) {
+            g_windows[i].used = 0;
+            g_windows[i].hwnd = NULL;
+            g_windows[i].guest_wndproc = 0u;
+            g_windows[i].user_data = 0u;
+        }
+    }
+    LeaveCriticalSection(&g_win_lock);
+}
+
+static LRESULT CALLBACK host_wndproc_trampoline(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    uint32_t proc = win_bind_hwnd(hwnd, g_creating_wndproc);
+    uint32_t args[4];
+    int stopped;
+    if (proc == 0u || g_c == NULL || g_stopping != 0) {
+        if (msg == WM_NCDESTROY) win_unbind_hwnd(hwnd);
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+    /* Never forward host 64-bit pointer-bearing structs directly into 32-bit guest WndProc */
+    switch (msg) {
+    case WM_GETMINMAXINFO:
+    case WM_WINDOWPOSCHANGING:
+    case WM_WINDOWPOSCHANGED:
+    case WM_NCCALCSIZE:
+    case WM_STYLECHANGING:
+    case WM_STYLECHANGED:
+    case WM_GETTEXT:
+    case WM_SETTEXT:
+    case WM_COPYDATA:
+    case WM_DEVICECHANGE:
+    case WM_HELP:
+    case WM_SIZING:
+    case WM_MOVING:
+    case WM_DPICHANGED:
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    case WM_NCCREATE:
+    case WM_CREATE: {
+        const CREATESTRUCTW *cs = (const CREATESTRUCTW *)lp;
+        uint32_t saved_esp = g_c->r[LM_ESP];
+        uint32_t cs32 = (saved_esp - 64u) & ~0xfu;
+        LRESULT res;
+        g_c->r[LM_ESP] = cs32;
+        wr32(cs32 + 0u, g_creating_param);
+        wr32(cs32 + 4u, FAKE_EXE);
+        wr32(cs32 + 8u, (uint32_t)(uintptr_t)cs->hMenu);
+        wr32(cs32 + 12u, (uint32_t)(uintptr_t)cs->hwndParent);
+        wr32(cs32 + 16u, (uint32_t)cs->cy);
+        wr32(cs32 + 20u, (uint32_t)cs->cx);
+        wr32(cs32 + 24u, (uint32_t)cs->y);
+        wr32(cs32 + 28u, (uint32_t)cs->x);
+        wr32(cs32 + 32u, (uint32_t)cs->style);
+        wr32(cs32 + 36u, 0u);
+        wr32(cs32 + 40u, 0u);
+        wr32(cs32 + 44u, (uint32_t)cs->dwExStyle);
+        args[0] = (uint32_t)(uintptr_t)hwnd;
+        args[1] = msg;
+        args[2] = (uint32_t)wp;
+        args[3] = cs32;
+        stopped = guest_call(proc, 4u, args);
+        res = stopped ? (LRESULT)0 : (LRESULT)(int32_t)g_c->r[LM_EAX];
+        if (!stopped) g_c->r[LM_ESP] = saved_esp;
+        return res;
+    }
+    default:
+        args[0] = (uint32_t)(uintptr_t)hwnd;
+        args[1] = msg;
+        args[2] = (uint32_t)wp;
+        args[3] = (uint32_t)lp;
+        stopped = guest_call(proc, 4u, args);
+        if (msg == WM_NCDESTROY) win_unbind_hwnd(hwnd);
+        return stopped ? (LRESULT)0 : (LRESULT)(int32_t)g_c->r[LM_EAX];
+    }
+}
+
+static void read_msg32(uint32_t src, MSG *m) {
+    m->hwnd = H32(HWND, rd32(src + 0u));
+    m->message = rd32(src + 4u);
+    m->wParam = (WPARAM)rd32(src + 8u);
+    m->lParam = (LPARAM)(int32_t)rd32(src + 12u);
+    m->time = rd32(src + 16u);
+    m->pt.x = (LONG)(int32_t)rd32(src + 20u);
+    m->pt.y = (LONG)(int32_t)rd32(src + 24u);
+}
+
+SHIM(RegisterClassW) {
+    WNDCLASSEXW wc;
+    uint32_t w = a[0], proc, menu_p, cls_p;
+    ATOM r;
+    (void)c;
+    if (w == 0u) return 0u;
+    memset(&wc, 0, sizeof wc);
+    wc.cbSize = sizeof wc;
+    wc.style = rd32(w + 0u);
+    proc = rd32(w + 4u);
+    wc.lpfnWndProc = host_wndproc_trampoline;
+    wc.cbClsExtra = (int)rd32(w + 8u);
+    wc.cbWndExtra = (int)rd32(w + 12u);
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.hIcon = H32(HICON, rd32(w + 20u));
+    wc.hCursor = H32(HCURSOR, rd32(w + 24u));
+    wc.hbrBackground = H32(HBRUSH, rd32(w + 28u));
+    menu_p = rd32(w + 32u);
+    cls_p = rd32(w + 36u);
+    wc.lpszMenuName = menu_p != 0u ? RES_STR(menu_p) : NULL;
+    wc.lpszClassName = cls_p != 0u ? RES_STR(cls_p) : NULL;
+    win_set_class(wc.lpszClassName, proc);
+    r = RegisterClassExW(&wc);
+    LAST_ERROR();
+    return (uint32_t)r;
+}
+
+SHIM(RegisterClassExW) {
+    WNDCLASSEXW wc;
+    uint32_t w = a[0], proc, menu_p, cls_p;
+    ATOM r;
+    (void)c;
+    if (w == 0u) return 0u;
+    memset(&wc, 0, sizeof wc);
+    wc.cbSize = sizeof wc;
+    wc.style = rd32(w + 4u);
+    proc = rd32(w + 8u);
+    wc.lpfnWndProc = host_wndproc_trampoline;
+    wc.cbClsExtra = (int)rd32(w + 12u);
+    wc.cbWndExtra = (int)rd32(w + 16u);
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.hIcon = H32(HICON, rd32(w + 24u));
+    wc.hCursor = H32(HCURSOR, rd32(w + 28u));
+    wc.hbrBackground = H32(HBRUSH, rd32(w + 32u));
+    menu_p = rd32(w + 36u);
+    cls_p = rd32(w + 40u);
+    wc.lpszMenuName = menu_p != 0u ? RES_STR(menu_p) : NULL;
+    wc.lpszClassName = cls_p != 0u ? RES_STR(cls_p) : NULL;
+    wc.hIconSm = H32(HICON, rd32(w + 44u));
+    win_set_class(wc.lpszClassName, proc);
+    r = RegisterClassExW(&wc);
+    LAST_ERROR();
+    return (uint32_t)r;
+}
+
+SHIM(UnregisterClassW) {
+    LPCWSTR cls = a[0] != 0u ? RES_STR(a[0]) : NULL;
+    BOOL ok;
+    (void)c;
+    ok = UnregisterClassW(cls, GetModuleHandleW(NULL));
+    LAST_ERROR();
+    if (ok) win_remove_class(cls);
+    return (uint32_t)ok;
+}
+
+SHIM(CreateWindowExW) {
+    LPCWSTR cls = a[1] != 0u ? RES_STR(a[1]) : NULL;
+    LPCWSTR title = a[2] != 0u ? (LPCWSTR)GP(a[2]) : NULL;
+    uint32_t proc = win_find_class(cls);
+    uint32_t prev_proc = g_creating_wndproc, prev_param = g_creating_param;
+    HWND hwnd;
+    (void)c;
+    g_creating_wndproc = proc;
+    g_creating_param = a[11];
+    hwnd = CreateWindowExW(
+        a[0], cls, title, a[3],
+        (int)(int32_t)a[4], (int)(int32_t)a[5], (int)(int32_t)a[6], (int)(int32_t)a[7],
+        H32(HWND, a[8]), H32(HMENU, a[9]), GetModuleHandleW(NULL), NULL);
+    LAST_ERROR();
+    g_creating_wndproc = prev_proc;
+    g_creating_param = prev_param;
+    if (hwnd != NULL && g_main_hwnd == NULL) {
+        g_main_hwnd = hwnd;
+    }
+    if (hwnd != NULL && proc != 0u) {
+        win_bind_hwnd(hwnd, proc);
+    }
+    return (uint32_t)(uintptr_t)hwnd;
+}
+
+SHIM(DestroyWindow) {
+    HWND hwnd = H32(HWND, a[0]);
+    BOOL ok;
+    (void)c;
+    ok = DestroyWindow(hwnd);
+    LAST_ERROR();
+    if (ok) {
+        if (hwnd == g_main_hwnd) g_main_hwnd = NULL;
+        win_unbind_hwnd(hwnd);
+    }
+    return (uint32_t)ok;
+}
+
+SHIM(DefWindowProcW) {
+    (void)c;
+    if (a[1] == WM_NCCREATE) return 1u;
+    if (a[1] == WM_CREATE) return 0u;
+    return (uint32_t)DefWindowProcW(H32(HWND, a[0]), a[1], (WPARAM)a[2], (LPARAM)(int32_t)a[3]);
+}
+
+SHIM(CallWindowProcW) {
+    uint32_t fn = a[0];
+    (void)c;
+    if (fn >= LM_IMAGE_BASE && fn < LM_IMAGE_BASE + g_image_size) {
+        uint32_t args[4] = {a[1], a[2], a[3], a[4]};
+        int stopped = guest_call(fn, 4u, args);
+        return stopped ? 0u : g_c->r[LM_EAX];
+    }
+    if (a[2] == WM_NCCREATE) return 1u;
+    if (a[2] == WM_CREATE) return 0u;
+    return (uint32_t)DefWindowProcW(H32(HWND, a[1]), a[2], (WPARAM)a[3], (LPARAM)(int32_t)a[4]);
+}
+
+SHIM(ShowWindow) { (void)c; return (uint32_t)ShowWindow(H32(HWND, a[0]), (int)(int32_t)a[1]); }
+SHIM(UpdateWindow) { (void)c; return (uint32_t)UpdateWindow(H32(HWND, a[0])); }
+SHIM(MoveWindow) {
+    BOOL ok = MoveWindow(H32(HWND, a[0]), (int)(int32_t)a[1], (int)(int32_t)a[2],
+                         (int)(int32_t)a[3], (int)(int32_t)a[4], (BOOL)a[5]);
+    (void)c; LAST_ERROR(); return (uint32_t)ok;
+}
+SHIM(SetWindowPos) {
+    BOOL ok = SetWindowPos(H32(HWND, a[0]), H32(HWND, a[1]), (int)(int32_t)a[2],
+                           (int)(int32_t)a[3], (int)(int32_t)a[4], (int)(int32_t)a[5], a[6]);
+    (void)c; LAST_ERROR(); return (uint32_t)ok;
+}
+SHIM(GetWindowRect) {
+    BOOL ok = GetWindowRect(H32(HWND, a[0]), (LPRECT)PTR(a[1]));
+    (void)c; LAST_ERROR(); return (uint32_t)ok;
+}
+SHIM(GetClientRect) {
+    BOOL ok = GetClientRect(H32(HWND, a[0]), (LPRECT)PTR(a[1]));
+    (void)c; LAST_ERROR(); return (uint32_t)ok;
+}
+SHIM(AdjustWindowRect) {
+    BOOL ok = AdjustWindowRect((LPRECT)PTR(a[0]), a[1], (BOOL)a[2]);
+    (void)c; LAST_ERROR(); return (uint32_t)ok;
+}
+SHIM(GetWindowPlacement) {
+    BOOL ok = GetWindowPlacement(H32(HWND, a[0]), (WINDOWPLACEMENT *)PTR(a[1]));
+    (void)c; LAST_ERROR(); return (uint32_t)ok;
+}
+SHIM(SetWindowPlacement) {
+    BOOL ok = SetWindowPlacement(H32(HWND, a[0]), (const WINDOWPLACEMENT *)PTR(a[1]));
+    (void)c; LAST_ERROR(); return (uint32_t)ok;
+}
+SHIM(GetWindowInfo) {
+    BOOL ok = GetWindowInfo(H32(HWND, a[0]), (PWINDOWINFO)PTR(a[1]));
+    (void)c; LAST_ERROR(); return (uint32_t)ok;
+}
+SHIM(IsWindow) { (void)c; return (uint32_t)IsWindow(H32(HWND, a[0])); }
+SHIM(IsWindowVisible) { (void)c; return (uint32_t)IsWindowVisible(H32(HWND, a[0])); }
+SHIM(IsIconic) { (void)c; return (uint32_t)IsIconic(H32(HWND, a[0])); }
+SHIM(GetDesktopWindow) { (void)c; (void)a; return (uint32_t)(uintptr_t)GetDesktopWindow(); }
+SHIM(GetActiveWindow) {
+    (void)c; (void)a;
+    if (g_input_n > 0u && g_main_hwnd != NULL) return (uint32_t)(uintptr_t)g_main_hwnd;
+    return (uint32_t)(uintptr_t)GetActiveWindow();
+}
+SHIM(GetForegroundWindow) {
+    (void)c; (void)a;
+    if (g_input_n > 0u && g_main_hwnd != NULL) return (uint32_t)(uintptr_t)g_main_hwnd;
+    return (uint32_t)(uintptr_t)GetForegroundWindow();
+}
+SHIM(GetFocus) {
+    (void)c; (void)a;
+    if (g_input_n > 0u && g_main_hwnd != NULL) return (uint32_t)(uintptr_t)g_main_hwnd;
+    return (uint32_t)(uintptr_t)GetFocus();
+}
+SHIM(SetFocus) {
+    HWND prev = SetFocus(H32(HWND, a[0]));
+    (void)c; LAST_ERROR(); return (uint32_t)(uintptr_t)prev;
+}
+SHIM(BringWindowToTop) {
+    BOOL ok = BringWindowToTop(H32(HWND, a[0]));
+    (void)c; LAST_ERROR(); return (uint32_t)ok;
+}
+SHIM(GetWindowThreadProcessId) {
+    DWORD pid = 0u, tid = GetWindowThreadProcessId(H32(HWND, a[0]), a[1] != 0u ? &pid : NULL);
+    (void)c;
+    if (a[1] != 0u) wr32(a[1], (uint32_t)pid);
+    return (uint32_t)tid;
+}
+SHIM(GetWindowTextW) {
+    int r = GetWindowTextW(H32(HWND, a[0]), (LPWSTR)PTR(a[1]), (int)(int32_t)a[2]);
+    (void)c; LAST_ERROR(); return (uint32_t)r;
+}
+SHIM(GetWindowTextLengthW) {
+    int r = GetWindowTextLengthW(H32(HWND, a[0]));
+    (void)c; LAST_ERROR(); return (uint32_t)r;
+}
+SHIM(InvalidateRect) {
+    BOOL ok = InvalidateRect(H32(HWND, a[0]), (const RECT *)PTR(a[1]), (BOOL)a[2]);
+    (void)c; LAST_ERROR(); return (uint32_t)ok;
+}
+SHIM(GetDC) {
+    HDC dc = GetDC(H32(HWND, a[0]));
+    (void)c; LAST_ERROR(); return (uint32_t)(uintptr_t)dc;
+}
+SHIM(ReleaseDC) {
+    int r = ReleaseDC(H32(HWND, a[0]), H32(HDC, a[1]));
+    (void)c; return (uint32_t)r;
+}
+SHIM(ScreenToClient) {
+    BOOL ok = ScreenToClient(H32(HWND, a[0]), (LPPOINT)PTR(a[1]));
+    (void)c; LAST_ERROR(); return (uint32_t)ok;
+}
+SHIM(GetMenu) { (void)c; return (uint32_t)(uintptr_t)GetMenu(H32(HWND, a[0])); }
+SHIM(SetMenu) {
+    BOOL ok = SetMenu(H32(HWND, a[0]), H32(HMENU, a[1]));
+    (void)c; LAST_ERROR(); return (uint32_t)ok;
+}
+SHIM(DestroyMenu) {
+    BOOL ok = DestroyMenu(H32(HMENU, a[0]));
+    (void)c; LAST_ERROR(); return (uint32_t)ok;
+}
+
+#define GWL32_WNDPROC   (-4)
+#define GWL32_HINSTANCE (-6)
+#define GWL32_USERDATA  (-21)
+
+SHIM(GetWindowLongW) {
+    HWND hwnd = H32(HWND, a[0]);
+    int idx = (int)(int32_t)a[1];
+    size_t i;
+    (void)c;
+    if (idx == GWL32_HINSTANCE) return FAKE_EXE;
+    if (idx == GWL32_WNDPROC || idx == GWL32_USERDATA) {
+        uint32_t val = 0u;
+        EnterCriticalSection(&g_win_lock);
+        for (i = 0u; i < 64u; ++i) {
+            if (g_windows[i].used && g_windows[i].hwnd == hwnd) {
+                val = idx == GWL32_WNDPROC ? g_windows[i].guest_wndproc : g_windows[i].user_data;
+                break;
+            }
+        }
+        LeaveCriticalSection(&g_win_lock);
+        return val;
+    }
+    {
+        LONG r = GetWindowLongW(hwnd, idx);
+        LAST_ERROR();
+        return (uint32_t)r;
+    }
+}
+
+SHIM(SetWindowLongW) {
+    HWND hwnd = H32(HWND, a[0]);
+    int idx = (int)(int32_t)a[1];
+    size_t i, empty = 64u;
+    (void)c;
+    if (idx == GWL32_HINSTANCE) return FAKE_EXE;
+    if (idx == GWL32_WNDPROC || idx == GWL32_USERDATA) {
+        uint32_t prev = 0u;
+        EnterCriticalSection(&g_win_lock);
+        for (i = 0u; i < 64u; ++i) {
+            if (g_windows[i].used && g_windows[i].hwnd == hwnd) {
+                if (idx == GWL32_WNDPROC) {
+                    prev = g_windows[i].guest_wndproc;
+                    g_windows[i].guest_wndproc = a[2];
+                } else {
+                    prev = g_windows[i].user_data;
+                    g_windows[i].user_data = a[2];
+                }
+                LeaveCriticalSection(&g_win_lock);
+                return prev;
+            }
+            if (!g_windows[i].used && empty == 64u) empty = i;
+        }
+        if (empty < 64u) {
+            g_windows[empty].used = 1;
+            g_windows[empty].hwnd = hwnd;
+            g_windows[empty].guest_wndproc = idx == GWL32_WNDPROC ? a[2] : 0u;
+            g_windows[empty].user_data = idx == GWL32_USERDATA ? a[2] : 0u;
+        }
+        LeaveCriticalSection(&g_win_lock);
+        return 0u;
+    }
+    {
+        LONG r = SetWindowLongW(hwnd, idx, (LONG)a[2]);
+        LAST_ERROR();
+        return (uint32_t)r;
+    }
+}
+
+SHIM(BeginPaint) {
+    PAINTSTRUCT ps;
+    HDC hdc = BeginPaint(H32(HWND, a[0]), &ps);
+    (void)c; LAST_ERROR();
+    if (a[1] != 0u) {
+        uint32_t dst = a[1];
+        wr32(dst + 0u, (uint32_t)(uintptr_t)ps.hdc);
+        wr32(dst + 4u, (uint32_t)ps.fErase);
+        wr32(dst + 8u, (uint32_t)ps.rcPaint.left);
+        wr32(dst + 12u, (uint32_t)ps.rcPaint.top);
+        wr32(dst + 16u, (uint32_t)ps.rcPaint.right);
+        wr32(dst + 20u, (uint32_t)ps.rcPaint.bottom);
+        wr32(dst + 24u, (uint32_t)ps.fRestore);
+        wr32(dst + 28u, (uint32_t)ps.fIncUpdate);
+        memcpy(GP(dst + 32u), ps.rgbReserved, 32u);
+    }
+    return (uint32_t)(uintptr_t)hdc;
+}
+
+SHIM(EndPaint) {
+    PAINTSTRUCT ps;
+    (void)c;
+    memset(&ps, 0, sizeof ps);
+    if (a[1] != 0u) {
+        uint32_t src = a[1];
+        ps.hdc = H32(HDC, rd32(src + 0u));
+        ps.fErase = (BOOL)rd32(src + 4u);
+        ps.rcPaint.left = (LONG)(int32_t)rd32(src + 8u);
+        ps.rcPaint.top = (LONG)(int32_t)rd32(src + 12u);
+        ps.rcPaint.right = (LONG)(int32_t)rd32(src + 16u);
+        ps.rcPaint.bottom = (LONG)(int32_t)rd32(src + 20u);
+        ps.fRestore = (BOOL)rd32(src + 24u);
+        ps.fIncUpdate = (BOOL)rd32(src + 28u);
+        memcpy(ps.rgbReserved, GP(src + 32u), 32u);
+    }
+    return (uint32_t)EndPaint(H32(HWND, a[0]), &ps);
+}
+
+SHIM(GetMessageW) {
+    HWND hwnd = a[1] != 0u ? H32(HWND, a[1]) : NULL;
+    MSG m;
+    (void)c;
+    for (;;) {
+        DWORD w;
+        if (g_stopping != 0) return 0u;
+        if (PeekMessageW(&m, hwnd, a[2], a[3], PM_REMOVE)) {
+            if (a[0] != 0u) write_msg32(a[0], &m);
+            return m.message != WM_QUIT ? 1u : 0u;
+        }
+        w = MsgWaitForMultipleObjectsEx(1u, &g_stop_event, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        if (w == WAIT_OBJECT_0 || g_stopping != 0) return 0u;
+        if (w == WAIT_FAILED) {
+            LAST_ERROR();
+            return 0xffffffffu;
+        }
+    }
+}
+
+SHIM(TranslateMessage) {
+    MSG m;
+    (void)c;
+    if (a[0] == 0u) return 0u;
+    read_msg32(a[0], &m);
+    return (uint32_t)TranslateMessage(&m);
+}
+
+static struct {
+    int used;
+    HWND hwnd;
+    UINT_PTR id;
+    uint32_t guest_cb;
+} g_timers[64];
+
+static int timer_find(HWND hwnd, UINT_PTR id, uint32_t *cb_out) {
+    size_t i;
+    int found = 0;
+    EnterCriticalSection(&g_win_lock);
+    for (i = 0u; i < 64u; ++i) {
+        if (g_timers[i].used && g_timers[i].hwnd == hwnd && g_timers[i].id == id) {
+            *cb_out = g_timers[i].guest_cb;
+            found = 1;
+            break;
+        }
+    }
+    LeaveCriticalSection(&g_win_lock);
+    return found;
+}
+
+static void timer_set_cb(HWND hwnd, UINT_PTR id, uint32_t cb) {
+    size_t i, empty = 64u;
+    EnterCriticalSection(&g_win_lock);
+    for (i = 0u; i < 64u; ++i) {
+        if (g_timers[i].used && g_timers[i].hwnd == hwnd && g_timers[i].id == id) {
+            g_timers[i].guest_cb = cb;
+            LeaveCriticalSection(&g_win_lock);
+            return;
+        }
+        if (!g_timers[i].used && empty == 64u) empty = i;
+    }
+    if (empty < 64u) {
+        g_timers[empty].used = 1;
+        g_timers[empty].hwnd = hwnd;
+        g_timers[empty].id = id;
+        g_timers[empty].guest_cb = cb;
+    }
+    LeaveCriticalSection(&g_win_lock);
+}
+
+static void timer_clear(HWND hwnd, UINT_PTR id) {
+    size_t i;
+    EnterCriticalSection(&g_win_lock);
+    for (i = 0u; i < 64u; ++i) {
+        if (g_timers[i].used && g_timers[i].hwnd == hwnd && g_timers[i].id == id) {
+            g_timers[i].used = 0;
+            g_timers[i].hwnd = NULL;
+            g_timers[i].id = 0u;
+            g_timers[i].guest_cb = 0u;
+        }
+    }
+    LeaveCriticalSection(&g_win_lock);
+}
+
+static VOID CALLBACK host_timerproc_trampoline(HWND hwnd, UINT msg, UINT_PTR id, DWORD time) {
+    uint32_t cb = 0u;
+    if (g_c == NULL || g_stopping != 0) return;
+    if (timer_find(hwnd, id, &cb) && cb != 0u) {
+        uint32_t args[4] = {(uint32_t)(uintptr_t)hwnd, msg, (uint32_t)id, time};
+        guest_call(cb, 4u, args);
+    }
+}
+
+SHIM(DispatchMessageW) {
+    MSG m;
+    (void)c;
+    if (a[0] == 0u) return 0u;
+    read_msg32(a[0], &m);
+    if (m.message == WM_TIMER) {
+        uint32_t cb = 0u;
+        if (timer_find(m.hwnd, m.wParam, &cb) && cb != 0u) {
+            uint32_t args[4] = {(uint32_t)(uintptr_t)m.hwnd, m.message, (uint32_t)m.wParam, m.time};
+            int stopped = guest_call(cb, 4u, args);
+            return stopped ? 0u : g_c->r[LM_EAX];
+        }
+    }
+    return (uint32_t)DispatchMessageW(&m);
+}
+
+SHIM(SendMessageW) {
+    (void)c;
+    if (a[1] == WM_GETTEXT || a[1] == WM_SETTEXT) return 0u;
+    return (uint32_t)SendMessageW(H32(HWND, a[0]), a[1], (WPARAM)a[2], (LPARAM)(int32_t)a[3]);
+}
+SHIM(PostQuitMessage) { (void)c; PostQuitMessage((int)(int32_t)a[0]); return 0u; }
+SHIM(GetMessageExtraInfo) { (void)c; (void)a; return (uint32_t)GetMessageExtraInfo(); }
+SHIM(SetTimer) {
+    HWND hwnd = a[0] != 0u ? H32(HWND, a[0]) : NULL;
+    UINT_PTR r;
+    (void)c;
+    r = SetTimer(hwnd, (UINT_PTR)a[1], a[2], a[3] != 0u ? host_timerproc_trampoline : NULL);
+    LAST_ERROR();
+    if (r != 0u && a[3] != 0u) {
+        timer_set_cb(hwnd, hwnd != NULL ? (UINT_PTR)a[1] : r, a[3]);
+    }
+    return (uint32_t)r;
+}
+SHIM(KillTimer) {
+    HWND hwnd = a[0] != 0u ? H32(HWND, a[0]) : NULL;
+    BOOL ok = KillTimer(hwnd, (UINT_PTR)a[1]);
+    (void)c; LAST_ERROR();
+    if (ok) timer_clear(hwnd, (UINT_PTR)a[1]);
+    return (uint32_t)ok;
+}
+
+SHIM(EnumDisplayDevicesW) {
+    BOOL ok = EnumDisplayDevicesW(PTR(a[0]), a[1], (PDISPLAY_DEVICEW)PTR(a[2]), a[3]);
+    (void)c; LAST_ERROR(); return (uint32_t)ok;
+}
+SHIM(EnumDisplaySettingsW) {
+    BOOL ok = EnumDisplaySettingsW(PTR(a[0]), a[1], (DEVMODEW *)PTR(a[2]));
+    (void)c; LAST_ERROR(); return (uint32_t)ok;
+}
+SHIM(ChangeDisplaySettingsW) {
+    (void)c; (void)a;
+    return DISP_CHANGE_SUCCESSFUL; /* do not mutate host display resolution */
+}
+SHIM(GetSystemMetrics) { (void)c; return (uint32_t)GetSystemMetrics((int)(int32_t)a[0]); }
+SHIM(MonitorFromPoint) {
+    POINT pt = {(LONG)(int32_t)a[0], (LONG)(int32_t)a[1]};
+    (void)c;
+    return (uint32_t)(uintptr_t)MonitorFromPoint(pt, a[2]);
+}
+SHIM(MonitorFromRect) {
+    (void)c;
+    return (uint32_t)(uintptr_t)MonitorFromRect((LPCRECT)PTR(a[0]), a[1]);
+}
+SHIM(GetMonitorInfoW) {
+    BOOL ok = GetMonitorInfoW(H32(HMONITOR, a[0]), (LPMONITORINFO)PTR(a[1]));
+    (void)c; LAST_ERROR(); return (uint32_t)ok;
+}
+SHIM(RegisterDeviceNotificationW) {
+    (void)c;
+    (void)a;
+    wr32(FS_BASE + TEB_LAST_ERROR, ERROR_SERVICE_NOT_ACTIVE);
+    return 0u;
+}
+SHIM(UnregisterDeviceNotification) {
+    (void)c;
+    return a[0] != 0u ? 1u : 0u;
+}
+
+SHIM(LoadIconW) {
+    HMODULE hm = a[0] != 0u ? res_module(a[0]) : NULL;
+    HICON hi = LoadIconW(hm, RES_STR(a[1]));
+    (void)c; LAST_ERROR(); return (uint32_t)(uintptr_t)hi;
+}
+SHIM(LoadCursorW) {
+    HMODULE hm = a[0] != 0u ? res_module(a[0]) : NULL;
+    HCURSOR hc = LoadCursorW(hm, RES_STR(a[1]));
+    (void)c; LAST_ERROR(); return (uint32_t)(uintptr_t)hc;
+}
+SHIM(LoadCursorFromFileA) {
+    HCURSOR hc = LoadCursorFromFileA((LPCSTR)PTR(a[0]));
+    (void)c; LAST_ERROR(); return (uint32_t)(uintptr_t)hc;
+}
+SHIM(LoadImageA) {
+    HINSTANCE hi = a[0] != 0u ? res_module(a[0]) : NULL;
+    LPCSTR name = a[1] < 0x10000u ? (LPCSTR)(uintptr_t)a[1] : (LPCSTR)PTR(a[1]);
+    HANDLE h = LoadImageA(hi, name, a[2], (int)(int32_t)a[3], (int)(int32_t)a[4], a[5]);
+    (void)c; LAST_ERROR(); return (uint32_t)(uintptr_t)h;
+}
+SHIM(SetCursor) { (void)c; return (uint32_t)(uintptr_t)SetCursor(H32(HCURSOR, a[0])); }
+SHIM(ShowCursor) { (void)c; return (uint32_t)ShowCursor((BOOL)a[0]); }
+SHIM(DestroyCursor) {
+    BOOL ok = DestroyCursor(H32(HCURSOR, a[0]));
+    (void)c; LAST_ERROR(); return (uint32_t)ok;
+}
+SHIM(GetCursorPos) {
+    if (g_input_n > 0u && g_main_hwnd != NULL && a[0] != 0u) {
+        POINT pt = {g_input_x, g_input_y};
+        ClientToScreen(g_main_hwnd, &pt);
+        wr32(a[0] + 0u, (uint32_t)pt.x);
+        wr32(a[0] + 4u, (uint32_t)pt.y);
+        return 1u;
+    }
+    {
+        BOOL ok = GetCursorPos((LPPOINT)PTR(a[0]));
+        (void)c; LAST_ERROR(); return (uint32_t)ok;
+    }
+}
+SHIM(SetCursorPos) { (void)c; (void)a; return 1u; /* do not hijack host pointer */ }
+SHIM(GetAsyncKeyState) { (void)c; return (uint32_t)(uint16_t)GetAsyncKeyState((int)(int32_t)a[0]); }
+SHIM(GetKeyboardLayout) { (void)c; return (uint32_t)(uintptr_t)GetKeyboardLayout(a[0]); }
+SHIM(GetKeyboardState) {
+    BOOL ok = GetKeyboardState((PBYTE)PTR(a[0]));
+    (void)c; LAST_ERROR(); return (uint32_t)ok;
+}
+SHIM(SetKeyboardState) {
+    BOOL ok = SetKeyboardState((LPBYTE)PTR(a[0]));
+    (void)c; LAST_ERROR(); return (uint32_t)ok;
+}
+SHIM(TrackMouseEvent) {
+    TRACKMOUSEEVENT tme;
+    BOOL ok;
+    (void)c;
+    if (a[0] == 0u) return 0u;
+    tme.cbSize = sizeof tme;
+    tme.dwFlags = rd32(a[0] + 4u);
+    tme.hwndTrack = H32(HWND, rd32(a[0] + 8u));
+    tme.dwHoverTime = rd32(a[0] + 12u);
+    ok = TrackMouseEvent(&tme);
+    LAST_ERROR();
+    return (uint32_t)ok;
+}
+
+/* ---- GDI32 ---- */
+
+SHIM(GetStockObject) { (void)c; return (uint32_t)(uintptr_t)GetStockObject((int)(int32_t)a[0]); }
+SHIM(DeleteObject) { (void)c; return (uint32_t)DeleteObject(H32(HGDIOBJ, a[0])); }
+SHIM(SelectObject) { (void)c; return (uint32_t)(uintptr_t)SelectObject(H32(HDC, a[0]), H32(HGDIOBJ, a[1])); }
+SHIM(CreateCompatibleDC) { (void)c; return (uint32_t)(uintptr_t)CreateCompatibleDC(H32(HDC, a[0])); }
+SHIM(CreateDCW) {
+    (void)c;
+    return (uint32_t)(uintptr_t)CreateDCW(PTR(a[0]), PTR(a[1]), PTR(a[2]), PTR(a[3]));
+}
+SHIM(DeleteDC) { (void)c; return (uint32_t)DeleteDC(H32(HDC, a[0])); }
+SHIM(CreateFontW) {
+    HFONT f = CreateFontW(
+        (int)(int32_t)a[0], (int)(int32_t)a[1], (int)(int32_t)a[2], (int)(int32_t)a[3],
+        (int)(int32_t)a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], PTR(a[13]));
+    (void)c; LAST_ERROR(); return (uint32_t)(uintptr_t)f;
+}
+SHIM(SetBkMode) { (void)c; return (uint32_t)SetBkMode(H32(HDC, a[0]), (int)(int32_t)a[1]); }
+SHIM(SetTextColor) { (void)c; return (uint32_t)SetTextColor(H32(HDC, a[0]), (COLORREF)a[1]); }
+SHIM(GetTextExtentPoint32W) {
+    BOOL ok = GetTextExtentPoint32W(H32(HDC, a[0]), PTR(a[1]), (int)(int32_t)a[2], (LPSIZE)PTR(a[3]));
+    (void)c; LAST_ERROR(); return (uint32_t)ok;
+}
+SHIM(BitBlt) {
+    BOOL ok = BitBlt(H32(HDC, a[0]), (int)(int32_t)a[1], (int)(int32_t)a[2],
+                     (int)(int32_t)a[3], (int)(int32_t)a[4],
+                     H32(HDC, a[5]), (int)(int32_t)a[6], (int)(int32_t)a[7], a[8]);
+    (void)c; LAST_ERROR(); return (uint32_t)ok;
+}
+SHIM(AddFontMemResourceEx) {
+    DWORD nfonts = 0u;
+    HANDLE h = AddFontMemResourceEx(PTR(a[0]), a[1], PTR(a[2]), &nfonts);
+    (void)c; LAST_ERROR();
+    if (a[3] != 0u) wr32(a[3], (uint32_t)nfonts);
+    return (uint32_t)(uintptr_t)h;
+}
+SHIM(RemoveFontMemResourceEx) {
+    BOOL ok = RemoveFontMemResourceEx(H(a[0]));
+    (void)c; LAST_ERROR(); return (uint32_t)ok;
+}
+
+/* ---- Setupapi.dll & remaining WINMM.dll audio mixer queries ---- */
+SHIM(SetupDiGetClassDevsW) {
+    (void)c; (void)a;
+    wr32(FS_BASE + TEB_LAST_ERROR, ERROR_NO_MORE_ITEMS);
+    return 0xffffffffu; /* INVALID_HANDLE_VALUE */
+}
+SHIM(ret_mmsys_baddev) {
+    (void)c; (void)a;
+    return 2u; /* MMSYSERR_BADDEVICEID */
+}
+SHIM(ret_nt_unsuccessful) {
+    (void)c; (void)a;
+    return 0xc0000001u; /* STATUS_UNSUCCESSFUL */
+}
+
+/* ---- shims: ADVAPI32 (registry, read side + sandboxed no-op writes) -------------------------- */
 
 #define HK(x) ((HKEY)(intptr_t)(int32_t)(x))
+#define FAKE_REG_KEY 0x70f00001u
 SHIM(RegOpenKeyExW) {
     HKEY key = NULL;
-    LSTATUS r = RegOpenKeyExW(HK(a[0]), PTR(a[1]), a[2], a[3], &key);
-    wr32(a[4], (uint32_t)(uintptr_t)key);
+    LSTATUS r = RegOpenKeyExW(HK(a[0]), PTR(a[1]), a[2], KEY_READ, &key);
+    if (a[4] != 0u) wr32(a[4], (uint32_t)(uintptr_t)key);
     return (uint32_t)r;
 }
 SHIM(RegOpenKeyExA) {
     HKEY key = NULL;
-    LSTATUS r = RegOpenKeyExA(HK(a[0]), PTR(a[1]), a[2], a[3], &key);
-    wr32(a[4], (uint32_t)(uintptr_t)key);
+    LSTATUS r = RegOpenKeyExA(HK(a[0]), PTR(a[1]), a[2], KEY_READ, &key);
+    if (a[4] != 0u) wr32(a[4], (uint32_t)(uintptr_t)key);
     return (uint32_t)r;
 }
-SHIM(RegQueryValueExW) { return (uint32_t)RegQueryValueExW(HK(a[0]), PTR(a[1]), NULL, PTR(a[3]), PTR(a[4]), PTR(a[5])); }
-SHIM(RegQueryValueExA) { return (uint32_t)RegQueryValueExA(HK(a[0]), PTR(a[1]), NULL, PTR(a[3]), PTR(a[4]), PTR(a[5])); }
-SHIM(RegCloseKey) { return (uint32_t)RegCloseKey(HK(a[0])); }
+SHIM(RegOpenKeyA) {
+    HKEY key = NULL;
+    LSTATUS r = RegOpenKeyExA(HK(a[0]), PTR(a[1]), 0u, KEY_READ, &key);
+    if (a[2] != 0u) wr32(a[2], (uint32_t)(uintptr_t)key);
+    return (uint32_t)r;
+}
+SHIM(RegCreateKeyExW) {
+    HKEY key = NULL;
+    LSTATUS r = RegOpenKeyExW(HK(a[0]), PTR(a[1]), 0u, KEY_READ, &key);
+    if (r == ERROR_SUCCESS) {
+        if (a[7] != 0u) wr32(a[7], (uint32_t)(uintptr_t)key);
+        if (a[8] != 0u) wr32(a[8], REG_OPENED_EXISTING_KEY);
+        return ERROR_SUCCESS;
+    }
+    if (a[7] != 0u) wr32(a[7], FAKE_REG_KEY);
+    if (a[8] != 0u) wr32(a[8], REG_CREATED_NEW_KEY);
+    return ERROR_SUCCESS;
+}
+SHIM(RegQueryValueExW) {
+    if (a[0] == FAKE_REG_KEY) return ERROR_FILE_NOT_FOUND;
+    return (uint32_t)RegQueryValueExW(HK(a[0]), PTR(a[1]), NULL, PTR(a[3]), PTR(a[4]), PTR(a[5]));
+}
+SHIM(RegQueryValueExA) {
+    if (a[0] == FAKE_REG_KEY) return ERROR_FILE_NOT_FOUND;
+    return (uint32_t)RegQueryValueExA(HK(a[0]), PTR(a[1]), NULL, PTR(a[3]), PTR(a[4]), PTR(a[5]));
+}
+SHIM(RegSetValueExW) { (void)c; (void)a; return ERROR_SUCCESS; }
+SHIM(RegSetValueExA) { (void)c; (void)a; return ERROR_SUCCESS; }
+SHIM(RegDeleteValueA) { (void)c; (void)a; return ERROR_SUCCESS; }
+SHIM(RegCloseKey) {
+    if (a[0] == FAKE_REG_KEY) return ERROR_SUCCESS;
+    return (uint32_t)RegCloseKey(HK(a[0]));
+}
 
-#define S(name, nargs) {#name, nargs, sh_##name}
+SHIM(BinkGetError) {
+    static uint32_t g_bink_err = 0u;
+    (void)c;
+    (void)a;
+    if (g_bink_err == 0u) {
+        uint32_t p = gdup("Bink video disabled", 20u);
+        if (_InterlockedCompareExchange((volatile long *)&g_bink_err, (long)p, 0) != 0) {
+            gfree(p);
+        }
+    }
+    return g_bink_err;
+}
+
+#define S(name, nargs) {NULL, #name, nargs, sh_##name, 0u}
+#define SF(name, nargs) {NULL, #name, nargs, sh_##name, SH_FREE}
+#define SD(dll, name, nargs) {dll, #name, nargs, sh_##name, 0u}
+#define SDF(dll, name, nargs) {dll, #name, nargs, sh_##name, SH_FREE}
+
+#define D3D11_BRIDGE_LIVE
+#include "d3d11_bridge.c"
+
 static const shim g_shims[] = {
-    S(GetLastError, 0), S(SetLastError, 1), S(GetSystemTimeAsFileTime, 1), S(GetCurrentProcessId, 0),
-    S(GetCurrentThreadId, 0), S(GetCurrentProcess, 0), S(GetCurrentThread, 0), S(GetTickCount, 0),
-    S(QueryPerformanceCounter, 1), S(QueryPerformanceFrequency, 1), S(GetVersion, 0), S(GetVersionExA, 1),
-    S(GetVersionExW, 1), S(IsProcessorFeaturePresent, 1), S(IsDebuggerPresent, 0), S(Sleep, 1), S(EncodePointer, 1),
-    S(DecodePointer, 1), S(SetUnhandledExceptionFilter, 1), S(OutputDebugStringA, 1), S(ExitProcess, 1),
-    S(TerminateProcess, 2), S(GetProcessHeap, 0), S(HeapCreate, 3), S(HeapDestroy, 1), S(HeapSetInformation, 4),
-    S(HeapValidate, 3), S(HeapAlloc, 3), S(HeapFree, 3), S(HeapSize, 3), S(HeapReAlloc, 4), S(VirtualAlloc, 4),
-    S(VirtualFree, 3), S(VirtualQuery, 3), S(VirtualProtect, 4), S(TlsAlloc, 0), S(TlsFree, 1), S(TlsGetValue, 1), S(TlsSetValue, 2), S(FlsAlloc, 1),
-    {"FlsFree", 1, sh_TlsFree}, {"FlsGetValue", 1, sh_TlsGetValue}, S(FlsSetValue, 2),
-    S(InitializeCriticalSection, 1), S(InitializeCriticalSectionAndSpinCount, 2),
-    {"InitializeCriticalSectionEx", 3, sh_InitializeCriticalSectionAndSpinCount}, S(EnterCriticalSection, 1),
-    S(LeaveCriticalSection, 1), S(DeleteCriticalSection, 1), S(InterlockedIncrement, 1), S(InterlockedDecrement, 1),
-    S(InterlockedExchange, 2), S(InterlockedExchangeAdd, 2), S(InterlockedCompareExchange, 3), S(GetStartupInfoA, 1),
-    S(InitializeConditionVariable, 1), S(WakeConditionVariable, 1), {"WakeAllConditionVariable", 1, sh_WakeConditionVariable},
-    S(SleepConditionVariableCS, 3), {"InitializeSRWLock", 1, sh_InitializeConditionVariable},
-    {"AcquireSRWLockExclusive", 1, sh_AcquireSRWLock}, {"ReleaseSRWLockExclusive", 1, sh_ReleaseSRWLock},
-    S(InitializeSListHead, 1), S(InterlockedPushEntrySList, 2), S(InterlockedPopEntrySList, 1),
-    S(InterlockedFlushSList, 1), S(QueryDepthSList, 1),
-    {"GetStartupInfoW", 1, sh_GetStartupInfoA}, S(GetStdHandle, 1), S(GetFileType, 1), S(SetHandleCount, 1),
-    S(GetCommandLineA, 0), S(GetCommandLineW, 0), S(GetEnvironmentStringsW, 0), S(FreeEnvironmentStringsW, 1),
-    S(GetACP, 0), S(GetOEMCP, 0), S(IsValidCodePage, 1), S(GetCPInfo, 2), S(GetUserDefaultLCID, 0), S(IsValidLocale, 2),
-    S(WideCharToMultiByte, 8), S(MultiByteToWideChar, 6), S(GetStringTypeW, 4), S(LCMapStringW, 6), S(GetLocaleInfoW, 4),
-    S(LCMapStringEx, 9), S(CompareStringEx, 9), S(CompareStringW, 6), S(GetLocaleInfoEx, 4), S(GetLocaleInfoA, 4),
-    S(GetUserDefaultLocaleName, 2), S(IsValidLocaleName, 1), S(LCIDToLocaleName, 4), S(LocaleNameToLCID, 2),
-    S(AreFileApisANSI, 0), S(GetSystemTimePreciseAsFileTime, 1), S(GetTickCount64, 0),
-    S(RegOpenKeyExW, 5), S(RegOpenKeyExA, 5), S(RegQueryValueExW, 6), S(RegQueryValueExA, 6), S(RegCloseKey, 1),
-    S(GetSystemInfo, 1), {"GetNativeSystemInfo", 1, sh_GetSystemInfo}, S(GlobalMemoryStatusEx, 1),
-    S(GetProcessAffinityMask, 3), S(GetLocalTime, 1), S(GetSystemTime, 1), S(timeGetTime, 0),
-    S(GetEnvironmentVariableA, 3), S(GetEnvironmentVariableW, 3), S(GetCurrentDirectoryA, 2), S(GetCurrentDirectoryW, 2),
-    S(CloseHandle, 1), S(CreateEventA, 4), S(CreateEventW, 4), S(SetEvent, 1), S(ResetEvent, 1), S(CreateMutexA, 3),
-    S(CreateMutexW, 3), S(ReleaseMutex, 1), S(CreateSemaphoreA, 4), S(CreateSemaphoreW, 4), S(ReleaseSemaphore, 3),
-    S(WaitForSingleObject, 2), S(SHGetFolderPathW, 5), S(SHCreateDirectoryExW, 3), S(PathAppendW, 2),
+    SF(GetLastError, 0), SF(SetLastError, 1), SF(GetSystemTimeAsFileTime, 1), SF(GetCurrentProcessId, 0),
+    SF(GetCurrentThreadId, 0), SF(GetCurrentProcess, 0), SF(GetCurrentThread, 0), SF(GetTickCount, 0),
+    SF(QueryPerformanceCounter, 1), SF(QueryPerformanceFrequency, 1), SF(GetVersion, 0), SF(GetVersionExA, 1),
+    SF(GetVersionExW, 1), SF(IsProcessorFeaturePresent, 1), SF(IsDebuggerPresent, 0), SF(Sleep, 1), SF(SleepEx, 2),
+    SF(SwitchToThread, 0), SF(EncodePointer, 1), SF(DecodePointer, 1), S(SetUnhandledExceptionFilter, 1),
+    SF(OutputDebugStringA, 1), SF(OutputDebugStringW, 1), SF(ExitProcess, 1), SF(TerminateProcess, 2),
+    SF(RaiseException, 4), SF(RtlUnwind, 4),
+    SF(GetProcessHeap, 0), SF(GetProcessHeaps, 2), SF(HeapCreate, 3), SF(HeapDestroy, 1), SF(HeapSetInformation, 4),
+    SF(HeapValidate, 3), SF(HeapAlloc, 3), SF(HeapFree, 3), SF(HeapSize, 3), SF(HeapReAlloc, 4), SF(VirtualAlloc, 4),
+    SF(VirtualFree, 3), S(VirtualQuery, 3), SF(VirtualProtect, 4), SF(TlsAlloc, 0), SF(TlsFree, 1), SF(TlsGetValue, 1),
+    SF(TlsSetValue, 2), SF(FlsAlloc, 1), {NULL, "FlsFree", 1, sh_TlsFree, SH_FREE},
+    {NULL, "FlsGetValue", 1, sh_TlsGetValue, SH_FREE}, SF(FlsSetValue, 2),
+    SF(InitializeCriticalSection, 1), SF(InitializeCriticalSectionAndSpinCount, 2),
+    {NULL, "InitializeCriticalSectionEx", 3, sh_InitializeCriticalSectionAndSpinCount, SH_FREE},
+    SF(EnterCriticalSection, 1), SF(LeaveCriticalSection, 1), SF(TryEnterCriticalSection, 1), SF(DeleteCriticalSection, 1),
+    SF(InterlockedIncrement, 1), SF(InterlockedDecrement, 1), SF(InterlockedExchange, 2),
+    SF(InterlockedExchangeAdd, 2), SF(InterlockedCompareExchange, 3), SF(GetStartupInfoA, 1),
+    SF(InitializeConditionVariable, 1), SF(WakeConditionVariable, 1),
+    {NULL, "WakeAllConditionVariable", 1, sh_WakeConditionVariable, SH_FREE},
+    SF(SleepConditionVariableCS, 3), {NULL, "InitializeSRWLock", 1, sh_InitializeConditionVariable, SH_FREE},
+    {NULL, "AcquireSRWLockExclusive", 1, sh_AcquireSRWLock, SH_FREE},
+    {NULL, "ReleaseSRWLockExclusive", 1, sh_ReleaseSRWLock, SH_FREE},
+    SF(InitializeSListHead, 1), SF(InterlockedPushEntrySList, 2), SF(InterlockedPopEntrySList, 1),
+    SF(InterlockedFlushSList, 1), SF(QueryDepthSList, 1),
+    {NULL, "GetStartupInfoW", 1, sh_GetStartupInfoA, SH_FREE}, SF(GetStdHandle, 1), SF(GetFileType, 1), SF(SetHandleCount, 1),
+    SF(GetCommandLineA, 0), SF(GetCommandLineW, 0), SF(GetEnvironmentStringsW, 0), SF(FreeEnvironmentStringsW, 1),
+    SF(GetACP, 0), SF(GetOEMCP, 0), SF(IsValidCodePage, 1), SF(GetCPInfo, 2), SF(GetUserDefaultLCID, 0), SF(IsValidLocale, 2),
+    SF(WideCharToMultiByte, 8), SF(MultiByteToWideChar, 6), SF(GetStringTypeW, 4), SF(LCMapStringW, 6), SF(GetLocaleInfoW, 4),
+    SF(LCMapStringEx, 9), SF(CompareStringEx, 9), SF(CompareStringW, 6), SF(GetLocaleInfoEx, 4), SF(GetLocaleInfoA, 4),
+    SF(GetUserDefaultLocaleName, 2), SF(IsValidLocaleName, 1), SF(LCIDToLocaleName, 4), SF(LocaleNameToLCID, 2),
+    SF(AreFileApisANSI, 0), SF(GetSystemTimePreciseAsFileTime, 1), SF(GetTickCount64, 0),
+    S(RegOpenKeyExW, 5), S(RegOpenKeyExA, 5), S(RegOpenKeyA, 3), S(RegCreateKeyExW, 9),
+    S(RegQueryValueExW, 6), S(RegQueryValueExA, 6), S(RegSetValueExW, 6), S(RegSetValueExA, 6),
+    S(RegDeleteValueA, 2), S(RegCloseKey, 1),
+    SF(GetSystemInfo, 1), {NULL, "GetNativeSystemInfo", 1, sh_GetSystemInfo, SH_FREE}, SF(IsWow64Process, 2), S(GlobalMemoryStatusEx, 1),
+    SF(GetProcessAffinityMask, 3), SF(GetLocalTime, 1), SF(GetSystemTime, 1), SF(timeGetTime, 0),
+    SF(GetEnvironmentVariableA, 3), SF(GetEnvironmentVariableW, 3), S(GetCurrentDirectoryA, 2), S(GetCurrentDirectoryW, 2),
+    S(SetCurrentDirectoryA, 1), S(SetCurrentDirectoryW, 1), S(SetEnvironmentVariableW, 2),
+    SF(ExpandEnvironmentStringsA, 3), SF(ExpandEnvironmentStringsW, 3), SF(GetSystemDirectoryW, 2),
+    SF(GetSystemWindowsDirectoryW, 2), SF(GetDriveTypeW, 1), SF(GetTimeZoneInformation, 1),
+    SF(SystemTimeToTzSpecificLocalTime, 3), SF(GetComputerNameA, 2), SF(GetSystemPowerStatus, 1),
+    SF(lstrcmpW, 2), SF(lstrlenA, 1), SF(VerifyVersionInfoW, 4), SF(VerSetConditionMask, 4), SF(FormatMessageA, 7),
+    SF(LocalAlloc, 2), SF(LocalFree, 1), SF(GlobalAlloc, 2), SF(GlobalLock, 1), SF(GlobalUnlock, 1),
+    SF(timeBeginPeriod, 1), SF(timeEndPeriod, 1),
+    SF(GetFileVersionInfoSizeW, 2), SF(GetFileVersionInfoW, 4), SF(VerQueryValueW, 4),
+    SF(UuidToStringA, 2), SF(UuidFromStringA, 2), SF(RpcStringFreeA, 1),
+    S(CloseHandle, 1), S(DuplicateHandle, 7), S(CreateFileMappingA, 6), S(CreateFileMappingW, 6),
+    S(MapViewOfFile, 5), S(MapViewOfFileEx, 6), S(UnmapViewOfFile, 1),
+    SF(CreateEventA, 4), SF(CreateEventW, 4), SF(SetEvent, 1), SF(ResetEvent, 1), SF(CreateMutexA, 3),
+    SF(CreateMutexW, 3), SF(ReleaseMutex, 1), SF(CreateSemaphoreA, 4), SF(CreateSemaphoreW, 4), SF(ReleaseSemaphore, 3),
+    SF(WaitForSingleObject, 2), SF(WaitForSingleObjectEx, 3), SF(WaitForMultipleObjects, 4), SF(WaitForMultipleObjectsEx, 5),
+    SF(CreateThread, 6), SF(ExitThread, 1), SF(FreeLibraryAndExitThread, 2), SF(ResumeThread, 1),
+    SF(SetThreadPriority, 2), SF(SetThreadAffinityMask, 2), SF(GetExitCodeThread, 2),
+    S(SHGetFolderPathW, 5), S(SHCreateDirectoryExW, 3), S(PathAppendW, 2),
     S(SteamAPI_RegisterCallback, 0), S(SteamAPI_UnregisterCallback, 0),
+    SF(SteamAPI_Init, 0), SF(SteamAPI_Shutdown, 0), SF(SteamAPI_RunCallbacks, 0),
+    SF(SteamAPI_GetHSteamPipe, 0), SF(SteamAPI_GetHSteamUser, 0),
+    SF(SteamInternal_CreateInterface, 0), SF(SteamInternal_ContextInit, 0),
+    SF(SteamAPI_RegisterCallResult, 0), SF(SteamAPI_UnregisterCallResult, 0),
+    SF(SteamGameServer_Shutdown, 0), SF(SteamGameServer_RunCallbacks, 0),
+    SF(SteamGameServer_GetHSteamPipe, 0), SF(SteamGameServer_GetHSteamUser, 0),
+    SF(SteamInternal_GameServer_Init, 0),
+    {"SSLEAY32.dll", "#74", 0, sh_ret0, SH_FREE}, {"SSLEAY32.dll", "#183", 0, sh_ret1, SH_FREE},
+    {"SSLEAY32.dll", "#12", 0, sh_ret0, SH_FREE}, {"SSLEAY32.dll", "#75", 0, sh_ret0, SH_FREE},
+    {"SSLEAY32.dll", "#8", 0, sh_ret0, SH_FREE}, {"SSLEAY32.dll", "#48", 0, sh_ret0, SH_FREE},
+    {"SSLEAY32.dll", "#31", 0, sh_ret0, SH_FREE},
+    {"LIBEAY32.dll", "#3212", 0, sh_ret0, SH_FREE}, {"LIBEAY32.dll", "#222", 0, sh_ret0, SH_FREE},
+    {"LIBEAY32.dll", "#227", 0, sh_ret0, SH_FREE}, {"LIBEAY32.dll", "#248", 0, sh_ret0, SH_FREE},
+    {"WS2_32.dll", "#115", 2, sh_WSAStartup, SH_FREE}, {"WS2_32.dll", "#116", 0, sh_WSACleanup, SH_FREE},
+    {"WS2_32.dll", "#111", 0, sh_WSAGetLastError, SH_FREE}, {"WS2_32.dll", "#112", 1, sh_WSASetLastError, SH_FREE},
+    {"WS2_32.dll", "getaddrinfo", 4, sh_getaddrinfo, SH_FREE}, {"WS2_32.dll", "freeaddrinfo", 1, sh_freeaddrinfo, SH_FREE},
+    {"WS2_32.dll", "#52", 1, sh_gethostbyname, SH_FREE}, {"WS2_32.dll", "#57", 2, sh_gethostname, SH_FREE},
+    {"WS2_32.dll", "#8", 1, sh_htonl, SH_FREE}, {"WS2_32.dll", "#14", 1, sh_htonl, SH_FREE},
+    {"WS2_32.dll", "#9", 1, sh_htons, SH_FREE}, {"WS2_32.dll", "#15", 1, sh_htons, SH_FREE},
+    {"WS2_32.dll", "#11", 1, sh_inet_addr, SH_FREE}, {"WS2_32.dll", "#23", 3, sh_socket, SH_FREE},
+    {"WS2_32.dll", "#1", 3, sh_wsa_enotsock, SH_FREE}, {"WS2_32.dll", "#2", 3, sh_wsa_enotsock, SH_FREE},
+    {"WS2_32.dll", "#3", 1, sh_wsa_enotsock, SH_FREE}, {"WS2_32.dll", "#4", 3, sh_wsa_enotsock, SH_FREE},
+    {"WS2_32.dll", "#5", 3, sh_wsa_enotsock, SH_FREE}, {"WS2_32.dll", "#6", 3, sh_wsa_enotsock, SH_FREE},
+    {"WS2_32.dll", "#7", 5, sh_wsa_enotsock, SH_FREE}, {"WS2_32.dll", "#10", 3, sh_wsa_enotsock, SH_FREE},
+    {"WS2_32.dll", "#13", 2, sh_wsa_enotsock, SH_FREE}, {"WS2_32.dll", "#16", 4, sh_wsa_enotsock, SH_FREE},
+    {"WS2_32.dll", "#17", 6, sh_wsa_enotsock, SH_FREE}, {"WS2_32.dll", "#18", 5, sh_wsa_enotsock, SH_FREE},
+    {"WS2_32.dll", "#19", 4, sh_wsa_enotsock, SH_FREE}, {"WS2_32.dll", "#20", 6, sh_wsa_enotsock, SH_FREE},
+    {"WS2_32.dll", "#21", 5, sh_wsa_enotsock, SH_FREE}, {"WS2_32.dll", "#22", 2, sh_wsa_enotsock, SH_FREE},
+    {"WS2_32.dll", "#151", 2, sh_ret0, SH_FREE},
     S(CoInitialize, 1), S(CoInitializeEx, 2), S(CoUninitialize, 0), S(CoCreateInstance, 5),
-    {"#2", 1, sh_SysAllocString}, {"#4", 2, sh_SysAllocStringLen}, {"#6", 1, sh_SysFreeString}, {"#7", 1, sh_SysStringLen},
-    {"IGameExplorer#0", 3, sh_com_QueryInterface}, {"IGameExplorer#1", 1, sh_com_AddRef}, {"IGameExplorer#2", 1, sh_com_Release},
-    {"IGameExplorer#3", 5, sh_IGameExplorer_change}, {"IGameExplorer#4", 5, sh_IGameExplorer_change},
-    {"IGameExplorer#5", 5, sh_IGameExplorer_change}, {"IGameExplorer#6", 3, sh_IGameExplorer_VerifyAccess},
-    S(CreateFileA, 7), S(CreateFileW, 7), S(ReadFile, 5), S(WriteFile, 5), S(GetFileSize, 2), S(GetFileSizeEx, 2),
-    S(SetFilePointer, 4), S(SetFilePointerEx, 5), S(GetFileAttributesA, 1), S(GetFileAttributesW, 1),
-    S(GetFileAttributesExA, 3), S(GetFileAttributesExW, 3), S(FileTimeToSystemTime, 2), S(SystemTimeToFileTime, 2),
-    S(FileTimeToLocalFileTime, 2), S(GetFullPathNameA, 4), S(GetFullPathNameW, 4), S(FindFirstFileA, 2),
-    S(FindFirstFileW, 2), S(FindNextFileA, 2), S(FindNextFileW, 2), S(FindClose, 1),
-    S(GetModuleHandleA, 1), S(GetModuleHandleW, 1), S(LoadLibraryA, 1), S(LoadLibraryW, 1), S(LoadLibraryExA, 3),
-    S(LoadLibraryExW, 3), S(FreeLibrary, 1), S(GetProcAddress, 2), S(GetModuleFileNameA, 3), S(GetModuleFileNameW, 3),
+    SF(CoCreateGuid, 1), SF(CoTaskMemAlloc, 1), SF(CoTaskMemFree, 1),
+    {"oleaut32.dll", "#2", 1, sh_SysAllocString, SH_FREE},
+    {"oleaut32.dll", "#4", 2, sh_SysAllocStringLen, SH_FREE},
+    {"oleaut32.dll", "#6", 1, sh_SysFreeString, SH_FREE},
+    {"oleaut32.dll", "#7", 1, sh_SysStringLen, SH_FREE},
+    {"com", "IGameExplorer#0", 3, sh_com_QueryInterface, 0u}, {"com", "IGameExplorer#1", 1, sh_com_AddRef, 0u},
+    {"com", "IGameExplorer#2", 1, sh_com_Release, 0u}, {"com", "IGameExplorer#3", 5, sh_IGameExplorer_change, 0u},
+    {"com", "IGameExplorer#4", 5, sh_IGameExplorer_change, 0u}, {"com", "IGameExplorer#5", 5, sh_IGameExplorer_change, 0u},
+    {"com", "IGameExplorer#6", 3, sh_IGameExplorer_VerifyAccess, 0u},
+    S(CreateFileA, 7), S(CreateFileW, 7), SF(ReadFile, 5), SF(WriteFile, 5), SF(GetFileSize, 2), SF(GetFileSizeEx, 2),
+    SF(SetFilePointer, 4), SF(SetFilePointerEx, 5), SF(GetFileAttributesA, 1), SF(GetFileAttributesW, 1),
+    SF(GetFileAttributesExA, 3), SF(GetFileAttributesExW, 3), SF(FileTimeToSystemTime, 2), SF(SystemTimeToFileTime, 2),
+    SF(FileTimeToLocalFileTime, 2), SF(GetFullPathNameA, 4), SF(GetFullPathNameW, 4), S(FindFirstFileA, 2),
+    S(FindFirstFileW, 2), S(FindFirstFileExW, 6), S(FindNextFileA, 2), S(FindNextFileW, 2), S(FindClose, 1),
+    SF(GetFileInformationByHandle, 2), SF(SetEndOfFile, 1), SF(FlushFileBuffers, 1),
+    S(CreateDirectoryW, 2), S(DeleteFileW, 1), S(MoveFileExW, 3), S(SetFileAttributesW, 2),
+    S(GetTempPathW, 2), S(GetTempFileNameW, 4),
+    S(GetModuleHandleA, 1), S(GetModuleHandleW, 1), S(GetModuleHandleExA, 3), S(GetModuleHandleExW, 3),
+    S(LoadLibraryA, 1), S(LoadLibraryW, 1), S(LoadLibraryExA, 3), S(LoadLibraryExW, 3), S(FreeLibrary, 1),
+    S(GetProcAddress, 2), S(GetModuleFileNameA, 3), S(GetModuleFileNameW, 3),
+    S(LoadStringW, 4), S(FindResourceW, 3), S(SizeofResource, 2), S(LoadResource, 2), S(LockResource, 1),
+    S(SystemParametersInfoW, 4), SF(MessageBoxW, 4), SF(MessageBoxA, 4),
+    SF(PeekMessageW, 5), SF(PeekMessageA, 5),
+    SF(RegisterClassW, 1), SF(RegisterClassExW, 1), SF(UnregisterClassW, 2), SF(CreateWindowExW, 12), SF(DestroyWindow, 1),
+    SF(DefWindowProcW, 4), SF(CallWindowProcW, 5), SF(ShowWindow, 2), SF(UpdateWindow, 1), SF(MoveWindow, 6),
+    SF(SetWindowPos, 7), SF(GetWindowRect, 2), SF(GetClientRect, 2), SF(AdjustWindowRect, 3),
+    SF(GetWindowPlacement, 2), SF(SetWindowPlacement, 2), SF(GetWindowInfo, 2),
+    SF(IsWindow, 1), SF(IsWindowVisible, 1), SF(IsIconic, 1), SF(GetDesktopWindow, 0), SF(GetActiveWindow, 0),
+    SF(GetForegroundWindow, 0), SF(GetFocus, 0), SF(SetFocus, 1), SF(BringWindowToTop, 1),
+    SF(GetWindowThreadProcessId, 2), SF(GetWindowTextW, 3), SF(GetWindowTextLengthW, 1),
+    SF(InvalidateRect, 3), SF(GetDC, 1), SF(ReleaseDC, 2), SF(ScreenToClient, 2), SF(GetMenu, 1), SF(SetMenu, 2), SF(DestroyMenu, 1),
+    SF(GetWindowLongW, 2), SF(SetWindowLongW, 3), SF(BeginPaint, 2), SF(EndPaint, 2),
+    SF(GetMessageW, 4), SF(TranslateMessage, 1), SF(DispatchMessageW, 1), SF(SendMessageW, 4), SF(PostQuitMessage, 1),
+    SF(GetMessageExtraInfo, 0), SF(SetTimer, 4), SF(KillTimer, 2),
+    SF(EnumDisplayDevicesW, 4), SF(EnumDisplaySettingsW, 3), SF(ChangeDisplaySettingsW, 2), SF(GetSystemMetrics, 1),
+    SF(MonitorFromPoint, 3), SF(MonitorFromRect, 2), SF(GetMonitorInfoW, 2),
+    SF(RegisterDeviceNotificationW, 3), SF(UnregisterDeviceNotification, 1),
+    S(LoadIconW, 2), S(LoadCursorW, 2), SF(LoadCursorFromFileA, 1), S(LoadImageA, 6),
+    SF(SetCursor, 1), SF(ShowCursor, 1), SF(DestroyCursor, 1),
+    SF(GetCursorPos, 1), SF(SetCursorPos, 2), SF(GetAsyncKeyState, 1), SF(GetKeyboardLayout, 1),
+    SF(GetKeyboardState, 1), SF(SetKeyboardState, 1), SF(TrackMouseEvent, 1),
+    SF(GetStockObject, 1), SF(DeleteObject, 1), SF(SelectObject, 2), SF(CreateCompatibleDC, 1), SF(CreateDCW, 4),
+    SF(DeleteDC, 1), SF(CreateFontW, 14), SF(SetBkMode, 2), SF(SetTextColor, 2), SF(GetTextExtentPoint32W, 4),
+    SF(BitBlt, 9), SF(AddFontMemResourceEx, 4), SF(RemoveFontMemResourceEx, 1),
+    {"setupapi.dll", "SetupDiGetClassDevsW", 4, sh_SetupDiGetClassDevsW, SH_FREE},
+    {"setupapi.dll", "SetupDiEnumDeviceInterfaces", 5, sh_ret0, SH_FREE},
+    {"setupapi.dll", "SetupDiGetDeviceInterfaceDetailW", 6, sh_ret0, SH_FREE},
+    {"setupapi.dll", "SetupDiDestroyDeviceInfoList", 1, sh_ret1, SH_FREE},
+    {"setupapi.dll", "SetupDiGetDeviceRegistryPropertyW", 7, sh_ret0, SH_FREE},
+    {"gdi32.dll", "D3DKMTOpenAdapterFromHdc", 1, sh_ret_nt_unsuccessful, SH_FREE},
+    {"gdi32.dll", "D3DKMTEscape", 1, sh_ret_nt_unsuccessful, SH_FREE},
+    {NULL, "waveInGetNumDevs", 0, sh_ret0, SH_FREE},
+    {NULL, "mixerGetDevCapsW", 3, sh_ret_mmsys_baddev, SH_FREE},
+    {NULL, "mixerOpen", 5, sh_ret_mmsys_baddev, SH_FREE},
+    {NULL, "mixerClose", 1, sh_ret_mmsys_baddev, SH_FREE},
+    {NULL, "mixerGetLineInfoW", 3, sh_ret_mmsys_baddev, SH_FREE},
+    {NULL, "mixerGetLineControlsW", 3, sh_ret_mmsys_baddev, SH_FREE},
+    {NULL, "mixerGetControlDetailsW", 3, sh_ret_mmsys_baddev, SH_FREE},
+    {NULL, "mixerSetControlDetails", 3, sh_ret_mmsys_baddev, SH_FREE},
+    {"d3d9.dll", "Direct3DCreate9Ex", 2, sh_Direct3DCreate9Ex, SH_FREE},
+    {"d3d9.dll", "Direct3DCreate9", 1, sh_Direct3DCreate9, 0u},
+    {"com", "IDirect3D9#0", 3, sh_com_QueryInterface, 0u}, {"com", "IDirect3D9#1", 1, sh_com_AddRef, 0u},
+    {"com", "IDirect3D9#2", 1, sh_com_Release, 0u}, {"com", "IDirect3D9#3", 2, sh_IDirect3D9_RegisterSoftwareDevice, 0u},
+    {"com", "IDirect3D9#4", 1, sh_IDirect3D9_GetAdapterCount, 0u},
+    {"com", "IDirect3D9#5", 4, sh_IDirect3D9_GetAdapterIdentifier, 0u},
+    {"com", "IDirect3D9#6", 3, sh_IDirect3D9_GetAdapterModeCount, 0u},
+    {"com", "IDirect3D9#7", 5, sh_IDirect3D9_EnumAdapterModes, 0u},
+    {"com", "IDirect3D9#8", 3, sh_IDirect3D9_GetAdapterDisplayMode, 0u},
+    {"com", "IDirect3D9#9", 6, sh_IDirect3D9_CheckDeviceType, 0u},
+    {"com", "IDirect3D9#10", 7, sh_IDirect3D9_CheckDeviceFormat, 0u},
+    {"com", "IDirect3D9#11", 7, sh_IDirect3D9_CheckDeviceMultiSampleType, 0u},
+    {"com", "IDirect3D9#12", 6, sh_IDirect3D9_CheckDepthStencilMatch, 0u},
+    {"com", "IDirect3D9#13", 5, sh_IDirect3D9_CheckDeviceFormatConversion, 0u},
+    {"com", "IDirect3D9#14", 4, sh_IDirect3D9_GetDeviceCaps, 0u},
+    {"com", "IDirect3D9#15", 2, sh_IDirect3D9_GetAdapterMonitor, 0u},
+    {"DINPUT8.dll", "DirectInput8Create", 5, sh_DirectInput8Create, 0u},
+    {"com", "IDirectInput8W#0", 3, sh_com_QueryInterface, 0u}, {"com", "IDirectInput8W#1", 1, sh_com_AddRef, 0u},
+    {"com", "IDirectInput8W#2", 1, sh_com_Release, 0u},
+    {"com", "IDirectInput8W#3", 4, sh_IDirectInput8W_CreateDevice, 0u},
+    {"com", "IDirectInput8W#4", 5, sh_IDirectInput8W_EnumDevices, 0u},
+    {"com", "IDirectInputDevice8W#0", 3, sh_com_QueryInterface, 0u},
+    {"com", "IDirectInputDevice8W#1", 1, sh_com_AddRef, 0u},
+    {"com", "IDirectInputDevice8W#2", 1, sh_com_Release, 0u},
+    {"com", "IDirectInputDevice8W#5", 3, sh_IDirectInputDevice8W_GetProperty, 0u},
+    {"com", "IDirectInputDevice8W#6", 3, sh_IDirectInputDevice8W_SetProperty, 0u},
+    {"com", "IDirectInputDevice8W#7", 1, sh_IDirectInputDevice8W_Acquire, 0u},
+    {"com", "IDirectInputDevice8W#8", 1, sh_IDirectInputDevice8W_Unacquire, 0u},
+    {"com", "IDirectInputDevice8W#9", 3, sh_IDirectInputDevice8W_GetDeviceState, 0u},
+    {"com", "IDirectInputDevice8W#10", 5, sh_IDirectInputDevice8W_GetDeviceData, 0u},
+    {"com", "IDirectInputDevice8W#11", 2, sh_IDirectInputDevice8W_SetDataFormat, 0u},
+    {"com", "IDirectInputDevice8W#13", 3, sh_IDirectInputDevice8W_SetCooperativeLevel, 0u},
+    {"com", "IDirectInputDevice8W#25", 1, sh_IDirectInputDevice8W_Poll, 0u},
+    {"d3d9.dll", "D3DPERF_BeginEvent", 2, sh_ret0, SH_FREE}, {"d3d9.dll", "D3DPERF_EndEvent", 0, sh_ret0, SH_FREE},
+    {"d3d9.dll", "D3DPERF_SetMarker", 2, sh_ret0, SH_FREE}, {"d3d9.dll", "D3DPERF_GetStatus", 0, sh_ret0, SH_FREE},
+    {"binkw32.dll", "_BinkOpen@8", 2, sh_ret0, SH_FREE},
+    {"binkw32.dll", "_BinkGetFrameBuffersInfo@8", 2, sh_ret0, SH_FREE},
+    {"binkw32.dll", "_BinkRegisterFrameBuffers@8", 2, sh_ret0, SH_FREE},
+    {"binkw32.dll", "_BinkDoFrame@4", 1, sh_ret0, SH_FREE},
+    {"binkw32.dll", "_BinkNextFrame@4", 1, sh_ret0, SH_FREE},
+    {"binkw32.dll", "_BinkWait@4", 1, sh_ret0, SH_FREE},
+    {"binkw32.dll", "_BinkClose@4", 1, sh_ret0, SH_FREE},
+    {"binkw32.dll", "_BinkGoto@12", 3, sh_ret0, SH_FREE},
+    {"binkw32.dll", "_BinkStartAsyncThread@8", 2, sh_ret0, SH_FREE},
+    {"binkw32.dll", "_BinkWaitStopAsyncThread@4", 1, sh_ret0, SH_FREE},
+    {"binkw32.dll", "_BinkGetError@0", 0, sh_BinkGetError, SH_FREE},
+    SF(AppPolicyGetThreadInitializationType, 2), SF(AppPolicyGetProcessTerminationMethod, 2),
+    SF(AppPolicyGetWindowingModel, 2), SF(AppPolicyGetShowDeveloperDiagnostic, 2),
+    D3D11_BRIDGE_SHIMS
 };
 
-static const shim *find_shim(const char *name) {
+static const shim *find_shim(const char *dll, const char *name) {
     size_t i;
     for (i = 0u; i < sizeof g_shims / sizeof g_shims[0]; ++i) {
-        if (strcmp(g_shims[i].name, name) == 0) {
+        if ((g_shims[i].dll == NULL || (dll != NULL && _stricmp(g_shims[i].dll, dll) == 0))
+            && strcmp(g_shims[i].name, name) == 0) {
             return &g_shims[i];
         }
     }
     return NULL;
+}
+
+static void capture_swapchain_bmp(uint32_t guest_sc, const char *path, uint64_t frame) {
+    IDXGISwapChain *sc = (IDXGISwapChain *)d3d11_bridge_host_object(guest_sc);
+    ID3D11Texture2D *bb = NULL, *resolved = NULL, *staging = NULL, *src = NULL;
+    ID3D11Device *dev = NULL;
+    ID3D11DeviceContext *ctx = NULL;
+    D3D11_TEXTURE2D_DESC desc, sdesc;
+    D3D11_MAPPED_SUBRESOURCE mapped;
+    HRESULT hr;
+    FILE *f;
+    uint32_t stride, pad, w, h, y, x;
+    uint8_t *row;
+    int is_bgr, is_1010102;
+    BITMAPFILEHEADER bfh;
+    BITMAPINFOHEADER bih;
+
+    if (sc == NULL) {
+        printf("WARNING: screenshot: guest swapchain %08x not found\n", guest_sc);
+        return;
+    }
+    hr = IDXGISwapChain_GetBuffer(sc, 0u, &IID_ID3D11Texture2D, (void **)&bb);
+    if (FAILED(hr) || bb == NULL) {
+        printf("WARNING: screenshot: GetBuffer failed (0x%08x)\n", (unsigned)hr);
+        return;
+    }
+    ID3D11Texture2D_GetDevice(bb, &dev);
+    ID3D11Device_GetImmediateContext(dev, &ctx);
+    ID3D11Texture2D_GetDesc(bb, &desc);
+    src = bb;
+    if (desc.SampleDesc.Count > 1u) {
+        sdesc = desc;
+        sdesc.SampleDesc.Count = 1u;
+        sdesc.SampleDesc.Quality = 0u;
+        sdesc.Usage = D3D11_USAGE_DEFAULT;
+        sdesc.BindFlags = 0u;
+        sdesc.CPUAccessFlags = 0u;
+        sdesc.MiscFlags = 0u;
+        hr = ID3D11Device_CreateTexture2D(dev, &sdesc, NULL, &resolved);
+        if (FAILED(hr) || resolved == NULL) {
+            printf("WARNING: screenshot: resolve texture failed (0x%08x)\n", (unsigned)hr);
+            goto cleanup;
+        }
+        ID3D11DeviceContext_ResolveSubresource(ctx, (ID3D11Resource *)resolved, 0u, (ID3D11Resource *)bb, 0u, desc.Format);
+        src = resolved;
+    }
+    sdesc = desc;
+    sdesc.SampleDesc.Count = 1u;
+    sdesc.SampleDesc.Quality = 0u;
+    sdesc.Usage = D3D11_USAGE_STAGING;
+    sdesc.BindFlags = 0u;
+    sdesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    sdesc.MiscFlags = 0u;
+    hr = ID3D11Device_CreateTexture2D(dev, &sdesc, NULL, &staging);
+    if (FAILED(hr) || staging == NULL) {
+        printf("WARNING: screenshot: staging texture failed (0x%08x)\n", (unsigned)hr);
+        goto cleanup;
+    }
+    ID3D11DeviceContext_CopyResource(ctx, (ID3D11Resource *)staging, (ID3D11Resource *)src);
+    memset(&mapped, 0, sizeof mapped);
+    hr = ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)staging, 0u, D3D11_MAP_READ, 0u, &mapped);
+    if (FAILED(hr)) {
+        printf("WARNING: screenshot: Map failed (0x%08x)\n", (unsigned)hr);
+        goto cleanup;
+    }
+
+    w = desc.Width;
+    h = desc.Height;
+    stride = (w * 3u + 3u) & ~3u;
+    pad = stride - w * 3u;
+    row = malloc(stride);
+    f = row != NULL ? fopen(path, "wb") : NULL;
+    if (f == NULL) {
+        printf("WARNING: screenshot: cannot open %s\n", path);
+        free(row);
+        ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)staging, 0u);
+        goto cleanup;
+    }
+    memset(&bfh, 0, sizeof bfh);
+    memset(&bih, 0, sizeof bih);
+    bfh.bfType = 0x4d42u;
+    bfh.bfOffBits = (DWORD)(sizeof bfh + sizeof bih);
+    bfh.bfSize = bfh.bfOffBits + stride * h;
+    bih.biSize = sizeof bih;
+    bih.biWidth = (LONG)w;
+    bih.biHeight = (LONG)h;
+    bih.biPlanes = 1;
+    bih.biBitCount = 24;
+    bih.biCompression = BI_RGB;
+    bih.biSizeImage = stride * h;
+    fwrite(&bfh, sizeof bfh, 1u, f);
+    fwrite(&bih, sizeof bih, 1u, f);
+
+    is_bgr = (desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM || desc.Format == DXGI_FORMAT_B8G8R8X8_UNORM
+              || desc.Format == DXGI_FORMAT_B8G8R8A8_TYPELESS || desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB
+              || desc.Format == DXGI_FORMAT_B8G8R8X8_TYPELESS || desc.Format == DXGI_FORMAT_B8G8R8X8_UNORM_SRGB);
+    is_1010102 = (desc.Format == DXGI_FORMAT_R10G10B10A2_UNORM);
+    for (y = h; y-- > 0u;) {
+        const uint8_t *px = (const uint8_t *)mapped.pData + (size_t)y * mapped.RowPitch;
+        for (x = 0u; x < w; ++x) {
+            uint8_t r, g, b;
+            if (is_1010102) {
+                uint32_t v;
+                memcpy(&v, px + 4u * x, 4u);
+                r = (uint8_t)((v & 0x3ffu) >> 2);
+                g = (uint8_t)(((v >> 10) & 0x3ffu) >> 2);
+                b = (uint8_t)(((v >> 20) & 0x3ffu) >> 2);
+            } else if (is_bgr) {
+                b = px[4u * x + 0u];
+                g = px[4u * x + 1u];
+                r = px[4u * x + 2u];
+            } else {
+                r = px[4u * x + 0u];
+                g = px[4u * x + 1u];
+                b = px[4u * x + 2u];
+            }
+            row[3u * x + 0u] = b;
+            row[3u * x + 1u] = g;
+            row[3u * x + 2u] = r;
+        }
+        if (pad != 0u) {
+            memset(row + 3u * w, 0, pad);
+        }
+        fwrite(row, 1u, stride, f);
+    }
+    fclose(f);
+    free(row);
+    ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)staging, 0u);
+    printf("REACHED: saved screenshot %s (%ux%u fmt=%u) at frame %llu\n", path, w, h, (unsigned)desc.Format,
+           (unsigned long long)frame);
+
+cleanup:
+    if (staging != NULL) ID3D11Texture2D_Release(staging);
+    if (resolved != NULL) ID3D11Texture2D_Release(resolved);
+    if (ctx != NULL) ID3D11DeviceContext_Release(ctx);
+    if (dev != NULL) ID3D11Device_Release(dev);
+    if (bb != NULL) ID3D11Texture2D_Release(bb);
 }
 
 /* ---- survey ---------------------------------------------------------------------------------
@@ -1294,8 +4151,12 @@ static void load_signatures(const char *path) {
     }
     fclose(f);
     for (i = 0u; i < sizeof g_shims / sizeof g_shims[0]; ++i) {
-        import probe = {"", "", NULL, 0u};
+        import probe = {"", "", NULL, 0, 0u};
         int bytes;
+        if (g_shims[i].name[0] == '#' || strchr(g_shims[i].name, '#') != NULL) {
+            continue;
+        }
+        snprintf(probe.dll, sizeof probe.dll, "%s", g_shims[i].dll != NULL ? g_shims[i].dll : "");
         snprintf(probe.name, sizeof probe.name, "%s", g_shims[i].name);
         bytes = sig_bytes(&probe);
         if (bytes >= 0 && (uint32_t)bytes != 4u * g_shims[i].nargs) {
@@ -1309,18 +4170,15 @@ static void load_signatures(const char *path) {
 static uint8_t *g_cov;       /* one byte per instruction of every function, set when executed */
 static uint32_t *g_cov_off;  /* first coverage byte of each function */
 static uint32_t *g_entered;  /* times control entered each function at any address */
-static uint64_t g_transfers;
-static uint32_t g_ring[RING];
-static struct {
-    uint32_t eip;
-    int fn;
-} g_cache[1u << 16];
+static volatile LONG64 *g_fn_steps; /* total steps executed per function when --profile-top > 0 */
+static uint64_t g_cache[1u << 18]; /* address << 32 | function index: one word, so threads see whole entries */
 
 static int find_fn(uint32_t eip) {
-    uint32_t slot = (eip ^ (eip >> 16)) & 0xffffu, lo = 0u, hi = g_core->n_fns;
+    uint32_t slot = (eip ^ (eip >> 14)) & 0x3ffffu, lo = 0u, hi = g_core->n_fns;
+    uint64_t cached = g_cache[slot];
     int fn = -1;
-    if (g_cache[slot].eip == eip) {
-        return g_cache[slot].fn;
+    if (eip != 0u && (uint32_t)(cached >> 32) == eip) {
+        return (int)(uint32_t)cached;
     }
     while (lo < hi) {
         uint32_t mid = lo + (hi - lo) / 2u;
@@ -1347,8 +4205,7 @@ static int find_fn(uint32_t eip) {
             fn = (int)g_core->ranges[lo].fn;
         }
     }
-    g_cache[slot].eip = eip;
-    g_cache[slot].fn = fn;
+    g_cache[slot] = (uint64_t)eip << 32 | (uint32_t)fn;
     return fn;
 }
 
@@ -1366,57 +4223,167 @@ static void describe_stop(const lift_ctx *c) {
     }
 }
 
+/* One dispatch loop on the host stack. A shim may call guest_call, which runs a nested loop; the loops of a
+ * thread form a chain. */
+typedef struct run_level {
+    struct run_level *outer;
+    uint32_t ceil;    /* guest ESP when the call was made; above it the guest has unwound past the call */
+    jmp_buf outer_jb; /* where the enclosing loop resumes */
+} run_level;
+static __declspec(thread) run_level *g_level;
+static int g_reenter_test; /* --selftest-reenter */
+
 /* Runs lifted code from c->eip until it returns to RET_SENTINEL (0) or something stops it (1). */
-static int run(void) {
+static int run(uint32_t ceil) {
     lift_ctx *c = g_c;
-    static uint32_t last_eip;
-    static uint64_t last_steps;
-    int jumped = setjmp(c->jb);
+    run_level level;
+    /* Written after setjmp and read after a longjmp. */
+    volatile uint32_t last_eip = 0u;
+    volatile uint64_t last_steps = 0u;
+    volatile int last_fn = -1;
+    int jumped, stopped = 1;
+    level.outer = g_level;
+    level.ceil = ceil;
+    memcpy(level.outer_jb, c->jb, sizeof level.outer_jb);
+    g_level = &level;
+    jumped = setjmp(c->jb);
     /* A zero frame makes longjmp restore registers without unwinding. */
     ((_JUMP_BUFFER *)c->jb)->Frame = 0u;
+    if (g_profile_top != 0u && jumped != 0 && last_fn >= 0) {
+        uint64_t delta = c->steps - last_steps;
+        if (delta != 0ull) {
+            _InterlockedExchangeAdd64(&g_fn_steps[last_fn], (LONG64)delta);
+        }
+        last_fn = -1;
+    }
     if (jumped == LIVE_JMP_STOP) {
         describe_stop(c);
-        return 1;
+        goto done;
     }
-    last_eip = 0u;
     for (;;) {
         uint32_t eip = c->eip, k = (eip - IMPORT_BASE) / IMPORT_STEP;
         int fn;
-        g_ring[g_transfers++ % RING] = eip;
+        if (g_stopping != 0) {
+            goto done;
+        }
+        if (g_thread_exiting) {
+            stopped = 0;
+            goto done;
+        }
+        if (level.outer != NULL && c->r[LM_ESP] > level.ceil) {
+            /* The guest left this call without returning from it (an exception unwound past it, or a longjmp):
+             * the enclosing loop goes on at c->eip and the host frames in between are dropped. */
+            g_level = level.outer;
+            memcpy(c->jb, level.outer_jb, sizeof level.outer_jb);
+            lift_leave(c);
+        }
+        g_ring[g_thread_transfers++ % RING] = eip;
         if (g_trace != 0u) {
             --g_trace;
             printf("-> %08x esp=%08x eax=%08x\n", eip, c->r[LM_ESP], c->r[LM_EAX]);
         }
         if (eip == RET_SENTINEL) {
-            return 0;
+            stopped = 0;
+            goto done;
         }
         if (eip >= IMPORT_BASE && k < g_nimp && (eip - IMPORT_BASE) % IMPORT_STEP == 0u) {
             import *im = &g_imp[k];
             uint32_t esp = c->r[LM_ESP];
+            if (g_reenter_test && level.outer == NULL) {
+                /* 0x100e81a0 returns ecx + 4 (docs/guest32_slice.md). An API call may change eax, ecx and edx. */
+                c->r[LM_ECX] = 0x00001000u + (uint32_t)(g_thread_transfers & 0xfffu);
+                if (guest_call(0x100e81a0u, 0u, NULL) || c->r[LM_EAX] != c->r[LM_ECX] + 4u || c->r[LM_ESP] != esp) {
+                    stop("re-entry self-test failed before %s (eax %08x, ecx %08x)", im->name, c->r[LM_EAX], c->r[LM_ECX]);
+                    goto done;
+                }
+                c->eip = eip;
+            }
             if (im->sh == NULL) {
                 int bytes = g_sig != NULL ? sig_bytes(im) : -1;
                 if (bytes < 0 || g_nsurvey == 256u) {
                     stop("import without a shim: %s!%s (called from %08x)", im->dll, im->name, rd32(esp));
-                    return 1;
+                    goto done;
                 }
-                if (im->calls++ == 0u) {
+                EnterCriticalSection(&g_lock);
+                if (_InterlockedIncrement64(&im->calls) == 1 && g_nsurvey < 256u) {
                     g_survey_hits[g_nsurvey++] = k;
                 }
                 ++g_survey_calls;
+                LeaveCriticalSection(&g_lock);
                 wr32(FS_BASE + TEB_LAST_ERROR, ERROR_CALL_NOT_IMPLEMENTED);
                 c->r[LM_EAX] = 0u;
                 c->eip = rd32(esp);
                 c->r[LM_ESP] = esp + 4u + (uint32_t)bytes;
                 continue;
             }
-            ++im->calls;
+            _InterlockedIncrement64(&im->calls);
             if (g_rec != NULL && im->iat != 0u) {
                 uint32_t rec[2] = {im->iat, rd32(esp)};
                 fwrite(rec, sizeof rec, 1u, g_rec);
             }
-            c->r[LM_EAX] = im->sh->fn(c, (const uint32_t *)GP(esp + 4u));
-            if (g_stop[0] != '\0') {
-                return 1;
+            if (im->is_present) {
+                uint64_t next_frame = (uint64_t)g_present_count + 1ull;
+                if (g_screenshot_path[0] != '\0') {
+                    uint64_t target_frame = g_screenshot_frame != 0ull ? g_screenshot_frame : (g_max_frames != 0ull ? g_max_frames : 30ull);
+                    if (next_frame == target_frame) {
+                        capture_swapchain_bmp(rd32(esp + 4u), g_screenshot_path, next_frame);
+                    }
+                }
+                for (uint32_t si = 0u; si < g_shot_n; ++si) {
+                    if (!g_shots[si].taken && g_shots[si].frame == next_frame) {
+                        g_shots[si].taken = 1;
+                        capture_swapchain_bmp(rd32(esp + 4u), g_shots[si].path, next_frame);
+                    }
+                }
+                if (g_input_n > 0u && (next_frame == 1ull || (next_frame % 50ull) == 0ull)) {
+                    printf("[frame] %llu\n", (unsigned long long)next_frame);
+                }
+            }
+            if ((im->sh->flags & SH_FREE) != 0u) {
+                c->r[LM_EAX] = im->sh->fn(c, (const uint32_t *)GP(esp + 4u));
+            } else {
+                EnterCriticalSection(&g_lock);
+                c->r[LM_EAX] = im->sh->fn(c, (const uint32_t *)GP(esp + 4u));
+                LeaveCriticalSection(&g_lock);
+            }
+            if (g_log_d3d_fail && im->is_d3d && (int32_t)c->r[LM_EAX] < 0) {
+                uint32_t hr = c->r[LM_EAX];
+                if (hr != 0x887a0002u && hr != 0x80004002u
+                    && strcmp(im->name, "ID3D11ShaderReflection_42#6") != 0
+                    && strcmp(im->name, "ID3D11ShaderReflectionConstantBuffer_42#0") != 0) {
+                    if (_InterlockedIncrement(&g_d3d_fail_logged) <= 64) {
+                        const uint32_t *args = (const uint32_t *)GP(esp + 4u);
+                        uint32_t na = im->sh->nargs;
+                        printf("[d3d-fail] %s!%s -> 0x%08x caller=%08x a0=%08x a1=%08x a2=%08x a3=%08x\n",
+                               im->dll, im->name, hr, rd32(esp),
+                               na > 0u ? args[0] : 0u, na > 1u ? args[1] : 0u,
+                               na > 2u ? args[2] : 0u, na > 3u ? args[3] : 0u);
+                        if (strcmp(im->name, "ID3D11Device#5") == 0 && na > 1u && args[1] != 0u) {
+                            const D3D11_TEXTURE2D_DESC *d = (const D3D11_TEXTURE2D_DESC *)GP(args[1]);
+                            printf("  [tex2d-desc] %ux%u mips=%u arr=%u fmt=%u sample=%u/%u usage=%u bind=0x%x cpu=0x%x misc=0x%x\n",
+                                   d->Width, d->Height, d->MipLevels, d->ArraySize, (unsigned)d->Format,
+                                   d->SampleDesc.Count, d->SampleDesc.Quality, (unsigned)d->Usage,
+                                   d->BindFlags, d->CPUAccessFlags, d->MiscFlags);
+                        }
+                    }
+                }
+            }
+            if (im->is_present) {
+                LONGLONG n = _InterlockedIncrement64(&g_present_count);
+                if (g_max_frames != 0ull && (uint64_t)n >= g_max_frames) {
+                    _InterlockedExchange(&g_frame_limit_hit, 1);
+                    _InterlockedExchange(&g_stopping, 1);
+                    if (g_stop_event != NULL) {
+                        SetEvent(g_stop_event);
+                    }
+                }
+            }
+            if (g_stopping != 0) {
+                goto done;
+            }
+            if (g_thread_exiting) {
+                stopped = 0;
+                goto done;
             }
             c->eip = rd32(esp);
             c->r[LM_ESP] = esp + 4u + 4u * im->sh->nargs;
@@ -1425,23 +4392,30 @@ static int run(void) {
         fn = find_fn(eip);
         if (fn < 0) {
             stop("no lifted code at %08x", eip);
-            return 1;
+            goto done;
         }
         if (eip == last_eip && c->steps == last_steps) {
             stop("%08x is not an instruction of the function that owns it (%08x)", eip, g_core->fns[fn].entry);
-            return 1;
+            goto done;
         }
         last_eip = eip;
         last_steps = c->steps;
+        last_fn = fn;
         ++g_entered[fn];
         c->cov = g_cov + g_cov_off[fn];
         g_core->fns[fn].fn(c);
         stop("lifted function %08x returned to the dispatcher", g_core->fns[fn].entry);
-        return 1;
+        goto done;
     }
+done:
+    g_level = level.outer;
+    memcpy(c->jb, level.outer_jb, sizeof level.outer_jb);
+    return stopped;
 }
 
-/* Calls a stdcall guest function from the host. */
+/* Calls a stdcall or cdecl guest function from the host; its result is in c->r[LM_EAX]. Re-entrant: a shim may
+ * call it. Returns 1 when the run stopped. A shim must not hold a host lock across it, because the guest may
+ * leave the call without returning (see run). */
 static int guest_call(uint32_t entry, uint32_t nargs, const uint32_t *args) {
     lift_ctx *c = g_c;
     uint32_t i, esp = c->r[LM_ESP];
@@ -1453,7 +4427,7 @@ static int guest_call(uint32_t entry, uint32_t nargs, const uint32_t *args) {
     c->r[LM_ESP] -= 4u;
     wr32(c->r[LM_ESP], RET_SENTINEL);
     c->eip = entry;
-    stopped = run();
+    stopped = run(esp);
     if (!stopped) {
         c->r[LM_ESP] = esp; /* a cdecl callee leaves its arguments */
     }
@@ -1461,6 +4435,34 @@ static int guest_call(uint32_t entry, uint32_t nargs, const uint32_t *args) {
 }
 
 /* ---- loader ---------------------------------------------------------------------------------- */
+
+/* Reserves every free range of the host's low 4 GiB, so guest address a can be host address a and nothing of the
+ * host's lands there later. Pages the host already uses there (the shared-data pages at 0x7ffe0000 on Windows)
+ * are marked reserved and never handed to the guest. */
+static void reserve_guest_space(void) {
+    MEMORY_BASIC_INFORMATION mbi;
+    uint64_t a = VM_LO, end = 1ull << 32;
+    while (a < end && VirtualQuery((void *)(uintptr_t)a, &mbi, sizeof mbi) != 0u) {
+        uint64_t lo = (uint64_t)(uintptr_t)mbi.BaseAddress, hi = lo + mbi.RegionSize, pn;
+        a = hi;
+        if (hi > end) {
+            hi = end;
+        }
+        if (mbi.State != MEM_FREE) {
+            for (pn = lo >> 12; pn < hi >> 12; ++pn) {
+                g_pstate[pn] = PG_RESERVED;
+                g_pbase[pn] = (uint32_t)(lo >> 12);
+            }
+            continue;
+        }
+        lo = (lo + 0xffffu) & ~0xffffull; /* allocation granularity; the rest of that block is the host's */
+        if (lo < hi && VirtualAlloc((void *)(uintptr_t)lo, (SIZE_T)(hi - lo), MEM_RESERVE, PAGE_NOACCESS) == NULL) {
+            fprintf(stderr, "live: cannot reserve guest addresses %08llx-%08llx (error %lu)\n", (unsigned long long)lo,
+                    (unsigned long long)hi, GetLastError());
+            exit(2);
+        }
+    }
+}
 
 static uint32_t load_image(const char *path) {
     FILE *f = fopen(path, "rb");
@@ -1471,18 +4473,20 @@ static uint32_t load_image(const char *path) {
     }
     g_image_size = image_size = ((uint32_t)size + LM_PAGE - 1u) & ~(LM_PAGE - 1u);
     lift_set_image(g_c, GP(LM_IMAGE_BASE), image_size);
-    lift_set_env(g_c, FS_BASE, NULL, NULL, 0u);
+    lift_set_env(g_c, MAIN_TEB, NULL, NULL, 0u);
     g_pstate = calloc(1u << 20, sizeof *g_pstate);
     g_pbase = calloc(1u << 20, sizeof *g_pbase);
     if (g_pstate == NULL || g_pbase == NULL) {
         die("out of memory");
     }
+    reserve_guest_space();
     vm_set(0u, VM_LO, PG_RESERVED, 0u);
+    vm_set(HOLE_LO, HOLE_HI, PG_RESERVED, HOLE_LO >> 12);
     vm_set(FAKE_EXE, FAKE_EXE + 0x100000u, PG_RESERVED, FAKE_EXE >> 12);
     vm_set(LM_IMAGE_BASE, LM_IMAGE_BASE + image_size, PG_COMMITTED, LM_IMAGE_BASE >> 12);
     vm_set(HEAP_LO, HEAP_HI, PG_COMMITTED, HEAP_LO >> 12);
     vm_set(g_stack_top - STACK_SIZE, g_stack_top, PG_COMMITTED, (g_stack_top - STACK_SIZE) >> 12);
-    vm_set(FS_BASE, TLS_ARRAY + 0x10000u, PG_COMMITTED, FS_BASE >> 12); /* thread block, PEB, TLS array */
+    vm_set(MAIN_TEB, HOLE_HI, PG_COMMITTED, MAIN_TEB >> 12); /* main thread's block, PEB, TLS array */
     if (fread(GP(LM_IMAGE_BASE), 1u, (size_t)size, f) != (size_t)size) {
         die("short read of the image");
     }
@@ -1516,7 +4520,7 @@ static uint32_t export_addr(const char *name) {
  *               size of block[1] (low, high), 0, &relaunch)        cdecl
  * A nonzero result makes the launcher start itself again. */
 static int launch(void) {
-    uint32_t entry = export_addr("entry_point"), size = VM_HI - 0x14a00000u, largest = 0u, mode = 1u, pn, n;
+    uint32_t entry = export_addr("entry_point"), size = g_vm_hi - 0x14a00000u, largest = 0u, mode = 1u, pn, n;
     uint32_t blocks = galloc(16u, 1), relaunch = galloc(4u, 1), args[9];
     if (entry == 0u || blocks == 0u || relaunch == 0u) {
         stop("launcher: no entry_point export or no memory");
@@ -1526,8 +4530,8 @@ static int launch(void) {
     if (size > 0x40000000u) {
         size = 0x40000000u;
     }
-    for (pn = 0u; pn < VM_HI >> 12; pn += n) {
-        n = vm_run(pn, VM_HI >> 12);
+    for (pn = 0u; pn < g_vm_hi >> 12; pn += n) {
+        n = vm_run(pn, g_vm_hi >> 12);
         if (g_pstate[pn] == PG_FREE && pn << 12 < 0x7d000000u && n << 12 > largest) {
             largest = n << 12;
         }
@@ -1571,19 +4575,30 @@ static void bind_imports(void) {
 
 static void init_thread(void) {
     uint32_t tls = data_dir(9u), cfg = data_dir(10u), cookie = cfg != 0u && rd32(cfg) >= 64u ? rd32(cfg + 60u) : 0u;
+    SYSTEM_INFO si;
     /* The Windows loader replaces the image's default stack cookie before the entry runs (load configuration). */
     if (cookie != 0u && rd32(cookie) == 0xbb40e64eu) {
         uint32_t v = (uint32_t)__rdtsc() ^ GetCurrentProcessId() ^ GetTickCount();
         wr32(cookie, v == 0xbb40e64eu || v == 0u ? 0xbb40e64fu : v);
     }
-    wr32(FS_BASE + 0x00u, 0xffffffffu); /* empty exception handler chain */
-    wr32(FS_BASE + 0x04u, g_stack_top);
-    wr32(FS_BASE + 0x08u, g_stack_top - STACK_SIZE);
-    wr32(FS_BASE + 0x18u, FS_BASE);
-    wr32(FS_BASE + 0x20u, GetCurrentProcessId());
-    wr32(FS_BASE + 0x24u, GetCurrentThreadId());
-    wr32(FS_BASE + 0x2cu, TLS_ARRAY);
-    wr32(FS_BASE + 0x30u, PEB_ADDR);
+    GetNativeSystemInfo(&si);
+    memset(GP(PEB_ADDR), 0, 0x400u);
+    wr32(PEB_ADDR + 0x08u, FAKE_EXE);        /* ImageBaseAddress */
+    wr32(PEB_ADDR + 0x10u, PROC_PARAMS_ADDR); /* ProcessParameters */
+    wr32(PEB_ADDR + 0x18u, 0x00010000u);     /* ProcessHeap */
+    wr32(PEB_ADDR + 0x64u, si.dwNumberOfProcessors > 32u ? 32u : si.dwNumberOfProcessors);
+    wr32(PEB_ADDR + 0xa4u, 6u);              /* OSMajorVersion */
+    wr32(PEB_ADDR + 0xa8u, 2u);              /* OSMinorVersion */
+    wr32(PEB_ADDR + 0xacu, 9200u);           /* OSBuildNumber */
+    wr32(PEB_ADDR + 0xb0u, 2u);              /* OSPlatformId = VER_PLATFORM_WIN32_NT */
+    memset(GP(PROC_PARAMS_ADDR), 0, 0x400u);
+    wr32(PROC_PARAMS_ADDR + 0x00u, 0x300u); /* MaximumLength */
+    wr32(PROC_PARAMS_ADDR + 0x04u, 0x300u); /* Length */
+    wr32(PROC_PARAMS_ADDR + 0x08u, 1u);     /* Flags: RTL_USER_PROC_PARAMS_NORMALIZED */
+    wr32(PROC_PARAMS_ADDR + 0x18u, (uint32_t)(uintptr_t)GetStdHandle(STD_INPUT_HANDLE));
+    wr32(PROC_PARAMS_ADDR + 0x1cu, (uint32_t)(uintptr_t)GetStdHandle(STD_OUTPUT_HANDLE));
+    wr32(PROC_PARAMS_ADDR + 0x20u, (uint32_t)(uintptr_t)GetStdHandle(STD_ERROR_HANDLE));
+    write_teb(FS_BASE, g_stack_top, STACK_SIZE, TLS_ARRAY);
     if (tls != 0u) {
         /* Static thread-local storage: this module is index 0. */
         uint32_t start = rd32(tls), end = rd32(tls + 4u), block = galloc(end - start + rd32(tls + 16u), 1);
@@ -1609,7 +4624,7 @@ static uint8_t addr_class(uint32_t v) {
     if (v - LM_IMAGE_BASE < g_image_size) {
         return 1u;
     }
-    if (v - IMPORT_BASE < g_nimp * IMPORT_STEP || v - FAKE_MODULE < g_nmod << 16 || v - FAKE_EXE < 0x100000u) {
+    if (v - IMPORT_BASE < g_nimp * IMPORT_STEP || v - FAKE_MODULE < g_nmod * MODULE_STEP || v - FAKE_EXE < 0x100000u) {
         return 3u;
     }
     return g_pstate[v >> 12] == PG_COMMITTED ? 2u : 0u;
@@ -1666,9 +4681,25 @@ static void write_mem(const char *prefix, uint32_t result) {
     write_regions(path, result, n, region);
 }
 
+static const volatile LONG64 *g_sort_steps;
+static const uint32_t *g_sort_entered;
+static int cmp_entered_desc(const void *pa, const void *pb) {
+    uint32_t a = *(const uint32_t *)pa, b = *(const uint32_t *)pb;
+    LONG64 sa = g_sort_steps[a], sb = g_sort_steps[b];
+    if (sa != sb) {
+        return sa > sb ? -1 : 1;
+    }
+    if (g_sort_entered[a] != g_sort_entered[b]) {
+        return g_sort_entered[a] > g_sort_entered[b] ? -1 : 1;
+    }
+    return a < b ? -1 : (a > b);
+}
+
 static void report(int stopped) {
     uint32_t i, fns = 0u, shimmed = 0u;
     uint64_t insns = 0u, total = g_cov_off[g_core->n_fns];
+    uint64_t total_steps = (g_main_ctx != NULL ? g_main_ctx->steps : 0ull) + (uint64_t)g_other_steps;
+    uint64_t total_transfers = g_thread_transfers + (uint64_t)g_other_transfers;
     for (i = 0u; i < g_core->n_fns; ++i) {
         fns += g_entered[i] != 0u;
     }
@@ -1678,18 +4709,37 @@ static void report(int stopped) {
     for (i = 0u; i < g_static_imports; ++i) {
         shimmed += g_imp[i].sh != NULL;
     }
-    if (stopped) {
+    if (g_frame_limit_hit != 0 && g_stop[0] == '\0') {
+        printf("REACHED: rendered %llu frames (stopped at --max-frames %llu)\n",
+               (unsigned long long)g_present_count, (unsigned long long)g_max_frames);
+    } else if (stopped || g_stopping != 0) {
+        const uint32_t *rr = g_stopping != 0 ? g_stop_r : g_c->r;
+        uint32_t reip = g_stopping != 0 ? g_stop_eip : g_c->eip;
+        const uint32_t *ring = g_stopping != 0 ? g_stop_ring : g_ring;
+        uint64_t rt = g_stopping != 0 ? g_stop_transfers : g_thread_transfers;
         printf("STOP: %s\n", g_stop);
-        printf("  eip=%08x eax=%08x ecx=%08x edx=%08x ebx=%08x esp=%08x ebp=%08x esi=%08x edi=%08x\n", g_c->eip,
-               g_c->r[0], g_c->r[1], g_c->r[2], g_c->r[3], g_c->r[4], g_c->r[5], g_c->r[6], g_c->r[7]);
+        if (g_stopping != 0 && g_stop_thread != (long)GetCurrentThreadId()) {
+            printf("  stopped on worker thread %ld\n", g_stop_thread);
+        }
+        printf("  eip=%08x eax=%08x ecx=%08x edx=%08x ebx=%08x esp=%08x ebp=%08x esi=%08x edi=%08x\n", reip,
+               rr[0], rr[1], rr[2], rr[3], rr[4], rr[5], rr[6], rr[7]);
         printf("  last transfers:");
-        for (i = 0u; i < RING && i < g_transfers; ++i) {
-            printf(" %08x", g_ring[(g_transfers - 1u - i) % RING]);
+        for (i = 0u; i < RING && i < rt; ++i) {
+            printf(" %08x", ring[(rt - 1u - i) % RING]);
         }
         printf("\n");
     }
-    printf("instructions executed:        %llu\n", (unsigned long long)g_c->steps);
-    printf("control transfers:            %llu\n", (unsigned long long)g_transfers);
+    printf("instructions executed:        %llu\n", (unsigned long long)total_steps);
+    if (g_started.QuadPart != 0) {
+        LARGE_INTEGER now, freq;
+        double seconds;
+        QueryPerformanceCounter(&now);
+        QueryPerformanceFrequency(&freq);
+        seconds = (double)(now.QuadPart - g_started.QuadPart) / (double)freq.QuadPart;
+        printf("run time:                     %.2f s, %.1f million instructions per second (shims included)\n", seconds,
+               seconds > 0.0 ? (double)total_steps / seconds / 1e6 : 0.0);
+    }
+    printf("control transfers:            %llu\n", (unsigned long long)total_transfers);
     printf("functions executed:           %u of %u\n", fns, g_core->n_fns);
     printf("distinct instructions reached: %llu of %llu\n", (unsigned long long)insns, (unsigned long long)total);
     printf("static imports with a shim:   %u of %u\n", shimmed, g_static_imports);
@@ -1712,15 +4762,108 @@ static void report(int stopped) {
         }
     }
     printf("\n");
+    if (g_profile_top > 0u) {
+        uint32_t *idx = malloc((size_t)g_core->n_fns * sizeof *idx);
+        if (idx != NULL) {
+            uint32_t n = 0u, show;
+            uint64_t cum_steps = 0ull;
+            double denom = total_steps != 0ull ? (double)total_steps : 1.0;
+            for (i = 0u; i < g_core->n_fns; ++i) {
+                if (g_entered[i] != 0u || g_fn_steps[i] != 0) {
+                    idx[n++] = i;
+                }
+            }
+            g_sort_steps = g_fn_steps;
+            g_sort_entered = g_entered;
+            qsort(idx, n, sizeof *idx, cmp_entered_desc);
+            show = g_profile_top < n ? g_profile_top : n;
+            for (i = 0u; i < show; ++i) {
+                uint32_t f = idx[i];
+                uint64_t fs = (uint64_t)g_fn_steps[f];
+                const lift_fn_entry *fe = &g_core->fns[f];
+                cum_steps += fs;
+                printf("[profile-top] 0x%08x steps=%llu (%.2f%%, cum=%.2f%%) entries=%u n_insn=%u\n",
+                       fe->entry, (unsigned long long)fs, 100.0 * (double)fs / denom,
+                       100.0 * (double)cum_steps / denom, g_entered[f], fe->n_insn);
+            }
+            free(idx);
+        }
+    }
+}
+
+static void add_input_evt(uint64_t frame, UINT msg, uint32_t wp, uint32_t lp, int x, int y, int has_xy) {
+    if (g_input_n >= 128u) die("too many --input events");
+    g_input_evts[g_input_n].frame = frame;
+    g_input_evts[g_input_n].msg = msg;
+    g_input_evts[g_input_n].wp = wp;
+    g_input_evts[g_input_n].lp = lp;
+    g_input_evts[g_input_n].x = x;
+    g_input_evts[g_input_n].y = y;
+    g_input_evts[g_input_n].has_xy = has_xy;
+    g_input_evts[g_input_n].sent = 0;
+    ++g_input_n;
+}
+
+static void parse_input_spec(const char *spec) {
+    char *buf = _strdup(spec), *tok, *ctx = NULL;
+    if (buf == NULL) die("out of memory");
+    for (tok = strtok_s(buf, ";", &ctx); tok != NULL; tok = strtok_s(NULL, ";", &ctx)) {
+        char op[32] = "";
+        unsigned long long frame = 0ull;
+        int x = 0, y = 0;
+        if (sscanf(tok, "%llu:%31[^:]:%d,%d", &frame, op, &x, &y) >= 3) {
+            uint32_t lp = (uint32_t)(((uint32_t)(uint16_t)y << 16) | (uint16_t)x);
+            if (strcmp(op, "move") == 0) {
+                add_input_evt(frame, WM_MOUSEMOVE, 0u, lp, x, y, 1);
+            } else if (strcmp(op, "down") == 0) {
+                add_input_evt(frame, WM_LBUTTONDOWN, MK_LBUTTON, lp, x, y, 1);
+            } else if (strcmp(op, "up") == 0) {
+                add_input_evt(frame, WM_LBUTTONUP, 0u, lp, x, y, 1);
+            } else if (strcmp(op, "click") == 0) {
+                add_input_evt(frame, WM_MOUSEMOVE, 0u, lp, x, y, 1);
+                add_input_evt(frame + 2ull, WM_MOUSEMOVE, 0u, lp, x, y, 1);
+                add_input_evt(frame + 4ull, WM_LBUTTONDOWN, MK_LBUTTON, lp, x, y, 1);
+                add_input_evt(frame + 8ull, WM_LBUTTONUP, 0u, lp, x, y, 1);
+            } else if (strcmp(op, "key") == 0) {
+                add_input_evt(frame, WM_KEYDOWN, (uint32_t)x, 1u, 0, 0, 0);
+                add_input_evt(frame + 4ull, WM_KEYUP, (uint32_t)x, 0xc0000001u, 0, 0, 0);
+            } else {
+                die("unknown --input op");
+            }
+        }
+    }
+    free(buf);
+}
+
+static void parse_shots_spec(const char *spec) {
+    char *buf = _strdup(spec), *tok, *ctx = NULL;
+    if (buf == NULL) die("out of memory");
+    for (tok = strtok_s(buf, ";", &ctx); tok != NULL; tok = strtok_s(NULL, ";", &ctx)) {
+        char *colon = strchr(tok, ':');
+        if (colon == NULL) die("bad --screenshots entry");
+        if (g_shot_n >= 16u) die("too many --screenshots entries");
+        *colon = '\0';
+        g_shots[g_shot_n].frame = strtoull(tok, NULL, 0);
+        GetFullPathNameA(colon + 1, sizeof g_shots[g_shot_n].path, g_shots[g_shot_n].path, NULL);
+        g_shots[g_shot_n].taken = 0;
+        ++g_shot_n;
+    }
+    free(buf);
 }
 
 int main(int argc, char **argv) {
     const char *image = NULL;
-    uint64_t max_insns = 20000000000ull;
-    uint32_t i, off = 0u, entry, args[3] = {LM_IMAGE_BASE, DLL_PROCESS_ATTACH, 0u};
+    uint32_t i, off = 0u, args[3] = {LM_IMAGE_BASE, DLL_PROCESS_ATTACH, 0u};
     wchar_t wide[2048];
     char cmd[2048] = "", record[MAX_PATH] = "", path[MAX_PATH + 8];
     int stopped;
+
+    InitializeCriticalSection(&g_lock);
+    InitializeCriticalSection(&g_heap_lock);
+    InitializeCriticalSection(&g_loader_lock);
+    InitializeCriticalSection(&g_stop_lock);
+    InitializeCriticalSection(&g_win_lock);
+    g_stop_event = CreateEventA(NULL, TRUE, FALSE, NULL);
 
     for (i = 1; i + 1u < (uint32_t)argc; i += 2u) {
         if (strcmp(argv[i], "--image") == 0) {
@@ -1728,11 +4871,27 @@ int main(int argc, char **argv) {
         } else if (strcmp(argv[i], "--game-dir") == 0) {
             snprintf(g_game_dir, sizeof g_game_dir, "%s", argv[i + 1]);
         } else if (strcmp(argv[i], "--max-insns") == 0) {
-            max_insns = strtoull(argv[i + 1], NULL, 0);
+            g_max_insns = strtoull(argv[i + 1], NULL, 0);
+        } else if (strcmp(argv[i], "--max-frames") == 0) {
+            g_max_frames = strtoull(argv[i + 1], NULL, 0);
+        } else if (strcmp(argv[i], "--screenshot") == 0) {
+            GetFullPathNameA(argv[i + 1], sizeof g_screenshot_path, g_screenshot_path, NULL);
+        } else if (strcmp(argv[i], "--screenshot-frame") == 0) {
+            g_screenshot_frame = strtoull(argv[i + 1], NULL, 0);
+        } else if (strcmp(argv[i], "--screenshots") == 0) {
+            parse_shots_spec(argv[i + 1]);
+        } else if (strcmp(argv[i], "--input") == 0) {
+            parse_input_spec(argv[i + 1]);
+        } else if (strcmp(argv[i], "--log-d3d-fail") == 0) {
+            g_log_d3d_fail = atoi(argv[i + 1]);
+        } else if (strcmp(argv[i], "--profile-top") == 0) {
+            g_profile_top = (uint32_t)strtoul(argv[i + 1], NULL, 0);
         } else if (strcmp(argv[i], "--trace") == 0) {
             g_trace = strtoull(argv[i + 1], NULL, 0);
         } else if (strcmp(argv[i], "--survey") == 0) {
             load_signatures(argv[i + 1]);
+        } else if (strcmp(argv[i], "--selftest-reenter") == 0) {
+            g_reenter_test = atoi(argv[i + 1]); /* a nested guest call before every import call */
         } else if (strcmp(argv[i], "--allow-writes") == 0) {
             g_allow_writes = atoi(argv[i + 1]);
         } else if (strcmp(argv[i], "--profile") == 0) {
@@ -1758,6 +4917,7 @@ int main(int argc, char **argv) {
             fclose(f);
             g_exe_path[strcspn(g_exe_path, "\r\n")] = '\0';
             cmd[strcspn(cmd, "\r\n")] = '\0';
+            g_vm_hi = VM_HI_2G;
         }
     }
     if (image == NULL) {
@@ -1768,25 +4928,23 @@ int main(int argc, char **argv) {
     }
 
     g_core = live_core_get();
-    g_mem = VirtualAlloc(NULL, 1ull << 32, MEM_RESERVE, PAGE_NOACCESS);
-    if (g_mem == NULL) {
-        die("cannot reserve the guest address space");
-    }
-    g_c = lift_ctx_create();
+    g_main_ctx = g_c = lift_ctx_create();
+    g_pt = g_c->pt;
     lift_set_thunks(g_c, g_core->thunks, g_core->n_thunks);
     load_image(image);
     g_cov_off = calloc(g_core->n_fns + 1u, sizeof *g_cov_off);
     g_entered = calloc(g_core->n_fns, sizeof *g_entered);
+    g_fn_steps = g_profile_top != 0u ? calloc(g_core->n_fns, sizeof *g_fn_steps) : NULL;
     for (i = 0u; i < g_core->n_fns; ++i) {
         g_cov_off[i] = off;
         off += g_core->fns[i].n_insn;
     }
     g_cov_off[g_core->n_fns] = off;
     g_cov = calloc(off + 1u, 1u);
-    if (g_cov_off == NULL || g_entered == NULL || g_cov == NULL) {
+    if (g_cov_off == NULL || g_entered == NULL || g_cov == NULL || (g_profile_top != 0u && g_fn_steps == NULL)) {
         die("out of memory");
     }
-    g_c->limit = g_c->budget = max_insns;
+    g_c->limit = g_c->budget = g_max_insns != 0ull ? g_max_insns : ~0ull;
 
     if (cmd[0] == '\0') {
         snprintf(cmd, sizeof cmd, "\"%s\\Rome2.exe\"", g_game_dir);
@@ -1801,15 +4959,17 @@ int main(int argc, char **argv) {
         die("cannot enter the game directory");
     }
 
-    entry = LM_IMAGE_BASE + rd32(LM_IMAGE_BASE + rd32(LM_IMAGE_BASE + 0x3cu) + 24u + 16u);
-    printf("image %s, %u lifted functions, DLL entry %08x\n", image, g_core->n_fns, entry);
+    g_dll_entry = LM_IMAGE_BASE + rd32(LM_IMAGE_BASE + rd32(LM_IMAGE_BASE + 0x3cu) + 24u + 16u);
+    printf("image %s, %u lifted functions (%u in their atomic form), DLL entry %08x\n", image, g_core->n_fns,
+           g_core->n_atomic, g_dll_entry);
     if (record[0] != '\0') {
         snprintf(path, sizeof path, "%s.trace", record);
         if ((g_rec = fopen(path, "wb")) == NULL) {
             die("cannot write the call record");
         }
     }
-    stopped = guest_call(entry, 3u, args);
+    QueryPerformanceCounter(&g_started);
+    stopped = guest_call(g_dll_entry, 3u, args);
     if (g_rec != NULL) {
         /* A recording covers the DLL entry only, which is what orig32 observes. */
         fclose(g_rec);
@@ -1826,5 +4986,5 @@ int main(int argc, char **argv) {
         }
     }
     report(stopped);
-    return stopped;
+    return (stopped || g_stopping != 0) && !(g_frame_limit_hit != 0 && g_stop[0] == '\0');
 }

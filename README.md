@@ -47,33 +47,40 @@ x64 port milestones, and the type-recovery layers.
 
 ## Open work
 
-- **Post-validation rewrite:** After decompilation and validation are complete, the
-  engine will be rewritten in Rust for memory safety, modern tooling, and long-term
-  maintainability. See `docs/rust_rewrite_decision.md`.
+- **Live execution:** the lifted tier runs as one real x64 process
+  (`port/lifted_live/live.exe`): 93,107 lifted functions (11,827 of them listed
+  in `extra_functions.tsv` beyond the canonical index), the guest in the low
+  4 GiB at its own addresses, guest threads as host threads, guest SEH
+  (`RaiseException`, `RtlUnwind`), real file mapping and Direct3D 11 through
+  `d3d11_bridge.c`; 375 of 615 static imports have a shim. It renders the main
+  menu (the game's own "TIME TO FIRST FRAME" line, about 140-190 s, with the
+  401 hottest functions of `hot_functions.tsv` compiled `/O2`), and with scripted clicks (`--input`)
+  it starts the prologue, loads "The Siege of Capua" and plays the battle's
+  opening cutscene. Open: a rule for the battle rung (`milestones.py` has
+  none, so the rung stays uncounted); comparisons with the original game for
+  rungs 2-8 (the three Direct3D rungs wait on a record of the original from
+  `scripts/lift/watch_game.py`, the others have no comparison method yet); 19
+  unexplained dwords in the DLL-init comparison; three Direct3D calls that
+  return `E_INVALIDARG` after the first frame.
+- **Native-width migration:** the identity-mapped guest space, guest threads
+  and guest SEH are in the runner. Not started: the native tier (`port/native/`,
+  structure headers at original layout, adapters between native and lifted
+  code, and an admission gate bit-exact against the lifted function), its
+  pilot (CA string and VFS name-table functions, the hottest at start-up),
+  upstream x64 libcurl and Lua 5.1.4 bound at their API entries, and engine
+  data above 4 GiB, which needs gameplay reached first.
 - **Next x64 milestone:** not yet frozen. The `entry_point` (`0x100edd70`)
   entry decision is admitted up to the hard stops `0x100edf41` and
   `0x100edf94`. Past them lie the installed tail, exception gap, common
   epilogue, `CoUninitialize`, and SEH restoration. See
   `docs/x64_next_milestone_candidates.md`.
-- **Startup type recovery:** Partition 8 is sealed at Layer 71, and Layer 72
-  opens Partition 9 by closing 6 of the 9 remaining direct jump targets
-  (`0x100dacb0`, `0x10fd964a`, `0x116b326e`, `0x116b327b`, `0x116bd580`,
-  `0x116bd810`), leaving 3 direct jump edges (`0x10cb0440->0x10cb6520`,
-  `0x11695ee2->0x11695ffa`, `0x11695ee2->0x11695e3c`), the two non-proc
-  handler addresses `entry_point` installs by address (`0x116be3d8`,
-  `0x100ee5d0`, both pinned in `read_bytes` and `instruction_witnesses`),
-  and everything reached only through virtual slots. Then the further engine
-  and export roots.
-- **Live execution:** recovered routines run only as bounded, test-only
-  transcripts with injected effects. Native Win32 file mapping (`CreateFileA`,
-  `MapViewOfFile`), threading, and CRT effects are modelled, not executed.
-- **Resource loading:** the rest of the original XML object ABI, exact
-  partial-parser and exception outcomes, and full resource-backed constructor
-  equivalence.
-- **Unit cards:** finish the provisional external helper and ownership boundary
-  (`0x10145c70`, `docs/x64_battle_unitcard_10145c70.md`), the remaining
-  methods, and the meaning of opaque 32-bit words before widening any of them
-  into native pointers or ownership links.
+- **Handwritten type recovery:** frozen by `CLAUDE.md`: no new layers,
+  partitions or `*_ops` models in `port/recovered_types/` unless a request
+  names the function or file. The last layer is Layer 86 of Partition 13
+  (libcurl, which `CLAUDE.md` also excludes from hand reconstruction). Startup
+  type recovery, resource loading (the rest of the XML object ABI) and unit
+  cards (`0x10145c70`, `docs/x64_battle_unitcard_10145c70.md`) are paused with
+  it.
 - **Engine classes:** RTTI class recovery into headers, engine and FaceFX
   layouts, complete vtable bounds and callable method signatures, and general
   allocator and threading behaviour.
@@ -84,9 +91,13 @@ x64 port milestones, and the type-recovery layers.
   63,326-function canonical index. Against the current 81,280-function local
   export its local-only tests fail (`initterm_e_int` finds 7 exact joins where
   1 is pinned). Re-pinning needs a reviewed admission, not a hash update.
-- **Game integration:** port additional hot code paths to native pointer width
-  and integrate the main loop, renderer (D3D9/D3D11), campaign, battle, UI,
-  audio, networking, and save system.
+- **Game integration:** the main loop and Direct3D 11 renderer run as lifted
+  code (see Live execution). Still to reach and compare: battle play past the
+  prologue cutscene, campaign, UI beyond the front end, audio, networking and
+  the save system; then hot paths moved to native pointer width.
+- **Post-validation rewrite:** After decompilation and validation are complete, the
+  engine will be rewritten in Rust for memory safety, modern tooling, and long-term
+  maintainability. See `docs/rust_rewrite_decision.md`.
 
 ## Target binary
 

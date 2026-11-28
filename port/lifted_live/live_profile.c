@@ -202,7 +202,8 @@ static void look(watched *w, DWORD ms) {
     ULONG64 cycles = 0u, used;
     uint64_t first = 0u;
     uint32_t depth, entry = 0u;
-    char name[sizeof(SYMBOL_INFO) + 256u], module[MAX_PATH];
+    char name[sizeof(SYMBOL_INFO) + 256u], caller_name[sizeof(SYMBOL_INFO) + 256u], module[MAX_PATH], caller[320] = "";
+    uint32_t guest = 0u;
     const char *kind = "M", *text = "?";
     if (!QueryThreadCycleTime(w->h, &cycles) || cycles - w->cycles < MIN_CYCLES) {
         return; /* has not run since the last look, or only for the look itself */
@@ -222,18 +223,35 @@ static void look(watched *w, DWORD ms) {
         first = ctx.Rip;
         for (depth = 0u; depth < MAX_DEPTH; ++depth) {
             const uint64_t pc = depth == 0u ? first : f.AddrPC.Offset;
-            if (pc >= g_lifted_lo && pc < g_lifted_hi && (entry = lifted_entry(pc)) != 0u) {
+            if (kind[0] != 'R' && pc >= g_lifted_lo && pc < g_lifted_hi && (entry = lifted_entry(pc)) != 0u) {
                 kind = depth == 0u ? "G" : "H";
                 break;
             }
-            if (pc >= g_exe_lo && pc < g_exe_hi) {
+            if (pc >= g_exe_lo && pc < g_exe_hi && kind[0] == 'R') {
+                /* above a runner leaf: the first other live.exe function is its caller */
+                SYMBOL_INFO *sym = (SYMBOL_INFO *)caller_name;
+                IMAGEHLP_LINE64 line = {sizeof line};
+                DWORD64 off = 0u;
+                DWORD col = 0u;
+                sym->SizeOfStruct = sizeof(SYMBOL_INFO);
+                sym->MaxNameLen = 255u;
+                if (caller[0] == '\0' && SymFromAddr(g_proc, pc - 1u, &off, sym) && strcmp(sym->Name, text) != 0) {
+                    if (SymGetLineFromAddr64(g_proc, pc - 1u, &col, &line)) {
+                        const char *base = strrchr(line.FileName, '\\');
+                        snprintf(caller, sizeof caller, "%s:%s:%lu", sym->Name, base != NULL ? base + 1 : line.FileName, line.LineNumber);
+                    } else {
+                        snprintf(caller, sizeof caller, "%s", sym->Name);
+                    }
+                }
+            } else if (pc >= g_lifted_lo && pc < g_lifted_hi && kind[0] == 'R' && (guest = lifted_entry(pc)) != 0u) {
+                break; /* the lifted function that called into the runner */
+            } else if (pc >= g_exe_lo && pc < g_exe_hi) {
                 SYMBOL_INFO *sym = (SYMBOL_INFO *)name;
                 DWORD64 off = 0u;
                 sym->SizeOfStruct = sizeof(SYMBOL_INFO);
                 sym->MaxNameLen = 255u;
                 kind = "R";
                 text = SymFromAddr(g_proc, pc, &off, sym) ? sym->Name : "live.exe";
-                break;
             }
             if (!StackWalk64(IMAGE_FILE_MACHINE_AMD64, g_proc, w->h, &f, &ctx, NULL, SymFunctionTableAccess64, SymGetModuleBase64, NULL)
                 || f.AddrPC.Offset == 0u) {
@@ -257,6 +275,10 @@ static void look(watched *w, DWORD ms) {
             && GetModuleBaseNameA(g_proc, mod, module, sizeof module) != 0u) {
             text = module;
         }
+    }
+    if (kind[0] == 'R') {
+        fprintf(g_out, "%lu\t%lu\t%s\t%s\t%llu\t%s\t%08x\n", ms, w->tid, kind, text, used, caller[0] != '\0' ? caller : "-", guest);
+        return;
     }
     fprintf(g_out, "%lu\t%lu\t%s\t%s\t%llu\n", ms, w->tid, kind, text, used);
 }
@@ -287,7 +309,7 @@ int main(int argc, char **argv) {
         die("cannot start live.exe");
     }
     g_proc = pi.hProcess;
-    SymSetOptions(SYMOPT_DEFERRED_LOADS | SYMOPT_UNDNAME);
+    SymSetOptions(SYMOPT_DEFERRED_LOADS | SYMOPT_UNDNAME | SYMOPT_LOAD_LINES);
     SymInitialize(g_proc, NULL, FALSE);
     start = GetTickCount();
     while (WaitForSingleObject(g_proc, INTERVAL_MS) == WAIT_TIMEOUT) {

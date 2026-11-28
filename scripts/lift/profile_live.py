@@ -46,11 +46,15 @@ def report(top: int) -> None:
     guest: collections.Counter = collections.Counter()
     helper: collections.Counter = collections.Counter()
     other: collections.Counter = collections.Counter()
+    via: collections.Counter = collections.Counter()
     last_ms = looks = 0
     for line in (OUT / "samples.tsv").read_text(encoding="utf-8", errors="replace").splitlines():
-        if line.count("\t") != 4 or not line.rsplit("\t", 1)[1].isdigit():
+        fields = line.split("\t")
+        if len(fields) not in (5, 7) or not fields[4].isdigit():
             continue  # the line being written when the run was ended
-        ms, tid, kind, name, cycles = line.split("\t")
+        ms, tid, kind, name, cycles = fields[:5]
+        if len(fields) == 7:
+            via[(name, fields[5], fields[6])] += int(cycles)
         weight = int(cycles)
         last_ms = int(ms)
         looks += 1
@@ -88,6 +92,10 @@ def report(top: int) -> None:
     print(f"top {top} outside lifted code:")
     for (kind, name), n in other.most_common(top):
         print(f"  {share(n)}  {'runner ' if kind == 'R' else 'module '}{name}")
+    if via:
+        print(f"top {top} runner functions by their caller in live.exe and the lifted function above it:")
+        for (name, caller, entry), n in via.most_common(top):
+            print(f"  {share(n)}  {name} <- {caller} <- {entry}")
 
 
 def main(argv=None) -> int:
