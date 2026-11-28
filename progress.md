@@ -326,6 +326,33 @@ process that can execute nothing else. Design, trial protocol and exclusions:
   README row measured in instructions reached. The two are never added: a
   lifted function does not count toward typed recovery.
 
+## Live runner
+
+The lifted tier linked into one x64 process, `port/lifted_live/live.exe`, with
+imports shimmed to real Win32 (see README "Live execution"). Rungs and their
+evidence: `port/lifted_live/milestones.json`.
+
+- [x] Five parallel lanes (2026-11-28):
+  - DLL-init comparison: the 19 differing dwords of the writable sections are
+    traced to FLS slots, process-heap and semaphore handles, clock readings,
+    the TLS index and cookie-encoded pointers, and counted in two new,
+    separate, address-listed categories (`environment_answer` 10,
+    `encoded_pointer_pair` 9). Unexplained: 0. No shim or lifter defect.
+  - The three `E_INVALIDARG` returns after the first frame are the game's own
+    request (`CreateTexture2D` from `0x115c8b7a` for a texture built at
+    `0x11400086` with flags `0x20001a0`), refused by Direct3D 11 for x86 and
+    x64 alike; `test_d3d11_bridge.c` holds that behaviour.
+  - Sound: `audio_bridge.c` bridges DirectSound 8 for the lifted Wwise sink
+    (`0x1166bd50`); a capped run to the menu wrote 690,534 non-zero samples.
+  - Rung comparisons from outside the game: `watch_rungs.py` and
+    `compare_rungs.py` for the menu (game log via OutputDebugString), VFS
+    (`mods.log.txt` and pack-open order) and window rungs. They wait on a
+    record of the original game.
+  - `docs/lua_binding_audit.md`: the image's Lua (5.1, `float` numbers) is
+    used through 70 API entries at 9,701 call sites with no direct access to
+    its internals, so upstream x64 Lua can replace it at those entries, given
+    adapters and Lua memory kept below 4 GiB.
+
 ## Type-recovery layers
 
 Step 2 of the project: types, layouts, and ownership. The code-recovery agent

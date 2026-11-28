@@ -51,8 +51,10 @@ x64 port milestones, and the type-recovery layers.
   (`port/lifted_live/live.exe`): 93,107 lifted functions (11,827 of them listed
   in `extra_functions.tsv` beyond the canonical index), the guest in the low
   4 GiB at its own addresses, guest threads as host threads, guest SEH
-  (`RaiseException`, `RtlUnwind`), real file mapping and Direct3D 11 through
-  `d3d11_bridge.c`; 375 of 615 static imports have a shim. It renders the main
+  (`RaiseException`, `RtlUnwind`), real file mapping, Direct3D 11 through
+  `d3d11_bridge.c` and DirectSound 8 through `audio_bridge.c` (the lifted
+  Wwise plays sound; XAudio2 stays refused because it calls the guest back on
+  its own threads); 375 of 615 static imports have a shim. It renders the main
   menu (the game's own "TIME TO FIRST FRAME" line, about 140-190 s, with the
   401 hottest functions of `hot_functions.tsv` compiled `/O2`), and with scripted clicks (`--input`)
   it starts the prologue, loads "The Siege of Capua" and plays the battle's
@@ -61,15 +63,23 @@ x64 port milestones, and the type-recovery layers.
   rungs 2-8 (the three Direct3D rungs and the VFS rung wait on records of the
   original from `scripts/lift/watch_game.py`, the VFS, window and menu rungs on
   records from `scripts/lift/watch_rungs.py` (`scripts/lift/compare_rungs.py`
-  says what each compares); `entry_point` has no method seen from outside); 19
-  unexplained dwords in the DLL-init comparison; three Direct3D calls that
-  return `E_INVALIDARG` after the first frame.
+  says what each compares); `entry_point` has no method seen from outside); the
+  window's empty title (probably the `DefWindowProcW` shim answering
+  `WM_NCCREATE` itself). Explained, not defects: the DLL-init comparison's 19
+  former differences (FLS slots, heap and handle values, clocks, the TLS index
+  and encoded pointers, counted as `environment_answer` and
+  `encoded_pointer_pair`; 0 unexplained), and the three `E_INVALIDARG` returns
+  after the first frame, a 1x1 dynamic texture with a full mip chain that the
+  game itself asks for at `0x11400086` and that Direct3D 11 refuses on x86 as
+  on x64.
 - **Native-width migration:** the identity-mapped guest space, guest threads
   and guest SEH are in the runner. Not started: the native tier (`port/native/`,
   structure headers at original layout, adapters between native and lifted
   code, and an admission gate bit-exact against the lifted function), its
   pilot (CA string and VFS name-table functions, the hottest at start-up),
-  upstream x64 libcurl and Lua 5.1.4 bound at their API entries, and engine
+  upstream x64 libcurl and Lua bound at their API entries (the image's Lua is
+  5.1 with `float` numbers, not stock 5.1.4; `docs/lua_binding_audit.md` finds
+  it replaceable at its 70 entries), and engine
   data above 4 GiB, which needs gameplay reached first.
 - **Next x64 milestone:** not yet frozen. The `entry_point` (`0x100edd70`)
   entry decision is admitted up to the hard stops `0x100edf41` and
