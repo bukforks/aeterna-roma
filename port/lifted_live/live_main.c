@@ -15,6 +15,7 @@
  * guest address a is host address a. Guest threads run as host threads.
  */
 #include "live.h"
+#include "audio_bridge.h"
 
 #include <intrin.h>
 #include <setjmp.h>
@@ -2359,7 +2360,6 @@ SHIM(CoTaskMemFree) { gfree(a[0]); return 0u; }
 SHIM(CoCreateInstance) {
     static const GUID CLSID_XAudio2_27 = {0x5a508685, 0xa254, 0x4fba, {0x9b, 0x82, 0x9a, 0x24, 0xb0, 0x03, 0x06, 0xaf}};
     static const GUID CLSID_XAudio2_27_Debug = {0xdb05ea35, 0x0329, 0x4d4b, {0xa5, 0x3a, 0x6d, 0xea, 0xd0, 0x3d, 0x38, 0x52}};
-    static const GUID CLSID_DirectSound8_32 = {0x3901cc3f, 0x84b5, 0x4fa4, {0xba, 0x35, 0xaa, 0x81, 0x72, 0xb8, 0xa0, 0x9b}};
     static const GUID CLSID_DirectSound_32 = {0x47d4d946, 0x62e8, 0x11cf, {0x93, 0xbc, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00}};
     static const GUID CLSID_MMDeviceEnumerator_32 = {0xbcde0395, 0xe52f, 0x467c, {0x8e, 0x3d, 0xc4, 0x57, 0x92, 0x91, 0x69, 0x2e}};
     const GUID *rclsid = (const GUID *)GP(a[0]);
@@ -2368,15 +2368,17 @@ SHIM(CoCreateInstance) {
     HRESULT hr;
     wr32(a[4], 0u);
     if (IsEqualGUID(rclsid, &CLSID_XAudio2_27) || IsEqualGUID(rclsid, &CLSID_XAudio2_27_Debug) ||
-        IsEqualGUID(rclsid, &CLSID_DirectSound8_32) || IsEqualGUID(rclsid, &CLSID_DirectSound_32) ||
-        IsEqualGUID(rclsid, &CLSID_MMDeviceEnumerator_32)) {
-        return (uint32_t)REGDB_E_CLASSNOTREG; /* let Wwise fall back to CAkSinkDummy */
+        IsEqualGUID(rclsid, &CLSID_DirectSound_32) || IsEqualGUID(rclsid, &CLSID_MMDeviceEnumerator_32)) {
+        return (uint32_t)REGDB_E_CLASSNOTREG; /* Wwise goes on to its DirectSound sink (audio_bridge.c) */
     }
     hr = CoCreateInstance(rclsid, NULL, a[2], (const IID *)GP(a[3]), (void **)&object);
     if (FAILED(hr)) {
         return (uint32_t)hr; /* the class is not available on this system: the guest gets the real answer */
     }
     wr32(a[4], com_wrap(object, (const GUID *)GP(a[3])));
+    if (rd32(a[4]) == 0u) {
+        wr32(a[4], audio_bridge_wrap(object, GP(a[3])));
+    }
     if (rd32(a[4]) == 0u) {
         object->lpVtbl->Release(object);
         guid_text(a[0], clsid);
@@ -3749,6 +3751,8 @@ SHIM(BinkGetError) {
 
 #define D3D11_BRIDGE_LIVE
 #include "d3d11_bridge.c"
+#define AUDIO_BRIDGE_LIVE
+#include "audio_bridge.c"
 
 static const shim g_shims[] = {
     SF(GetLastError, 0), SF(SetLastError, 1), SF(GetSystemTimeAsFileTime, 1), SF(GetCurrentProcessId, 0),
@@ -3944,6 +3948,7 @@ static const shim g_shims[] = {
     SF(AppPolicyGetThreadInitializationType, 2), SF(AppPolicyGetProcessTerminationMethod, 2),
     SF(AppPolicyGetWindowingModel, 2), SF(AppPolicyGetShowDeveloperDiagnostic, 2),
     D3D11_BRIDGE_SHIMS
+    AUDIO_BRIDGE_SHIMS
 };
 
 static const shim *find_shim(const char *dll, const char *name) {
