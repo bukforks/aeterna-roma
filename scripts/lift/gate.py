@@ -17,6 +17,11 @@ failed:
     native    scripts/lift/check_native.py (--quick: only its sse-compare check)
               the native stand-ins of port/native/ against the original bytes and against the lifted functions they
               replace, and live_sse.h's compare helpers against the instructions
+    audio     scripts/lift/check_audio_bridge.py
+              the DirectSound bridge against the x86 SDK layout and the host's DirectSound 8, linked and included
+              as live_main.c does (NOT CHECKED on a machine without an audio output device)
+    openssl   scripts/lift/check_openssl_shims.py
+              port/lifted_live/openssl_shims.c against the installed OpenSSL DLLs' exports and the image's exit path
     start-up  scripts/lift/compare_orig.py
               the lifted DLL start-up against the original DLL in a 32-bit process; fails when the import calls or
               the DLL entry result differ
@@ -26,7 +31,8 @@ failed:
               longer reached.
 
 start-up warns when live.exe runs under a Windows compatibility layer (see compat_layer). start-up and run need the
-game image and the built tier and are skipped, visibly, without them; fast-rt needs
+game image and the built tier and are skipped, visibly, without them; openssl reads the game's files and is skipped
+under --quick and without them; fast-rt needs
 neither and is skipped the same way in a checkout that has no such header. The game allows one instance of
 itself: do not run this while another live.exe of the same checkout is running.
 """
@@ -61,6 +67,16 @@ def step_ledger() -> tuple[bool, str]:
 def step_bridge() -> tuple[bool, str]:
     ok, text = command(str(LIFT / "gen_d3d11_bridge.py"), "--test")
     return ok, "\n".join(line for line in text.splitlines() if "checks passed" in line or "NOT CHECKED" in line) if ok else text[-3000:]
+
+
+def step_audio() -> tuple[bool, str]:
+    ok, text = command(str(LIFT / "check_audio_bridge.py"))
+    return ok, "\n".join(line for line in text.splitlines() if "checks passed" in line or "NOT CHECKED" in line) if ok else text[-3000:]
+
+
+def step_openssl() -> tuple[bool, str]:
+    ok, text = command(str(LIFT / "check_openssl_shims.py"))
+    return ok, text[-3000:]
 
 
 def step_fast_rt() -> tuple[bool, str]:
@@ -126,6 +142,8 @@ def main(argv=None) -> int:
     no_header = "" if check_fast_rt.header_path(ROOT).exists() else f"no {check_fast_rt.HEADER.as_posix()} in this checkout"
     steps = [("ledger", step_ledger, ""), ("bridge", step_bridge, ""), ("fast-rt", step_fast_rt, no_header),
              ("native", lambda: step_native(bool(why)), ""),
+             ("audio", step_audio, ""),
+             ("openssl", step_openssl, "--quick" if args.quick else "" if IMAGE_PATH.exists() else "no game image in this checkout"),
              ("start-up", step_startup, why), ("run", lambda: step_run(args.record), why)]
     failed = []
     for name, fn, skip in steps:
