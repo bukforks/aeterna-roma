@@ -42,6 +42,8 @@ import sys
 import time
 from array import array
 
+import live_lock
+import run_log
 import toolchain
 from build_live import LIVE_DIR, OUT
 from image import IMAGE_PATH
@@ -305,19 +307,19 @@ def main() -> int:
         return 1
     for name in ("orig.trace", "orig.mem", "orig.heap", "orig.env", "orig.valloc", "lifted.trace", "lifted.mem", "lifted.heap"):
         (OUT / name).unlink(missing_ok=True)
+    slot = live_lock.acquire("orig32.exe, then live.exe (compare_orig.py)")  # released at exit if not before
     started = time.perf_counter()
     ref = subprocess.run([str(orig32), str(game_dir), str(OUT / "orig")], capture_output=True, text=True, errors="replace", timeout=600)
     print((ref.stdout + ref.stderr).strip())
     if ref.returncode != 0 or not (OUT / "orig.mem").exists():
         print(f"orig32 failed (exit {ref.returncode})", file=sys.stderr)
         return 1
-    run = subprocess.run([str(OUT / "live.exe"), "--image", str(OUT / "image.bin"), "--game-dir", str(game_dir),
-                          "--record", str(OUT / "lifted"), "--mirror", str(OUT / "orig.env"),
-                          "--place", str(OUT / "orig.valloc"), *sys.argv[1:]],
-                         capture_output=True, text=True, errors="replace", timeout=1800)
+    _, out, err = run_log.run([OUT / "live.exe", "--image", OUT / "image.bin", "--game-dir", game_dir,
+                               "--record", OUT / "lifted", "--mirror", OUT / "orig.env",
+                               "--place", OUT / "orig.valloc", *sys.argv[1:]], OUT / "last_compare_run.txt", timeout=1800)
     window = time.perf_counter() - started  # both runs, and so any two clock readings of theirs, lie in it
-    (OUT / "last_compare_run.txt").write_text(run.stdout + run.stderr, encoding="utf-8", newline="\n")
-    print("\n".join(line for line in (run.stdout + run.stderr).splitlines() if line.startswith(("STOP", "  eip", "instructions exec"))))
+    slot.release()
+    print("\n".join(line for line in (out + err).splitlines() if line.startswith(("STOP", "  eip", "instructions exec"))))
     if not (OUT / "lifted.mem").exists():
         print("live.exe wrote no record", file=sys.stderr)
         return 1

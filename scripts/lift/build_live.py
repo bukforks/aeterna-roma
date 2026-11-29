@@ -13,9 +13,10 @@ Output in generated/lifted/live/ (git-ignored):
     lifted.dll               the lifted functions and port/lifted_live/live_rt.c
     live.exe                 port/lifted_live/live_main.c
     image.bin                the mapped image the runner loads
-    last_run.txt             output of the last run
+    last_run.txt             output of the last run, written as it comes (run_log.py)
 
-The inventory's lifted sources are reused while core/functions.tsv exists; --relift regenerates them.
+The inventory's lifted sources are reused while core/functions.tsv exists; --relift regenerates them. Each run
+holds the machine's live-run slot (live_lock.py) while it lasts.
 """
 from __future__ import annotations
 
@@ -25,13 +26,14 @@ import hashlib
 import heapq
 import json
 import re
-import subprocess
 import sys
 import time
 from pathlib import Path
 
 import live_extra
+import live_lock
 import live_ops
+import run_log
 import toolchain
 from build_batch import _thunk_definition, _write, build_batch
 from image import GENERATED, IMAGE_PATH, ROOT, flat_image_path, load_functions
@@ -330,11 +332,11 @@ def stack_bytes_table() -> Path:
 
 
 def run_live(extra_args) -> tuple[int, str]:
-    proc = subprocess.run([str(OUT / "live.exe"), "--image", str(OUT / "image.bin"), "--game-dir", str(IMAGE_PATH.parent),
-                           "--profile", str(OUT / "profile"), *extra_args], capture_output=True, text=True, errors="replace")
-    text = proc.stdout + proc.stderr
-    (OUT / "last_run.txt").write_text(text, encoding="utf-8", newline="\n")
-    return proc.returncode, text
+    """last_run.txt grows as live.exe prints (run_log.py) and is stdout then stderr once it ends."""
+    with live_lock.acquire("live.exe (build_live.py --run)"):
+        code, out, err = run_log.run([OUT / "live.exe", "--image", OUT / "image.bin", "--game-dir", IMAGE_PATH.parent,
+                                      "--profile", OUT / "profile", *extra_args], OUT / "last_run.txt")
+    return code, out + err
 
 
 STATUS = LIVE_DIR / "status.json"

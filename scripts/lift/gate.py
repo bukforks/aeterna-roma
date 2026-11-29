@@ -27,8 +27,8 @@ failed:
 
 start-up warns when live.exe runs under a Windows compatibility layer (see compat_layer). start-up and run need the
 game image and the built tier and are skipped, visibly, without them; fast-rt needs
-neither and is skipped the same way in a checkout that has no such header. The game allows one instance of
-itself: do not run this while another live.exe of the same checkout is running.
+neither and is skipped the same way in a checkout that has no such header. start-up and run each hold the machine's
+live-run slot (scripts/lift/live_lock.py) while they last, waiting for it when another run has it.
 """
 from __future__ import annotations
 
@@ -41,6 +41,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_fast_rt  # noqa: E402
+import live_lock  # noqa: E402
 import milestones  # noqa: E402
 from image import GENERATED, IMAGE_PATH, ROOT  # noqa: E402
 
@@ -90,7 +91,8 @@ def compat_layer(exe: Path) -> str:
 
 
 def step_startup() -> tuple[bool, str]:
-    ok, text = command(str(LIFT / "compare_orig.py"))
+    with live_lock.acquire("gate.py start-up"):  # compare_orig.py runs in this slot; a wait is shown here
+        ok, text = command(str(LIFT / "compare_orig.py"))
     layer = compat_layer(GENERATED / "live" / "live.exe")
     note = (f"\nWARNING: live.exe runs with a compatibility layer ({layer}). Its environment then has __COMPAT_LAYER, "
             "which the guest's CRT copies like any variable: the lifted start-up makes one HeapAlloc (from 0x116ab77b) "
@@ -102,7 +104,8 @@ def step_startup() -> tuple[bool, str]:
 
 
 def step_run(record: bool) -> tuple[bool, str]:
-    _, text = command(str(LIFT / "build_live.py"), "--run")  # ends at a STOP: see the module text
+    with live_lock.acquire("gate.py run"):
+        _, text = command(str(LIFT / "build_live.py"), "--run")  # ends at a STOP: see the module text
     before = json.loads(milestones.LADDER.read_text(encoding="utf-8"))
     after = milestones.build(ROOT)
     lost = [f"{b['title']} ({'compared' if b['compared'] and not a['compared'] else 'reached'} before)"

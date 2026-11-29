@@ -43,6 +43,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import live_lock  # noqa: E402
 from image import GENERATED, IMAGE_PATH  # noqa: E402
 
 LIVE = GENERATED / "live"
@@ -75,6 +76,7 @@ def run(args: argparse.Namespace) -> int:
     if args.click:
         cmd += ["--input", args.click.replace(":", ":click:", 1)]
     env = dict(os.environ, LIVE_NATIVE="1" if args.native else "0")
+    slot = live_lock.acquire(f"live.exe (battle_ticks.py run {args.label})")  # released after the kill, or at exit
     t0 = time.perf_counter()
     proc = subprocess.Popen(cmd, cwd=LIVE, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                             errors="replace", bufsize=1)
@@ -112,6 +114,7 @@ def run(args: argparse.Namespace) -> int:
                 time.sleep(5)
     subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
     proc.wait()
+    slot.release()
     th.join(timeout=10)
     log.close()
     for sub in ("logs", "replays"):
