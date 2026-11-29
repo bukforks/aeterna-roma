@@ -19,7 +19,8 @@ The VFS, window and menu rungs are checked by scripts/lift/compare_rungs.py, on 
 mods.log.txt (<role>_mods.log.txt, copied by watch_rungs.py vfs-log) and the first opens of the data folder's .pack
 files (<role>_files.txt of watch_game.py's monitor), the program's windows as first
 seen (<role>_windows.txt of watch_rungs.py) and the game's log through its first-frame banner (original_log.txt of
-watch_rungs.py, against the lifted run's own log). entry_point has no comparison: compare_rungs.py says why.
+watch_rungs.py, against the lifted run's own log). entry_point is checked from inside by compare_orig.py --entry's
+record of both runs to the call of the game's main function (port/lifted_live/verify_entry.json).
 
 The ladder is port/lifted_live/milestones.json and one row of the README status table. It is an axis of its
 own: nothing it says moves another row. scripts/test_live_milestones.py holds the row to the file.
@@ -134,6 +135,24 @@ def startup_check(root: Path) -> tuple[bool, str]:
                     f"{memory['different']:,} of {memory['dwords']:,} dwords of the writable sections differ unexplained")
 
 
+def entry_check(root: Path) -> tuple[bool, str]:
+    """entry_point's comparison: compare_orig.py --entry's record of both runs from the DLL entry to its stop address."""
+    path = root / "port" / "lifted_live" / "verify_entry.json"
+    if not path.exists():
+        return False, "not compared: no result of compare_orig.py --entry (port/lifted_live/verify_entry.json)"
+    v = json.loads(path.read_text(encoding="utf-8"))
+    calls, stop, memory, heap, files = v["calls"], v["stop"], v["memory"], v["engine_heap"], v["profile_files"]
+    reached = all(stop["reached"].values()) and stop["called_from"]["original"] == stop["called_from"]["lifted"]
+    passed = reached and bool(calls["identical"]) and memory["different"] == 0 and heap["different"] == 0 and bool(files["same"])
+    return passed, (f"compare_orig.py --entry, to 0x{stop['address']} "
+                    + (f"(called from 0x{stop['called_from']['lifted']}) on both sides" if reached else
+                       f"(original: {stop['called_from']['original'] or 'not reached'}, lifted: {stop['called_from']['lifted'] or 'not reached'})")
+                    + f": {calls['lifted_calls']:,} import calls against the original's {calls['original_calls']:,}, "
+                    f"{'identical' if calls['identical'] else 'different'}; {memory['different']:,} of {memory['dwords']:,} dwords of the "
+                    f"writable sections and {heap['different']:,} of {heap['dwords']:,} of the VirtualAlloc regions differ unexplained; "
+                    f"files written to the profile folder {'the same' if files['same'] else 'different'}")
+
+
 def part(lines: list[str], marker: str, through: bool) -> list[str] | None:
     """The lines of a record before, or through, the first whose call begins with the marker; None without one."""
     for i, text in enumerate(lines):
@@ -187,6 +206,8 @@ def build(root: Path, records: Path = RECORDS) -> dict:
         passed, comparison = False, "none yet"
         if check == "start-up":
             passed, comparison = startup_check(root)
+        elif check == "entry_point":
+            passed, comparison = entry_check(root)
         elif check in compare_rungs.CHECKS:
             passed, comparison = compare_rungs.CHECKS[check](records, log)
         elif check:

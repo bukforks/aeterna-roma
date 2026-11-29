@@ -258,11 +258,6 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(text, f"the program's windows as first seen: 1 in the lifted run against the original's 1, the same for 0, then original: {PROBE_FIRST} | "
                                f"lifted: {PROBE_FIRST.replace('title=probe window', 'title=')}")
 
-    def test_entry_point_has_no_comparison(self) -> None:
-        ok, text = compare_rungs.entry_point_check(self.records)
-        self.assertFalse(ok)
-        self.assertTrue(text.startswith("none: "))
-
 
 if __name__ == "__main__":
     unittest.main()

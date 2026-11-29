@@ -31,16 +31,46 @@ ENVIRONMENT below:
 
 The result goes to port/lifted_live/verify_init.json. Exit status 0 means the
 comparison ran, not that the two agree: read the report.
+
+    python scripts/lift/compare_orig.py --entry [<stop address>] [arguments for live.exe]
+
+compares entry_point the same way, from inside: both runs go on past the DLL
+entry, call entry_point as Rome2.exe's WinMain does (orig32.c, live_main.c's
+launch()), and stop when the main thread gets to the stop address, ENTRY_STOP
+unless one is given (then the committed result file is left alone). The calls
+are compared from the DLL entry to there, the memory there, with the rules
+above and one more, last of all:
+
+  other thread attach   threads Windows starts in orig32's process run the
+          DLL's thread-attach code there, which makes each a C runtime
+          per-thread data block; the lifted run has no such threads. orig32
+          records their import calls (<prefix>.others), and at the addresses
+          REFCOUNTS and VCRT_CACHE name a dword is explained by what those
+          calls show was done: a refcount higher by the blocks made, a cache
+          slot filled by one of their GetProcAddress calls
+
+Both runs answer as Rome2.exe started from the game folder with no
+arguments, and both have one profile folder for the user's application data,
+OUT/entry_profile, empty at the start of each: what the original writes there
+is kept in OUT/entry_profile_original, and the files the two wrote are
+compared too. orig32 stops the original where live.exe stops the lifted code:
+at a write outside the profile folder, and also at a registry write, a window,
+a thread or a process (orig32.c). The result goes to
+port/lifted_live/verify_entry.json.
 """
 from __future__ import annotations
 
 import difflib
+import hashlib
 import json
+import re
+import shutil
 import struct
 import subprocess
 import sys
 import time
 from array import array
+from pathlib import Path
 
 import live_lock
 import run_log
@@ -50,7 +80,13 @@ from image import IMAGE_PATH
 
 PREFERRED = 0x10000000
 RESULT = LIVE_DIR / "verify_init.json"
+ENTRY_RESULT = LIVE_DIR / "verify_entry.json"
 CLASS = ("not an address", "image", "heap/stack", "other module")
+# --entry's stop: the entry of the game's main function, which entry_point (0x100edd70) calls at 0x100edf28 (or
+# 0x100edf7b with -no_exception_handler) once its own start-up is done: 0x112f6190 (memory and data folders),
+# 0x100e2980 (the game folder against modified.log), CoInitialize, the launcher's first block freed, Game Explorer's
+# VerifyAccess. After it, 0x100df270 (called at 0x100ed463) calls SystemParametersInfoW (returning to 0x100df339) and the run's first thread follows (CreateThread, returning to 0x1169b68c): orig32 stops on both.
+ENTRY_STOP = 0x100ed3c0
 
 
 def import_names(image: bytes) -> dict[int, str]:
@@ -103,7 +139,11 @@ def compare_calls(orig: array, lifted: array, names: dict[int, str]) -> dict:
         print("  identical: same imports, same order, same return addresses")
         return out
     pairs = lambda t: [(t[i], t[i + 1]) for i in range(0, len(t), 2)]
-    blocks = [op for op in difflib.SequenceMatcher(None, pairs(orig), pairs(lifted), autojunk=False).get_opcodes() if op[0] != "equal"]
+    # Matched past the common beginning and end only: SequenceMatcher is slow on two long records.
+    a, b = pairs(orig), pairs(lifted)
+    tail = next((k for k in range(min(len(a), len(b)) - first) if a[-1 - k] != b[-1 - k]), min(len(a), len(b)) - first)
+    blocks = [(tag, i1 + first, i2 + first, j1 + first, j2 + first) for tag, i1, i2, j1, j2 in
+              difflib.SequenceMatcher(None, a[first:len(a) - tail], b[first:len(b) - tail], autojunk=False).get_opcodes() if tag != "equal"]
     out["differing_stretches"] = len(blocks)
     out["calls_in_differing_stretches"] = {"original": sum(b[2] - b[1] for b in blocks), "lifted": sum(b[4] - b[3] for b in blocks)}
     print(f"  {len(blocks)} differing stretches: {out['calls_in_differing_stretches']['original']} original calls, "
@@ -139,7 +179,63 @@ ENCODED = (
                              "at 0x116a1920, 0x116a1930, 0x116a193f"),
     (0x12126170, 0x121261f8, "try_get_function's 34 cached functions: the cookie (encoded null) at 0x116a8bc1, an "
                              "encoded GetProcAddress result at 0x116a8531, the encoded -1 at 0x116a854c"),
+    (0x12125c24, 0x12125c28, "the handler 0x11687a4a keeps: encoded by 0x1168781e and stored at 0x11687a6b; entry_point "
+                             "calls it with 0x100ee5d0 (pushed at 0x100edf05, the call at 0x100edf0a)"),
 )
+
+# --entry: threads Windows starts in orig32's process (the loader's, COM's) run the DLL's thread-attach code there,
+# which makes each its C runtime per-thread data; the lifted run has no such threads. orig32 records their import calls
+# (<prefix>.others: thread id, import-table slot, return address), and these addresses take what that code left:
+#   0x119ec210  refcount of the initial multibyte data: construct_ptd (0x116a4434) points the block at it (0x116a445f)
+#               and adds 1 (0x116a42ed)
+#   0x119ebf4c  refcount of the initial locale data 0x119ebf40 (+0xc): construct_ptd adds 1 through 0x116a45fe, 0x116b5ca6
+#   0x12126464..0x12126474  vcruntime's try_get_function (0x116c2078) cache, one slot per id (0 FlsAlloc .. 4
+#               InitializeCriticalSectionEx, 0x116c20cf..0x116c21c3), filled at 0x116c20b5 with what GetProcAddress
+#               (0x116c20a9) returned
+# A block made is __acrt_getptd_noexit's GetLastError (returning to 0x116a4794), its calloc's HeapAlloc (0x116ab77b),
+# then its SetLastError (0x116a4832), on one thread.
+PTD_ENTER, PTD_CALLOC, PTD_LEAVE, VCRT_LOOKUP = 0x116a4794, 0x116ab77b, 0x116a4832, 0x116c20af
+REFCOUNTS = {0x119ec210: "refcount of the initial multibyte data, + 1 by construct_ptd (0x116a4434) at 0x116a42ed",
+             0x119ebf4c: "refcount of the initial locale data 0x119ebf40, + 1 by construct_ptd (0x116a4434) via 0x116b5ca6"}
+VCRT_CACHE = range(0x12126464, 0x12126478, 4)
+
+
+def other_thread_calls(path: Path, names: dict[int, str]) -> tuple[int | None, int]:
+    """From orig32's .others record: the C runtime per-thread data blocks other threads made (None when one of those
+    threads freed heap memory, which a block's end does), and the GetProcAddress calls of vcruntime's try_get_function
+    they made."""
+    data = path.read_bytes() if path.exists() else b""
+    made, open_, lookups, freed = 0, {}, 0, False
+    for tid, slot, ret in struct.iter_unpack("<III", data):
+        name = names.get(slot, "").rpartition("!")[2]
+        if name == "GetLastError" and ret == PTD_ENTER:
+            open_[tid] = False
+        elif name == "HeapAlloc" and ret == PTD_CALLOC and tid in open_:
+            open_[tid] = True
+        elif name == "SetLastError" and ret == PTD_LEAVE and tid in open_:
+            made += open_.pop(tid)
+        elif name == "GetProcAddress" and ret == VCRT_LOOKUP:
+            lookups += 1
+        elif name == "HeapFree":
+            freed = True
+    return (None if freed else made), lookups
+
+
+def thread_attach(made: int | None, lookups: int) -> dict:
+    """The rule for the addresses above: address -> (what, check(original, lifted, original's address class))."""
+    left = [lookups]
+
+    def looked_up(va, vb, ca):  # each lookup another thread made fills one slot the lifted run has not filled
+        if vb == 0 and ca == 3 and left[0] > 0:
+            left[0] -= 1
+            return True
+        return False
+    rules = {a: (f"{what}; {made} blocks made by other threads", lambda va, vb, ca: bool(made) and (va - vb) & 0xFFFFFFFF == made)
+             for a, what in REFCOUNTS.items()}
+    for a in VCRT_CACHE:
+        rules[a] = (f"vcruntime's try_get_function (0x116c2078) cache, id {(a - VCRT_CACHE.start) // 4}, filled at 0x116c20b5 by "
+                    f"another thread's GetProcAddress ({lookups} such calls)", looked_up)
+    return rules
 FLS_MAXIMUM_AVAILABLE = 4080  # winnt.h; above TlsAlloc's 1,088 indexes, the fallback of 0x116a86a5 and 0x116c20c1
 QPC_FREQUENCY, QPC_START = 0x12125c68, 0x12125c70  # 64-bit each, stored by 0x116a07ec
 TICK_SEED, TICK_MASK, TICK_SLACK = 0x11afa6e4, 0x55555550, 32  # ms: 4 bits lost in the seed, and the timer's step
@@ -202,12 +298,14 @@ def decode(v: int, cookie: int) -> int:
     return (v >> r | v << 32 - r) & 0xFFFFFFFF
 
 
-def compare_memory(title: str, orig: dict, lifted: dict, cookies: tuple[set, set], origin: int, explain=None) -> dict:
+def compare_memory(title: str, orig: dict, lifted: dict, cookies: tuple[set, set], origin: int, explain=None,
+                   threads: dict | None = None) -> dict:
     """origin: what a region's key is relative to (the image base for sections, 0 for allocations). explain, for the
-    sections: (cookie value on each side, environment(), window in seconds) for the two rules that come last."""
+    sections: (cookie value on each side, environment(), window in seconds) for the two rules that come last. threads,
+    for --entry's sections: thread_attach()'s rule, which comes after them."""
     counts = {"equal": 0, "image_address_rebased": 0, "image_address_partly_overwritten": 0, "heap_or_stack_address_pair": 0,
               "other_module_address_pair": 0, "process_or_thread_id": 0, "stack_cookie": 0, "encoded_pointer_pair": 0,
-              "environment_answer": 0, "different": 0}
+              "environment_answer": 0, **({"other_thread_attach": 0} if threads is not None else {}), "different": 0}
     delta, different, explained = PREFERRED - orig["base"], [], []
     cookie_o, cookie_l = cookies
     if explain:
@@ -245,6 +343,9 @@ def compare_memory(title: str, orig: dict, lifted: dict, cookies: tuple[set, set
             elif explain and (entry := answers.get(origin + rva + 4 * i)) and entry[1](get_o, get_l, window):
                 counts["environment_answer"] += 1
                 explained.append(("environment_answer", origin + rva + 4 * i, va, vb, entry[0]))
+            elif threads and (entry := threads.get(origin + rva + 4 * i)) and entry[1](va, vb, ca[i]):
+                counts["other_thread_attach"] += 1
+                explained.append(("other_thread_attach", origin + rva + 4 * i, va, vb, entry[0]))
             else:
                 counts["different"] += 1
                 different.append((origin + rva + 4 * i, va, vb, ca[i], cb[i]))
@@ -266,7 +367,7 @@ def compare_memory(title: str, orig: dict, lifted: dict, cookies: tuple[set, set
            "first_runs": [{"address": f"{r[0][0]:08x}", "dwords": len(r), "original": f"{r[0][1]:08x}", "lifted": f"{r[0][2]:08x}"}
                           for r in runs[:40]]}
     if explain:
-        print("  explained by the last two rules:")
+        print(f"  explained by the last {'three' if threads is not None else 'two'} rules:")
         for kind, addr, va, vb, what in explained:
             print(f"    {addr:08x} original {va:08x}, lifted {vb:08x}: {kind.replace('_', ' ')}, {what}")
         out["explained_last"] = [{"address": f"{addr:08x}", "rule": kind, "original": f"{va:08x}", "lifted": f"{vb:08x}", "what": what}
@@ -274,24 +375,89 @@ def compare_memory(title: str, orig: dict, lifted: dict, cookies: tuple[set, set
     return out
 
 
-def compare_records(out, window: float) -> dict:
-    """Compares the records the two runs left in out; window: the seconds both runs took."""
-    orig, lifted = read_mem(out / "orig.mem"), read_mem(out / "lifted.mem")
+def compare_records(out, window: float, names: tuple[str, str] = ("orig", "lifted"), threads: dict | None = None) -> dict:
+    """Compares the records the two runs left in out under the two names; window: the seconds both runs took;
+    threads: --entry's thread_attach()."""
+    o_name, l_name = names
+    orig, lifted = read_mem(out / f"{o_name}.mem"), read_mem(out / f"{l_name}.mem")
     image = (out / "image.bin").read_bytes()
     u32 = lambda off: struct.unpack_from("<I", image, off)[0]
     cookie_rva = u32(u32(u32(0x3C) + 24 + 96 + 8 * 10) + 60) - PREFERRED  # load configuration: SecurityCookie
     tls_index = u32(u32(u32(0x3C) + 24 + 96 + 8 * 9) + 8)  # TLS directory: AddressOfIndex
-    print(f"DLL entry returned: original {orig['result']}, lifted {lifted['result']}; original loaded at {orig['base']:08x}")
+    if names == ("orig", "lifted"):  # --entry's records hold the stop's caller there (compare_entry)
+        print(f"DLL entry returned: original {orig['result']}, lifted {lifted['result']}; original loaded at {orig['base']:08x}")
     result = {"entry_result": {"original": orig["result"], "lifted": lifted["result"]},
               "original_base": f"{orig['base']:08x}",
-              "calls": compare_calls(read_trace(out / "orig.trace"), read_trace(out / "lifted.trace"), import_names(image))}
+              "calls": compare_calls(read_trace(out / f"{o_name}.trace"), read_trace(out / f"{l_name}.trace"), import_names(image))}
     cookies = stack_cookie(orig, lifted, cookie_rva)
     keys = (dword(orig, cookie_rva), dword(lifted, cookie_rva))
     result["memory"] = compare_memory("writable sections after start-up", orig, lifted, cookies, PREFERRED,
-                                      (keys, environment(tls_index), window))
-    result["engine_heap"] = compare_memory("VirtualAlloc regions after start-up", read_mem(out / "orig.heap"),
-                                           read_mem(out / "lifted.heap"), cookies, 0)
+                                      (keys, environment(tls_index), window), threads)
+    result["engine_heap"] = compare_memory("VirtualAlloc regions after start-up", read_mem(out / f"{o_name}.heap"),
+                                           read_mem(out / f"{l_name}.heap"), cookies, 0)
     return result
+
+
+def written_files(folder: Path) -> dict[str, str]:
+    """The files under a profile folder: relative path -> size and SHA-256 of the bytes."""
+    return {p.relative_to(folder).as_posix(): f"{p.stat().st_size} bytes, sha256 {hashlib.sha256(p.read_bytes()).hexdigest()[:16]}"
+            for p in sorted(folder.rglob("*")) if p.is_file()}
+
+
+def compare_entry(out, window: float, stop: int, profiles: tuple[Path, Path], other_threads: int | None) -> dict:
+    """--entry: the two records at the stop address, and the files the two runs wrote to their profile folder."""
+    made, lookups = other_thread_calls(out / "orig_entry.others", import_names((out / "image.bin").read_bytes()))
+    print(f"the original's other threads: {other_threads} import calls; C runtime per-thread data blocks made "
+          f"{'unknown (one freed heap memory)' if made is None else made}, vcruntime lookups {lookups}")
+    result = compare_records(out, window, ("orig_entry", "lifted_entry"), thread_attach(made, lookups))
+    result["original_other_threads"] = {"calls": other_threads, "runtime_blocks_made": made, "vcruntime_lookups": lookups}
+    callers = result.pop("entry_result")
+    reached = {side: callers[side] != 0xFFFFFFFF for side in ("original", "lifted")}
+    result["stop"] = {"address": f"{stop:08x}", "reached": reached,
+                      "called_from": {side: f"{v:08x}" if reached[side] else None for side, v in callers.items()}}
+    print(f"stop address {stop:08x}: original {'reached it, called from %08x' % callers['original'] if reached['original'] else 'did not get there'}, "
+          f"lifted {'reached it, called from %08x' % callers['lifted'] if reached['lifted'] else 'did not get there'}")
+    files = [written_files(p) for p in profiles]
+    result["profile_files"] = {"original": files[0], "lifted": files[1], "same": files[0] == files[1]}
+    print(f"files written to the profile folder: original {len(files[0])}, lifted {len(files[1])}, "
+          f"{'the same' if files[0] == files[1] else 'different'}")
+    return result
+
+
+def run_entry(orig32: Path, game_dir: Path, stop: int, live_args: list[str]) -> int:
+    profile, kept = OUT / "entry_profile", OUT / "entry_profile_original"
+    for name in ("orig_entry", "lifted_entry"):
+        for kind in ("trace", "mem", "heap", "env", "valloc", "others"):
+            (OUT / f"{name}.{kind}").unlink(missing_ok=True)
+    for folder in (profile, kept):
+        shutil.rmtree(folder, ignore_errors=True)
+    profile.mkdir()
+    started = time.perf_counter()
+    ref = subprocess.run([str(orig32), str(game_dir), str(OUT / "orig_entry"), f"{stop:x}", str(profile)],
+                         capture_output=True, text=True, errors="replace", timeout=600)
+    print((ref.stdout + ref.stderr).strip())
+    if ref.returncode not in (0, 4, 5) or not (OUT / "orig_entry.mem").exists():
+        print(f"orig32 failed (exit {ref.returncode})", file=sys.stderr)
+        return 1
+    profile.rename(kept)
+    profile.mkdir()
+    run = subprocess.run([str(OUT / "live.exe"), "--image", str(OUT / "image.bin"), "--game-dir", str(game_dir),
+                          "--record", str(OUT / "lifted_entry"), "--record-stop", f"{stop:x}", "--mirror", str(OUT / "orig_entry.env"),
+                          "--place", str(OUT / "orig_entry.valloc"), "--profile", str(profile), *live_args],
+                         capture_output=True, text=True, errors="replace", timeout=1800)
+    window = time.perf_counter() - started
+    (OUT / "last_compare_entry_run.txt").write_text(run.stdout + run.stderr, encoding="utf-8", newline="\n")
+    print("\n".join(line for line in (run.stdout + run.stderr).splitlines()
+                    if line.startswith(("REACHED: --record-stop", "STOP", "  eip", "instructions exec"))))
+    if not (OUT / "lifted_entry.mem").exists():
+        print("live.exe wrote no record", file=sys.stderr)
+        return 1
+    threads = re.search(r"calls recorded, (\d+) from other threads", ref.stdout)
+    result = compare_entry(OUT, window, stop, (kept, profile), int(threads.group(1)) if threads else None)
+    result["original_exit"] = ref.returncode
+    if not live_args and stop == ENTRY_STOP:
+        ENTRY_RESULT.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8", newline="\n")
+    return 0
 
 
 def main() -> int:
@@ -305,6 +471,10 @@ def main() -> int:
     except toolchain.BuildError as error:
         print(str(error)[-4000:], file=sys.stderr)
         return 1
+    if sys.argv[1:2] == ["--entry"]:
+        rest = sys.argv[2:]
+        stop = int(rest.pop(0), 16) if rest and re.fullmatch(r"(0x)?[0-9a-fA-F]{8}", rest[0]) else ENTRY_STOP
+        return run_entry(orig32, game_dir, stop, rest)
     for name in ("orig.trace", "orig.mem", "orig.heap", "orig.env", "orig.valloc", "lifted.trace", "lifted.mem", "lifted.heap"):
         (OUT / name).unlink(missing_ok=True)
     slot = live_lock.acquire("orig32.exe, then live.exe (compare_orig.py)")  # released at exit if not before

@@ -1,4 +1,4 @@
-"""Comparisons for the live-run rungs that have no Direct3D record: entry_point, VFS, window and menu.
+"""Comparisons for the live-run rungs that have no Direct3D record: VFS, window and menu.
 
     python scripts/lift/compare_rungs.py [--records <dir>] [--run-log <last_run.txt>]   each rung's comparison, as milestones.py takes it
     python scripts/lift/compare_rungs.py --data-files <role>_files.txt                  the data files a record's process opened, in order
@@ -48,9 +48,9 @@ Direct3D ones:
           slowest sections (0x112dcee0: "%s: Top %d took %d ms (%.1f%%)" at 0x11898a3c, "  %d: %s, %d ms (%.1f%%)"
           at 0x11898a5c and 0x11898a78), which is in the order of their times.
 
-  entry_point: no comparison. What can be seen of the original from outside (its file opens, its windows, its log,
-          its Direct3D calls) does not tell where DLL init ends and entry_point begins, and no line of the log is
-          known to be the first one entry_point writes.
+entry_point is not compared here: what can be seen of the original from outside (its file opens, its windows, its
+log, its Direct3D calls) does not tell where DLL init ends and entry_point begins. It is compared from inside, by
+scripts/lift/compare_orig.py --entry, whose result milestones.py reads.
 
 A comparison that lacks a record says "not compared:" and which. scripts/lift/watch_rungs.py says what each
 collector does to the watched program.
@@ -259,12 +259,7 @@ def window_check(records: Path, run_log: str = "") -> tuple[bool, str]:
     return False, text + f"the same for {i}, then original: {at(x, i)} | lifted: {at(y, i)}"
 
 
-def entry_point_check(records: Path, run_log: str = "") -> tuple[bool, str]:
-    return False, ("none: nothing seen of the original from outside tells where its DLL init ends and entry_point begins "
-                   "(scripts/lift/compare_rungs.py)")
-
-
-CHECKS = {"entry_point": entry_point_check, "vfs": vfs_check, "window": window_check, "menu": log_check}
+CHECKS = {"vfs": vfs_check, "window": window_check, "menu": log_check}
 
 
 def main(argv=None) -> int:
@@ -280,7 +275,7 @@ def main(argv=None) -> int:
     passed = True
     for key, check in CHECKS.items():
         ok, text = check(args.records, run_log)
-        passed &= ok or key == "entry_point"
+        passed &= ok
         print(f"{key:12s} {'same' if ok else '-   '}  {text}")
     return 0 if passed else 1
 

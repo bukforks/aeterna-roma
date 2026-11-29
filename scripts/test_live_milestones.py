@@ -138,7 +138,7 @@ class BuildTests(unittest.TestCase):
         self.assertIn("through the first \"IDXGISwapChain::Present(\" line: 6 lines", rungs["present"]["comparison"])
         self.assertEqual(rungs["window"]["comparison"], "not compared: no record of the windows of the original game (original_windows.txt) or of "
                                                         "the lifted run (lifted_windows.txt); to record one: python scripts/lift/watch_rungs.py watch --windows")
-        self.assertTrue(rungs["entry_point"]["comparison"].startswith("none: "))
+        self.assertEqual(rungs["entry_point"]["comparison"], "not compared: no result of compare_orig.py --entry (port/lifted_live/verify_entry.json)")
         self.assertTrue(rungs["vfs"]["comparison"].startswith("not compared: no copy of the mods.log.txt of the original game"))
         self.assertTrue(rungs["menu"]["comparison"].startswith("not compared: no record of the original game's log (original_log.txt)"))
 
@@ -213,6 +213,31 @@ class BuildTests(unittest.TestCase):
         self.assertFalse(rungs["menu"]["compared"])
         self.assertFalse(self.ladder(LOG.replace(" IDXGISwapChain#8=232", ""), original_log=messages)["menu"]["compared"],
                          "the same log, but the run does not reach the rung")
+
+    def test_entry_point_is_compared_from_inside(self) -> None:
+        # The fields entry_check reads, as compare_orig.py --entry wrote them for a real run (the stop: the game's main function).
+        result = {"calls": {"original_calls": 61263, "lifted_calls": 61263, "identical": True, "first_difference": None},
+                  "memory": {"dwords": 2098567, "different": 0}, "engine_heap": {"dwords": 966656, "different": 0},
+                  "stop": {"address": "100ed3c0", "reached": {"original": True, "lifted": True},
+                           "called_from": {"original": "100edf2d", "lifted": "100edf2d"}},
+                  "profile_files": {"same": True}}
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / "port" / "lifted_live").mkdir(parents=True)
+
+        def check(**changed: dict) -> tuple[bool, str]:
+            (root / "port" / "lifted_live" / "verify_entry.json").write_text(json.dumps({**result, **changed}), encoding="utf-8")
+            return milestones.entry_check(root)
+        self.assertEqual(check(), (True, "compare_orig.py --entry, to 0x100ed3c0 (called from 0x100edf2d) on both sides: 61,263 import calls "
+                                         "against the original's 61,263, identical; 0 of 2,098,567 dwords of the writable sections and 0 of "
+                                         "966,656 of the VirtualAlloc regions differ unexplained; files written to the profile folder the same"))
+        self.assertFalse(check(memory={"dwords": 2098567, "different": 1})[0])
+        self.assertFalse(check(engine_heap={"dwords": 966656, "different": 1})[0])
+        self.assertFalse(check(profile_files={"same": False})[0])
+        self.assertFalse(check(calls={**result["calls"], "identical": False})[0])
+        ok, text = check(stop={"address": "100ed3c0", "reached": {"original": True, "lifted": False},
+                               "called_from": {"original": "100edf2d", "lifted": None}})
+        self.assertFalse(ok)
+        self.assertIn("to 0x100ed3c0 (original: 100edf2d, lifted: not reached):", text)
 
     def test_a_rung_not_reached_is_not_compared(self) -> None:
         rungs = self.ladder(LOG.replace(" IDXGISwapChain#8=232", ""), original=TO_DEVICE + [PRESENT], lifted=TO_DEVICE + [PRESENT])
