@@ -1,0 +1,639 @@
+address	bytes	name	confidence	engine_sites	sources
+10f10310	22	curl_easy_addmulti	low	0	function_contracts: curl_easy_addmulti
+10f10330	40	curl_easy_init_handle_data	medium	0	port/recovered_types/curl_form_global_easy_multi_ops.c: rome2_l83_curl_easy_init_handle_data | function_contracts: curl_easy_init_handle_data
+10f10360	18	curl_easy_cleanup	high	4	export table | function_contracts: curl_easy_cleanup
+10f10380	508	curl_easy_duphandle	high	0	export table | port/recovered_types/curl_dup_getinfo_form_share_ops.c: rome2_l86_curl_easy_duphandle | function_contracts: curl_easy_duphandle
+10f10580	21	curl_easy_getinfo	high	1	export table | port/recovered_types/curl_dup_getinfo_form_share_ops.c: rome2_l86_curl_easy_getinfo | function_contracts: curl_easy_getinfo
+10f105a0	49	curl_easy_init	high	2	export table | port/recovered_types/curl_form_global_easy_multi_ops.c: rome2_l83_curl_easy_init | function_contracts: curl_easy_init
+10f105e0	292	curl_easy_pause	high	0	export table | port/recovered_types/curl_form_global_easy_multi_ops.c: rome2_l83_curl_easy_pause | function_contracts: curl_easy_pause
+10f10710	164	curl_easy_perform	high	2	export table | function_contracts: curl_easy_perform
+10f107c0	82	curl_easy_recv	high	0	export table | port/recovered_types/curl_dup_getinfo_form_share_ops.c: rome2_l86_curl_easy_recv | function_contracts: curl_easy_recv
+10f10820	189	curl_easy_reset	high	2	export table | port/recovered_types/curl_form_global_easy_multi_ops.c: rome2_l83_curl_easy_reset | function_contracts: curl_easy_reset
+10f108e0	113	curl_easy_send	high	0	export table | port/recovered_types/curl_form_global_easy_multi_ops.c: rome2_l83_curl_easy_send | function_contracts: curl_easy_send
+10f10960	33	curl_easy_setopt	high	25	export table | function_contracts: curl_easy_setopt
+10f10990	69	curl_global_cleanup	high	1	export table | port/recovered_types/curl_form_global_easy_multi_ops.c: rome2_l83_curl_global_cleanup | function_contracts: curl_global_cleanup
+10f109e0	206	curl_global_init	high	0	export table | port/recovered_types/curl_form_global_easy_multi_ops.c: rome2_l83_curl_global_init | function_contracts: curl_global_init
+10f10ab0	127	curl_global_init_mem	high	0	export table | port/recovered_types/curl_form_global_easy_multi_ops.c: rome2_l83_curl_global_init_mem | function_contracts: curl_global_init_mem
+10f10b30	93	easy_connection	medium	0	port/recovered_types/curl_form_global_easy_multi_ops.c: rome2_l83_easy_connection | function_contracts: curl_easy_connection
+10f10b90	131	curl_slist_duplicate	medium	0	port/recovered_types/curl_dup_getinfo_form_share_ops.c: rome2_l86_curl_slist_duplicate | function_contracts: curl_slist_duplicate
+10f10c20	98	curl_slist_append	high	3	export table | port/recovered_types/curl_util_printf_slist_share_ops.c: rome2_l82_curl_slist_append | function_contracts: curl_slist_append
+10f10c90	60	curl_slist_free_all	high	4	export table | port/recovered_types/curl_util_printf_slist_share_ops.c: rome2_l82_curl_slist_free_all | function_contracts: curl_slist_free_all
+10f10cd0	2428		none	0	function_contracts: game_false
+10f11670	203	curl_cookie_cleanup	medium	0	port/recovered_types/curl_util_printf_slist_share_ops.c: rome2_l82_curl_cookie_cleanup | function_contracts: curl_cookie_cleanup
+10f11740	49	curl_cookie_clearall	low	0	function_contracts: curl_cookie_clearall
+10f11780	92	curl_cookie_clearsess	low	0	function_contracts: curl_cookie_clearsess
+10f117e0	168		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f11890	483	curl_cookie_getlist	low	0	function_contracts: curl_cookie_getlist
+10f11a80	345	curl_cookie_init	medium	0	port/recovered_types/curl_dup_getinfo_form_share_ops.c: rome2_l86_curl_cookie_init | function_contracts: curl_cookie_init
+10f11be0	258	curl_cookie_list	medium	0	port/recovered_types/curl_dup_getinfo_form_share_ops.c: rome2_l86_curl_cookie_list | function_contracts: curl_cookie_list
+10f11cf0	434	curl_cookie_loadfiles	low	0	function_contracts: curl_cookie_loadfiles
+10f11eb0	443	curl_flush_cookies	low	0	function_contracts: curl_flush_cookies
+10f12070	76		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f120c0	136	freecookie	medium	0	port/recovered_types/curl_dup_getinfo_form_share_ops.c: rome2_l86_freecookie | function_contracts: curl_freecookie
+10f12150	154	curl_cookie_get_netscape_format	low	0	function_contracts: curl_cookie_get_netscape_format
+10f121f0	226	curl_hash_add	low	0	function_contracts: curl_hash_add
+10f122e0	255	curl_hash_alloc	medium	0	port/recovered_types/curl_dup_getinfo_form_share_ops.c: rome2_l86_curl_hash_alloc | function_contracts: curl_hash_alloc
+10f123e0	79	curl_hash_clean	medium	0	port/recovered_types/curl_form_global_easy_multi_ops.c: rome2_l83_curl_hash_clean | function_contracts: curl_hash_clean
+10f12430	96	curl_hash_clean_with_criterium	low	0	function_contracts: curl_hash_clean_with_criterium
+10f12490	111	curl_hash_delete	low	0	function_contracts: curl_hash_delete
+10f12500	87	curl_hash_destroy	medium	0	port/recovered_types/curl_util_printf_slist_share_ops.c: rome2_l82_curl_hash_destroy | function_contracts: curl_hash_destroy
+10f12560	245	curl_hash_init	low	0	function_contracts: curl_hash_init
+10f12660	85	curl_hash_pick	medium	0	port/recovered_types/curl_form_global_easy_multi_ops.c: rome2_l83_curl_hash_pick | function_contracts: curl_hash_pick
+10f126c0	65		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f12710	110		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f12780	73	curl_hash_element_dtor	low	0	function_contracts: curl_hash_element_dtor
+10f127d0	97	curl_resolver_cancel	medium	0	port/recovered_types/curl_dup_getinfo_form_share_ops.c: rome2_l86_curl_resolver_cancel | function_contracts: curl_resolver_kill
+10f12840	265	curl_resolver_getaddrinfo_10f12840	low	0	function_contracts: curl_resolver_getaddrinfo_10f12840
+10f12950	284	curl_resolver_is_resolved_10f12950	low	0	function_contracts: curl_resolver_is_resolved_10f12950
+10f12a70	295	curl_resolver_wait_resolv_10f12a70	low	0	function_contracts: curl_resolver_wait_resolv_10f12a70
+10f12ba0	80	curl_destroy_async_data	low	0	function_contracts: curl_destroy_async_data
+10f12bf0	77	destroy_thread_sync_data	medium	0	port/recovered_types/curl_dup_getinfo_form_share_ops.c: rome2_l86_destroy_thread_sync_data | function_contracts: curl_destroy_thread_sync_data
+10f12c40	122	getaddrinfo_thread	high	0	this audit: resolver thread start routine; calls Curl_getaddrinfo_ex 0x10f21530 | function_contracts: curl_getaddrinfo_thread
+10f12cc0	424	init_resolve_thread	high	0	this audit: Curl_thread_create(getaddrinfo_thread 0x10f12c40, ...) at 0x10f12d95 | function_contracts: curl_init_resolve_thread
+10f12e70	190	curl_cache_addr	low	0	function_contracts: curl_cache_addr
+10f12f30	33	curl_global_host_cache_dtor	medium	0	port/recovered_types/curl_form_global_easy_multi_ops.c: rome2_l83_curl_global_host_cache_dtor | function_contracts: curl_global_host_cache_dtor
+10f12f60	77	curl_global_host_cache_init	low	0	function_contracts: curl_global_host_cache_init
+10f12fb0	43	curl_hostcache_destroy	low	0	function_contracts: curl_hostcache_destroy
+10f12fe0	119	curl_hostcache_prune	low	0	function_contracts: curl_hostcache_prune
+10f13060	381	curl_loadhostpairs_10f13060	low	0	function_contracts: curl_loadhostpairs_10f13060
+10f131e0	26	curl_mk_dnscache	medium	0	port/recovered_types/curl_dup_getinfo_form_share_ops.c: rome2_l86_curl_mk_dnscache | function_contracts: curl_mk_dnscache
+10f13200	25	curl_num_addresses	low	0	function_contracts: curl_num_addresses
+10f13220	41	curl_printable_address	low	0	function_contracts: curl_printable_address
+10f13250	496	curl_resolv_10f13250	low	0	function_contracts: curl_resolv_10f13250
+10f13440	45	curl_resolv_timeout_10f13440	low	0	function_contracts: curl_resolv_timeout_10f13440
+10f13470	80	curl_resolv_unlock	low	0	function_contracts: curl_resolv_unlock
+10f134c0	69	curl_create_hostcache_id	low	0	function_contracts: curl_create_hostcache_id
+10f13510	44	curl_freednsentry	low	0	function_contracts: curl_freednsentry
+10f13540	100	curl_hostcache_inuse	low	0	function_contracts: curl_hostcache_inuse
+10f135b0	48		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f135e0	1072		none	0	function_contracts: game_connection_died_retrying_a_fresh_connect_n
+10f13a10	379	curl_fillreadbuffer	low	0	function_contracts: curl_fillreadbuffer
+10f13b90	631	curl_follow	low	0	function_contracts: curl_follow
+10f13e10	116		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f13e90	117	curl_do_perform	low	0	function_contracts: curl_do_perform
+10f13f10	263	curl_pretransfer_10f13f10	low	0	function_contracts: curl_pretransfer_10f13f10
+10f14020	236	curl_readrewind	low	0	function_contracts: curl_readrewind
+10f14110	738	curl_readwrite	low	0	function_contracts: curl_readwrite
+10f14400	149	curl_reconnect_request_10f14400	low	0	function_contracts: curl_reconnect_request_10f14400
+10f144a0	192	curl_retry_request	low	0	function_contracts: curl_retry_request
+10f14560	257	curl_setup_transfer	low	0	function_contracts: curl_setup_transfer
+10f14670	145	curl_single_getsock	medium	0	port/recovered_types/curl_form_global_easy_multi_ops.c: rome2_l83_curl_single_getsock | function_contracts: curl_single_getsock
+10f14710	204	curl_sleep_time	low	0	function_contracts: curl_sleep_time
+10f147e0	669	curl_transfer	low	0	function_contracts: curl_transfer
+10f14a80	422	curl_concat_url	low	0	function_contracts: curl_concat_url
+10f14c30	2016		none	0	function_contracts: game_unrecognized_content_encoding_type_libcurl_u
+10f15410	1124		none	0	function_contracts: game_we_are_completely_uploaded_and_fine_n
+10f15880	77	curl_strcpy_url	low	0	function_contracts: curl_strcpy_url
+10f158d0	66	curl_strlen_url	low	0	function_contracts: curl_strlen_url
+10f15920	210	curl_clone_ssl_config	low	0	function_contracts: curl_clone_ssl_config
+10f15a00	127	curl_free_ssl_config	medium	0	port/recovered_types/curl_dup_getinfo_form_share_ops.c: rome2_l86_curl_free_ssl_config | function_contracts: curl_free_ssl_config
+10f15a80	535	curl_ssl_addsessionid	low	0	function_contracts: curl_ssl_addsessionid
+10f15ca0	5	curl_ssl_check_cxn	medium	0	port/recovered_types/curl_form_global_easy_multi_ops.c: rome2_l83_curl_ssl_check_cxn | function_contracts: thunk_curl_ossl_check_cxn
+10f15cb0	25	curl_ssl_cleanup	medium	0	port/recovered_types/curl_form_global_easy_multi_ops.c: rome2_l83_curl_ssl_cleanup | function_contracts: curl_ssl_cleanup
+10f15cd0	5	curl_ssl_close	medium	0	port/recovered_types/curl_dup_getinfo_form_share_ops.c: rome2_l86_curl_ssl_close | function_contracts: thunk_curl_ossl_close
+10f15ce0	311	curl_ssl_close_all	low	0	function_contracts: curl_ssl_close_all
+10f15e20	135	curl_ssl_config_matches	low	0	function_contracts: curl_ssl_config_matches
+10f15eb0	71	curl_ssl_connect	low	0	function_contracts: curl_ssl_connect
+10f15f00	68	curl_ssl_connect_nonblocking	low	0	function_contracts: curl_ssl_connect_nonblocking
+10f15f50	5		none	0	function_contracts: thunk_curl_ossl_data_pending
+10f15f60	284	curl_ssl_delsessionid	low	0	function_contracts: curl_ssl_delsessionid
+10f16080	5	curl_ssl_engines_list	medium	0	port/recovered_types/curl_dup_getinfo_form_share_ops.c: rome2_l86_curl_ssl_engines_list | function_contracts: OC3Ent_Face_FxActorInstance_ConstructObject
+10f16090	109	curl_ssl_free_certinfo	low	0	function_contracts: curl_ssl_free_certinfo
+10f16100	405	curl_ssl_getsessionid	low	0	function_contracts: curl_ssl_getsessionid
+10f162a0	30	curl_ssl_init	medium	0	port/recovered_types/curl_form_global_easy_multi_ops.c: rome2_l83_curl_ssl_init | function_contracts: curl_ssl_init
+10f162c0	74	curl_ssl_initsessions	low	0	function_contracts: curl_ssl_initsessions
+10f16310	183	curl_ssl_kill_session	medium	0	port/recovered_types/curl_util_printf_slist_share_ops.c: rome2_l82_curl_ssl_kill_session | function_contracts: curl_ssl_kill_session
+10f163d0	5		none	0	function_contracts: thunk_curl_ossl_md5sum
+10f163e0	5		none	0	function_contracts: thunk_curl_ossl_random_10f2d3d0
+10f163f0	5		none	0	function_contracts: thunk_curl_ossl_set_engine
+10f16400	87	curl_ssl_shutdown	low	0	function_contracts: curl_ssl_shutdown
+10f16460	49	curl_safe_strequal	low	0	function_contracts: curl_safe_strequal
+10f164a0	1301		none	0	function_contracts: game_connection_ld_hasn_t_finished_name_resolve_c
+10f169c0	491	curl_connection_kill_one_10f169c0	low	0	function_contracts: curl_connection_kill_one_10f169c0
+10f16bb0	272	curl_connection_store	low	0	function_contracts: curl_connection_store
+10f16cc0	31	curl_add_handle_to_pipeline	low	0	function_contracts: curl_add_handle_to_pipeline
+10f16ce0	259	curl_ch_connc	low	0	function_contracts: curl_ch_connc
+10f16df0	625	curl_close_10f16df0	low	0	function_contracts: curl_close_10f16df0
+10f17070	129	curl_connect	low	0	function_contracts: curl_connect
+10f17100	104	curl_connected_proxy	low	0	function_contracts: curl_connected_proxy
+10f17180	362	curl_disconnect	low	0	function_contracts: curl_disconnect
+10f172f0	138	curl_do_10f172f0	low	0	function_contracts: curl_do_10f172f0
+10f17380	104	curl_do_more	low	0	function_contracts: curl_do_more
+10f173f0	30	curl_doing_getsock	medium	0	port/recovered_types/curl_form_global_easy_multi_ops.c: rome2_l83_curl_doing_getsock | function_contracts: curl_doing_getsock
+10f17410	652	curl_done	low	0	function_contracts: curl_done
+10f176a0	135	curl_dupset	medium	0	port/recovered_types/curl_dup_getinfo_form_share_ops.c: rome2_l86_curl_dupset | function_contracts: curl_dupset
+10f17730	100	curl_freeset	medium	0	port/recovered_types/curl_form_global_easy_multi_ops.c: rome2_l83_curl_freeset | function_contracts: curl_freeset
+10f177a0	273	curl_getoff_all_pipelines	low	0	function_contracts: curl_getoff_all_pipelines
+10f178c0	418	Curl_init_userdefined	high	0	this audit: out/in/err from __acrt_iob_func(1/0/2), fwrite and fread defaults (0x10f178e5, 0x10f178ee) | port/recovered_types/curl_form_global_easy_multi_ops.c: rome2_l83_curl_init_userdefined | function_contracts: curl_init_userdefined
+10f17a70	33	curl_is_pipelining_enabled	low	0	function_contracts: curl_is_pipelining_enabled
+10f17aa0	99	curl_mk_connc	medium	0	port/recovered_types/curl_dup_getinfo_form_share_ops.c: rome2_l86_curl_mk_connc | function_contracts: curl_mk_connc
+10f17b10	693	Curl_open	high	0	this audit: called by curl_easy_init with an out pointer at 0x10f105bc; fwrite default at +0x180 (0x10f17be2) | port/recovered_types/curl_form_global_easy_multi_ops.c: rome2_l83_curl_open | function_contracts: curl_open
+10f17dd0	233	curl_protocol_connect	low	0	function_contracts: curl_protocol_connect
+10f17ec0	62	curl_protocol_connecting	low	0	function_contracts: curl_protocol_connecting
+10f17f00	62	curl_protocol_doing	low	0	function_contracts: curl_protocol_doing
+10f17f40	26	curl_protocol_getsock	medium	0	port/recovered_types/curl_form_global_easy_multi_ops.c: rome2_l83_curl_protocol_getsock | function_contracts: curl_protocol_getsock
+10f17f60	48	curl_remove_handle_from_pipeline	low	0	function_contracts: curl_remove_handle_from_pipeline
+10f17f90	55	curl_reset_reqproto	low	0	function_contracts: curl_reset_reqproto
+10f17fd0	855	curl_rm_connc	medium	0	port/recovered_types/curl_dup_getinfo_form_share_ops.c: rome2_l86_curl_rm_connc | function_contracts: unknown_calls_thunk_fun_10f2d2b0
+10f18330	7694	Curl_setopt	high	0	this audit: called by curl_easy_setopt with (data, option, &va) at 0x10f10978; option 20011 installs fwrite at +0x180 when NULL (0x10f19e0a); default case returns 0x30 | function_contracts: facefx_curl_slist_append
+10f1a6f0	901		none	0	function_contracts: net_socket_proxy
+10f1aa90	67	curl_verboseconnect	low	0	function_contracts: curl_verboseconnect
+10f1aae0	688	curl_allocate_conn	low	0	function_contracts: curl_allocate_conn
+10f1ad90	290	curl_check_noproxy	low	0	function_contracts: curl_check_noproxy
+10f1aec0	763	curl_conn_free	low	0	function_contracts: curl_conn_free
+10f1b1c0	2695		none	0	function_contracts: net_socket_no_proxy
+10f1bc50	55	curl_do_complete	low	0	function_contracts: curl_do_complete
+10f1bc90	48	curl_fix_hostname	low	0	function_contracts: curl_fix_hostname
+10f1bcc0	622	curl_parse_proxy	low	0	function_contracts: curl_parse_proxy
+10f1bf30	533	curl_parse_remote_port	low	0	function_contracts: curl_parse_remote_port
+10f1c150	1311		none	0	function_contracts: facefx_curl_easy_unescape
+10f1c670	588	curl_reuse_conn	low	0	function_contracts: curl_reuse_conn
+10f1c8c0	62	Curl_setstropt	high	0	this audit: frees *slot through Curl_cfree, stores Curl_cstrdup(arg), 0x1b on failure | function_contracts: curl_setstropt
+10f1c900	192	curl_set_userpwd	low	0	function_contracts: curl_set_userpwd
+10f1c9c0	177	curl_setup_range	low	0	function_contracts: curl_setup_range
+10f1ca80	70	curl_signal_pipe_close	low	0	function_contracts: curl_signal_pipe_close
+10f1cad0	901	Curl_getinfo	high	0	this audit: called by curl_easy_getinfo at 0x10f1058c; dispatches on info & 0xf00000 (0x10f1cae8) | port/recovered_types/curl_dup_getinfo_form_share_ops.c: rome2_l86_curl_getinfo | function_contracts: unknown_calls_constructobject
+10f1cf80	174	curl_initinfo	low	0	function_contracts: curl_initinfo
+10f1d030	341	Curl_client_write	high	0	this audit: calls the write callback at data+0x180 (0x10f1d0e4, 0x10f1d147) | port/recovered_types/curl_form_global_easy_multi_ops.c: rome2_l83_curl_client_write | function_contracts: curl_client_write
+10f1d190	191	curl_debug	low	0	function_contracts: curl_debug
+10f1d260	204	curl_failf	medium	0	port/recovered_types/curl_form_global_easy_multi_ops.c: rome2_l83_curl_failf | function_contracts: curl_failf
+10f1d330	179	curl_infof	medium	0	port/recovered_types/curl_dup_getinfo_form_share_ops.c: rome2_l86_curl_infof | function_contracts: curl_infof
+10f1d3f0	290	curl_read	low	0	function_contracts: curl_read
+10f1d520	63	curl_read_plain	low	0	function_contracts: curl_read_plain
+10f1d560	127		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f1d5e0	127		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f1d660	373	curl_sendf	low	0	function_contracts: curl_sendf
+10f1d7e0	92	curl_write	medium	0	port/recovered_types/curl_form_global_easy_multi_ops.c: rome2_l83_curl_write | function_contracts: curl_write
+10f1d840	145	curl_write_plain	low	0	function_contracts: curl_write_plain
+10f1d8e0	80	pausewrite	medium	0	port/recovered_types/curl_form_global_easy_multi_ops.c: rome2_l83_pausewrite | function_contracts: curl_pausewrite
+10f1d930	102	curl_showit	low	0	function_contracts: curl_showit
+10f1d9a0	64	curl_closesocket	medium	0	port/recovered_types/curl_dup_getinfo_form_share_ops.c: rome2_l86_curl_closesocket | function_contracts: curl_closesocket
+10f1d9e0	420	curl_connecthost	low	0	function_contracts: curl_connecthost
+10f1db90	98	curl_getconnectinfo	medium	0	port/recovered_types/curl_form_global_easy_multi_ops.c: rome2_l83_curl_getconnectinfo | function_contracts: curl_getconnectinfo
+10f1dc00	776	curl_is_connected_10f1dc00	low	0	function_contracts: curl_is_connected_10f1dc00
+10f1df10	177	curl_persistconninfo	low	0	function_contracts: curl_persistconninfo
+10f1dfd0	101	curl_sndbufset	low	0	function_contracts: curl_sndbufset
+10f1e040	179	curl_socket	low	0	function_contracts: curl_socket
+10f1e100	179	curl_timeleft	low	0	function_contracts: curl_timeleft
+10f1e1c0	347	curl_updateconninfo	low	0	function_contracts: curl_updateconninfo
+10f1e320	999		none	0	function_contracts: game_local_interface_s_is_ip_s_using_address_fami
+10f1e710	85	curl_getaddressinfo	low	0	function_contracts: curl_getaddressinfo
+10f1e770	1270		none	0	function_contracts: game_sa_addr_inet_ntop_failed_with_errno_d_s
+10f1ec70	110	curl_verifyconnect	low	0	function_contracts: curl_verifyconnect
+10f1ece0	156	curl_waitconnect	low	0	function_contracts: curl_waitconnect
+10f1ed80	24	curl_rand	low	0	function_contracts: curl_rand
+10f1eda0	30	curl_srand	low	0	function_contracts: curl_srand
+10f1edc0	108	curl_strlcat	low	0	function_contracts: curl_strlcat
+10f1ee30	22	curl_strequal	high	0	export table | port/recovered_types/curl_util_printf_slist_share_ops.c: rome2_l82_curl_strequal | function_contracts: curl_strequal
+10f1ee50	26	curl_strnequal	high	0	export table | port/recovered_types/curl_util_printf_slist_share_ops.c: rome2_l82_curl_strnequal | function_contracts: curl_strnequal
+10f1ee70	50	curl_gmtime	low	0	function_contracts: curl_gmtime
+10f1eeb0	44	curl_getdate	high	0	export table | port/recovered_types/curl_util_printf_slist_share_ops.c: rome2_l82_curl_getdate | function_contracts: curl_getdate
+10f1eee0	1536	curl_parsedate	medium	0	port/recovered_types/curl_util_printf_slist_share_ops.c: rome2_l82_curl_parsedate | function_contracts: game_02d_02d_02d
+10f1f4e0	33		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f1f510	138		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f1f5a0	141	curl_maprintf	high	0	export table | port/recovered_types/curl_util_printf_slist_share_ops.c: rome2_l82_curl_maprintf | function_contracts: curl_maprintf
+10f1f630	27	curl_mfprintf	high	0	export table | port/recovered_types/curl_util_printf_slist_share_ops.c: rome2_l82_curl_mfprintf | function_contracts: curl_mfprintf
+10f1f650	34	curl_mprintf	high	0	export table | port/recovered_types/curl_util_printf_slist_share_ops.c: rome2_l82_curl_mprintf | function_contracts: curl_mprintf
+10f1f680	26	curl_msnprintf	high	0	export table | port/recovered_types/curl_util_printf_slist_share_ops.c: rome2_l82_curl_msnprintf | function_contracts: curl_msnprintf
+10f1f6a0	35	curl_msprintf	high	0	export table | port/recovered_types/curl_util_printf_slist_share_ops.c: rome2_l82_curl_msprintf | function_contracts: curl_msprintf
+10f1f6d0	141	curl_mvaprintf	high	0	export table | port/recovered_types/curl_util_printf_slist_share_ops.c: rome2_l82_curl_mvaprintf | function_contracts: curl_mvaprintf
+10f1f760	26	curl_mvfprintf	high	0	export table | port/recovered_types/curl_util_printf_slist_share_ops.c: rome2_l82_curl_mvfprintf | function_contracts: curl_mvfprintf
+10f1f780	33	curl_mvprintf	high	0	export table | port/recovered_types/curl_util_printf_slist_share_ops.c: rome2_l82_curl_mvprintf | function_contracts: curl_mvprintf
+10f1f7b0	94	curl_mvsnprintf	high	0	export table | port/recovered_types/curl_util_printf_slist_share_ops.c: rome2_l82_curl_mvsnprintf | function_contracts: curl_mvsnprintf
+10f1f810	34	curl_mvsprintf	high	0	export table | port/recovered_types/curl_util_printf_slist_share_ops.c: rome2_l82_curl_mvsprintf | function_contracts: curl_mvsprintf
+10f1f840	79	dprintf_dollar_string	medium	0	port/recovered_types/curl_util_printf_slist_share_ops.c: rome2_l82_dprintf_dollar_string | function_contracts: curl_dprintf_dollarstring
+10f1f890	1274		none	0	function_contracts: unknown_calls_strtol
+10f1ff20	2462	dprintf_formatf	medium	0	port/recovered_types/curl_util_printf_slist_share_ops.c: rome2_l82_dprintf_formatf | function_contracts: facefx_curl_msnprintf
+10f208e0	18		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f20900	125	curl_strtok_r	medium	0	port/recovered_types/curl_dup_getinfo_form_share_ops.c: rome2_l86_curl_strtok_r | function_contracts: curl_strtok_r
+10f20980	57	curl_share_lock	low	0	function_contracts: curl_share_lock
+10f209c0	53	curl_share_unlock	low	0	function_contracts: curl_share_unlock
+10f20a00	199	curl_share_cleanup	high	0	export table | port/recovered_types/curl_util_printf_slist_share_ops.c: rome2_l82_curl_share_cleanup | function_contracts: curl_share_cleanup
+10f20ad0	21	curl_share_init	high	0	export table | port/recovered_types/curl_util_printf_slist_share_ops.c: rome2_l82_curl_share_init | function_contracts: curl_share_init
+10f20af0	349	curl_share_setopt	high	0	export table | function_contracts: curl_share_setopt
+10f20c90	213	curl_raw_equal	medium	0	port/recovered_types/curl_util_printf_slist_share_ops.c: rome2_l82_curl_raw_equal | function_contracts: curl_raw_equal
+10f20dd0	250	curl_raw_nequal	medium	0	port/recovered_types/curl_dup_getinfo_form_share_ops.c: rome2_l86_curl_raw_nequal | function_contracts: curl_raw_nequal
+10f20f40	103	curl_raw_toupper	medium	0	port/recovered_types/curl_util_printf_slist_share_ops.c: rome2_l82_curl_raw_toupper | function_contracts: curl_raw_toupper
+10f21010	176	curl_strntoupper	low	0	function_contracts: curl_strntoupper
+10f21130	31	curl_memrchr	medium	0	port/recovered_types/curl_dup_getinfo_form_share_ops.c: rome2_l86_curl_memrchr | function_contracts: curl_memrchr
+10f21150	48	curl_llist_alloc	medium	0	port/recovered_types/curl_dup_getinfo_form_share_ops.c: rome2_l86_curl_llist_alloc | function_contracts: curl_llist_alloc
+10f21180	8	curl_llist_count	medium	0	port/recovered_types/curl_form_global_easy_multi_ops.c: rome2_l83_curl_llist_count | function_contracts: getter_off_0xc_10f21180
+10f21190	163	curl_llist_destroy	medium	0	port/recovered_types/curl_util_printf_slist_share_ops.c: rome2_l82_curl_llist_destroy | function_contracts: curl_llist_destroy
+10f21240	146	curl_llist_insert_next	low	0	function_contracts: curl_llist_insert_next
+10f212e0	180	curl_llist_move	low	0	function_contracts: curl_llist_move
+10f213a0	126	curl_llist_remove	medium	0	port/recovered_types/curl_form_global_easy_multi_ops.c: rome2_l83_curl_llist_remove | function_contracts: curl_llist_remove
+10f21420	42	curlx_tvdiff	low	0	function_contracts: curlx_tvdiff
+10f21450	88	curlx_tvdiff_secs	low	0	function_contracts: curlx_tvdiff_secs
+10f214b0	37	curlx_tvnow	low	0	function_contracts: curlx_tvnow
+10f214e0	72	curl_freeaddrinfo	medium	0	port/recovered_types/curl_dup_getinfo_form_share_ops.c: rome2_l86_curl_freeaddrinfo | function_contracts: curl_freeaddrinfo
+10f21530	386	curl_getaddrinfo_ex	low	0	function_contracts: curl_getaddrinfo_ex
+10f216c0	450	curl_ip2addr	low	0	function_contracts: curl_ip2addr
+10f21890	52	curl_str2addr	low	0	function_contracts: curl_str2addr
+10f218d0	149	curl_addrinfo_callback_10f218d0	low	0	function_contracts: curl_addrinfo_callback_10f218d0
+10f21970	64	curl_async_resolved	low	0	function_contracts: curl_async_resolved
+10f219b0	5		none	0	function_contracts: thunk_curl_resolver_getaddrinfo_10f12840
+10f219c0	216	curl_strerror	low	0	function_contracts: curl_strerror
+10f21aa0	500	curl_easy_strerror	high	0	export table | port/recovered_types/curl_util_printf_slist_share_ops.c: rome2_l82_curl_easy_strerror | function_contracts: curl_easy_strerror
+10f21e00	71	curl_multi_strerror	high	0	export table | port/recovered_types/curl_util_printf_slist_share_ops.c: rome2_l82_curl_multi_strerror | function_contracts: curl_multi_strerror
+10f21e70	58	curl_share_strerror	high	0	export table | port/recovered_types/curl_util_printf_slist_share_ops.c: rome2_l82_curl_share_strerror | function_contracts: curl_share_strerror
+10f21ed0	550	curl_get_winsock_error	low	0	function_contracts: curl_get_winsock_error
+10f22220	398	curl_expire	low	0	function_contracts: curl_expire
+10f223b0	8	curl_multi_can_pipeline	medium	0	port/recovered_types/curl_dup_getinfo_form_share_ops.c: rome2_l86_curl_multi_can_pipeline | function_contracts: getter_off_0x60_10f223b0
+10f223c0	22	curl_multi_handle_pipe_break	low	0	function_contracts: curl_multi_handle_pipe_break
+10f223e0	174	curl_multi_add_next_timeout	low	0	function_contracts: curl_multi_add_next_timeout
+10f22490	200	curl_multi_process_pending_handles	low	0	function_contracts: curl_multi_process_pending_handles
+10f22560	508	curl_multi_add_handle	high	1	export table | function_contracts: curl_multi_add_handle
+10f22760	49	curl_multi_assign	high	0	export table | port/recovered_types/curl_form_global_easy_multi_ops.c: rome2_l83_curl_multi_assign | function_contracts: curl_multi_assign
+10f227a0	330	curl_multi_cleanup	high	1	export table | function_contracts: curl_multi_cleanup
+10f228f0	322	curl_multi_fdset	high	0	export table | port/recovered_types/curl_form_global_easy_multi_ops.c: rome2_l83_curl_multi_fdset | function_contracts: curl_multi_fdset
+10f22a40	90	curl_multi_info_read	high	2	export table | port/recovered_types/curl_form_global_easy_multi_ops.c: rome2_l83_curl_multi_info_read | function_contracts: curl_multi_info_read
+10f22aa0	190	curl_multi_init	high	1	export table | port/recovered_types/curl_dup_getinfo_form_share_ops.c: rome2_l86_curl_multi_init | function_contracts: curl_multi_init
+10f22b60	345	curl_multi_perform	high	2	export table | function_contracts: curl_multi_perform
+10f22cc0	552	curl_multi_remove_handle	high	2	export table | function_contracts: curl_multi_remove_handle
+10f22ef0	152	curl_multi_setopt	high	0	export table | port/recovered_types/curl_form_global_easy_multi_ops.c: rome2_l83_curl_multi_setopt | function_contracts: curl_multi_setopt
+10f22f90	47	curl_multi_socket	high	0	export table | function_contracts: curl_multi_socket
+10f22fc0	49	curl_multi_socket_action	high	0	export table | function_contracts: curl_multi_socket_action
+10f23000	45	curl_multi_socket_all	high	0	export table | function_contracts: curl_multi_socket_all
+10f23030	31	curl_multi_timeout	high	0	export table | port/recovered_types/curl_form_global_easy_multi_ops.c: rome2_l83_curl_multi_timeout | function_contracts: curl_multi_timeout
+10f23050	18		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f23070	14		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f23080	137	curl_multi_addtimeout	low	0	function_contracts: curl_multi_addtimeout
+10f23110	405	curl_multi_connc_remove_handle_10f23110	low	0	function_contracts: curl_multi_connc_remove_handle_10f23110
+10f232b0	12		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f232c0	237	multi_getsock	medium	0	port/recovered_types/curl_form_global_easy_multi_ops.c: rome2_l83_multi_getsock | function_contracts: curl_multi_getsock
+10f233e0	3628	multi_runsingle	high	0	this audit: fills the 12-byte CURLMsg {1, easy, result} at 0x10f241aa..0x10f241b7 and queues it on multi+0x48 | function_contracts: facefx_fxactorinstance_constructobject
+10f24250	504	curl_multi_socket_internal_10f24250	low	0	function_contracts: curl_multi_socket_internal_10f24250
+10f24450	148	multi_timeout	medium	0	port/recovered_types/curl_form_global_easy_multi_ops.c: rome2_l83_multi_timeout | function_contracts: curl_multi_timeout_internal
+10f244f0	19	curl_free	high	0	export table | port/recovered_types/curl_util_printf_slist_share_ops.c: rome2_l82_curl_free | function_contracts: curl_free
+10f24510	767	curl_multi_singlesocket	low	0	function_contracts: curl_multi_singlesocket
+10f24810	155	curl_multi_update_timer	low	0	function_contracts: curl_multi_update_timer
+10f248b0	191	curl_inet_pton	low	0	function_contracts: curl_inet_pton
+10f24970	36	Curl_thread_create	high	0	this audit: _beginthreadex(NULL, 0, fn, arg, 0, NULL) at 0x10f24980 | function_contracts: curl_thread_create
+10f249a0	40	Curl_thread_join	high	0	this audit: WaitForSingleObject(INFINITE) then CloseHandle | port/recovered_types/curl_dup_getinfo_form_share_ops.c: rome2_l86_curl_thread_join | function_contracts: curl_thread_join
+10f249d0	17	curl_ipvalid	low	0	function_contracts: curl_ipvalid
+10f249f0	150	curl_inet_ntop	low	0	function_contracts: curl_inet_ntop
+10f24a90	179		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f24b50	120		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f24bd0	256	curl_pop3_connect_10f24bd0	low	0	function_contracts: curl_pop3_connect_10f24bd0
+10f24cd0	129		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f24d60	36	curl_pop3_multi_statemach	low	0	function_contracts: curl_pop3_multi_statemach
+10f24d90	13	curl_pop3_getsock	low	0	function_contracts: curl_pop3_getsock
+10f24da0	89	curl_pop3_doing	low	0	function_contracts: curl_pop3_doing
+10f24e00	74		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f24e50	421	curl_pop3_write	low	0	function_contracts: curl_pop3_write
+10f25000	41	curl_pop3_block_statemach	low	0	function_contracts: curl_pop3_block_statemach
+10f25030	669	curl_pop3_endofresp	low	0	function_contracts: curl_pop3_endofresp
+10f252d0	340	curl_pop3_do_10f252d0	low	0	function_contracts: curl_pop3_do_10f252d0
+10f25430	78	curl_pop3_state_capa	low	0	function_contracts: curl_pop3_state_capa
+10f25480	559	curl_pop3_state_capa_resp	low	0	function_contracts: curl_pop3_state_capa_resp
+10f256b0	63	curl_pop3_state_user	low	0	function_contracts: curl_pop3_state_user
+10f256f0	249		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f257c2	126		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f2582c	21		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f25841	184		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f2589a	182		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f25926	182		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f2595f	272		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f25a49	215		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f25af6	88		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f25b44	193		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f25bdb	197		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f25c78	72		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f25cac	113		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f25cf5	72		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f25d29	155		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f25e10	284		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f25f30	192		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f25ff0	391	curl_smtp_connect_10f25ff0	low	0	function_contracts: curl_smtp_connect_10f25ff0
+10f26180	129		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f26210	93	curl_smtp_multi_statemach	low	0	function_contracts: curl_smtp_multi_statemach
+10f26270	71	curl_smtp_doing_10f26270	low	0	function_contracts: curl_smtp_doing_10f26270
+10f262c0	74		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f26310	326	curl_smtp_escape_eob	low	0	function_contracts: curl_smtp_escape_eob
+10f26460	491	curl_smtp_authenticate	low	0	function_contracts: curl_smtp_authenticate
+10f26650	41	curl_smtp_block_statemach	low	0	function_contracts: curl_smtp_block_statemach
+10f26680	511		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f26880	412		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f26a20	70	curl_smtp_rcpt_to	low	0	function_contracts: curl_smtp_rcpt_to
+10f26a70	61	curl_smtp_state_ehlo	low	0	function_contracts: curl_smtp_state_ehlo
+10f26ab0	104	curl_smtp_perform_upgrade_tls	low	0	function_contracts: curl_smtp_perform_upgrade_tls
+10f26b20	2104		none	0	function_contracts: game_starttls
+10f273a0	26	curl_httpchunk_init	low	0	function_contracts: curl_httpchunk_init
+10f273c0	1028		none	0	function_contracts: game_unrecognized_content_encoding_type_libcurl_u
+10f277f0	6143		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f29000	284		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f29120	132	curl_http_connect	low	0	function_contracts: curl_http_connect
+10f291b0	22		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f291d0	36		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f29200	78		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f29250	196	curl_add_buffer	low	0	function_contracts: curl_add_buffer
+10f29320	14	curl_add_buffer_init	low	0	function_contracts: curl_add_buffer_init
+10f29330	420	curl_add_buffer_send	low	0	function_contracts: curl_add_buffer_send
+10f294e0	107	curl_add_bufferf	low	0	function_contracts: curl_add_bufferf
+10f29550	351	curl_add_custom_headers	low	0	function_contracts: curl_add_custom_headers
+10f296b0	241	curl_add_timecondition	low	0	function_contracts: curl_add_timecondition
+10f297b0	74	curl_checkheaders	low	0	function_contracts: curl_checkheaders
+10f29800	185	curl_compareheader	low	0	function_contracts: curl_compareheader
+10f298c0	459	curl_http_auth_act	low	0	function_contracts: curl_http_auth_act
+10f29a90	487	curl_http_input_auth_10f29a90	low	0	function_contracts: curl_http_input_auth_10f29a90
+10f29c80	256	curl_http_output_auth_10f29c80	low	0	function_contracts: curl_http_output_auth_10f29c80
+10f29d80	3740		none	0	function_contracts: game_negative_content_length_lld_closing_after_tr
+10f2ac20	106	curl_checkhttpprefix	low	0	function_contracts: curl_checkhttpprefix
+10f2ac90	198	curl_copy_header_value	low	0	function_contracts: curl_copy_header_value
+10f2ad60	178		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f2ae20	187	curl_http_header_append	low	0	function_contracts: curl_http_header_append
+10f2aee0	424	curl_http_perhaps_rewind	low	0	function_contracts: curl_http_perhaps_rewind
+10f2b090	114	curl_http_should_fail	low	0	function_contracts: curl_http_should_fail
+10f2b110	591	curl_http_output_auth_headers	low	0	function_contracts: curl_http_output_auth_headers
+10f2b360	134	curl_http_pickoneauth	low	0	function_contracts: curl_http_pickoneauth
+10f2b3f0	207	curl_http_readmoredata	low	0	function_contracts: curl_http_readmoredata
+10f2b4c0	58		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f2b500	126	curl_wildcard_dtor	low	0	function_contracts: curl_wildcard_dtor
+10f2b580	35	curl_wildcard_init	low	0	function_contracts: curl_wildcard_init
+10f2b5b0	43		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f2b5e0	161	Curl_unencode_deflate_write	high	0	this audit: inflateInit_(z, "1.2.3", 0x38) at 0x10f2b615 | function_contracts: curl_unencode_deflate_write_10f2b5e0
+10f2b690	691	Curl_unencode_gzip_write	high	0	this audit: zlibVersion() against "1.2.0.4" at 0x10f2b6cf, then inflateInit2_(z, 47 or -15, "1.2.3", 0x38) | function_contracts: curl_unencode_gzip_write_10f2b690
+10f2b950	221	curl_check_gzip_header	low	0	function_contracts: curl_check_gzip_header
+10f2ba30	507	curl_inflate_stream	low	0	function_contracts: curl_inflate_stream
+10f2bc40	58	curl_process_zlib_error	low	0	function_contracts: curl_process_zlib_error
+10f2bc80	18		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f2bca0	236	curl_speedcheck	low	0	function_contracts: curl_speedcheck
+10f2bd90	16		none	0	function_contracts: setter_off_0x580_const_0_10f2bd90
+10f2bda0	80	curl_pgrs_done	low	0	function_contracts: curl_pgrs_done
+10f2bdf0	69	curl_pgrs_reset_times	low	0	function_contracts: curl_pgrs_reset_times
+10f2be40	25	curl_pgrs_set_download_counter	low	0	function_contracts: curl_pgrs_set_download_counter
+10f2be60	63	curl_pgrs_set_download_size	low	0	function_contracts: curl_pgrs_set_download_size
+10f2bea0	25	curl_pgrs_set_upload_counter	low	0	function_contracts: curl_pgrs_set_upload_counter
+10f2bec0	63	curl_pgrs_set_upload_size	low	0	function_contracts: curl_pgrs_set_upload_size
+10f2bf00	44	curl_pgrs_start_now	low	0	function_contracts: curl_pgrs_start_now
+10f2bf30	283	curl_pgrs_time	low	0	function_contracts: curl_pgrs_time
+10f2c070	2080		none	0	function_contracts: game_r_3lld_s_3lld_s_3lld_s_s_s_s_s_s_s
+10f2c890	488	curl_max5data	low	0	function_contracts: curl_max5data
+10f2ca80	354	curl_time2str	low	0	function_contracts: curl_time2str
+10f2cbf0	844		none	0	function_contracts: net_socket_select
+10f2cf40	795	curl_socket_check	low	0	function_contracts: curl_socket_check
+10f2d260	43	curl_ossl_check_cxn	medium	0	port/recovered_types/curl_form_global_easy_multi_ops.c: rome2_l83_curl_ossl_check_cxn | function_contracts: curl_ossl_check_cxn
+10f2d290	24	curl_ossl_cleanup	medium	0	port/recovered_types/curl_form_global_easy_multi_ops.c: rome2_l83_curl_ossl_cleanup | function_contracts: curl_ossl_cleanup
+10f2d2b0	82	curl_ossl_close	medium	0	port/recovered_types/curl_dup_getinfo_form_share_ops.c: rome2_l86_curl_ossl_close | function_contracts: curl_ossl_close
+10f2d310	24	curl_ossl_connect	low	0	function_contracts: curl_ossl_connect
+10f2d330	23	curl_ossl_connect_nonblocking	low	0	function_contracts: curl_ossl_connect_nonblocking
+10f2d350	41	curl_ossl_data_pending	low	0	function_contracts: curl_ossl_data_pending
+10f2d380	26	curl_ossl_init	medium	0	port/recovered_types/curl_form_global_easy_multi_ops.c: rome2_l83_curl_ossl_init | function_contracts: curl_ossl_init
+10f2d3a0	48	curl_ossl_md5sum	low	0	function_contracts: curl_ossl_md5sum
+10f2d3d0	32	curl_ossl_random_10f2d3d0	low	0	function_contracts: curl_ossl_random_10f2d3d0
+10f2d3f0	246	curl_ossl_seed	low	0	function_contracts: curl_ossl_seed
+10f2d4f0	5	thunk_ssl_session_free	medium	0	port/recovered_types/curl_util_printf_slist_share_ops.c: rome2_l82_thunk_ssl_session_free | function_contracts: imp_thunk_SSL_SESSION_free
+10f2d500	23	curl_ossl_set_engine	low	0	function_contracts: curl_ossl_set_engine
+10f2d520	334	curl_ossl_shutdown	low	0	function_contracts: curl_ossl_shutdown
+10f2d690	488	curl_ossl_x509v3_ext	low	0	function_contracts: curl_ossl_x509v3_ext
+10f2d880	326	curl_ossl_asn1_output	low	0	function_contracts: curl_ossl_asn1_output
+10f2d9d0	279	curl_cert_hostcheck	low	0	function_contracts: curl_cert_hostcheck
+10f2daf0	516	curl_ossl_cert_stuff	low	0	function_contracts: curl_ossl_cert_stuff
+10f2dd80	59		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f2ddc0	113	curl_ossl_do_file_type	low	0	function_contracts: curl_ossl_do_file_type
+10f2de40	2881		none	0	function_contracts: game_serial_number_ld_0x_lx_n
+10f2e990	1010		none	0	function_contracts: net_socket_select_poll_on_ssl_socket_errno_d
+10f2ed90	1200		none	0	function_contracts: net_socket_error_setting_certificate_verify_locatio
+10f2f240	110		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f2f2ae	23		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f2f2c5	67		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f2f308	9		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f2f330	235	curl_ossl_send	low	0	function_contracts: curl_ossl_send
+10f2f430	70		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f2f480	192	curl_ossl_do_pubkey_field	low	0	function_contracts: curl_ossl_do_pubkey_field
+10f2f540	206	curl_push_certinfo_len	low	0	function_contracts: curl_push_certinfo_len
+10f2f610	817		none	0	function_contracts: net_socket_ssl_couldn_t_get_peer_certificate
+10f2f950	383		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f2fa40	86		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f2fa55	86		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f2fa89	86		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f2fa90	86		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f2fa97	86		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f2fb60	909		none	0	function_contracts: net_socket_ssl_unable_to_obtain_common_name_from_pe
+10f2fef0	124	curl_ossl_x509_name_oneline	low	0	function_contracts: curl_ossl_x509_name_oneline
+10f2ff70	388		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f30100	50		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f30140	255	curl_imap_connect_10f30140	low	0	function_contracts: curl_imap_connect_10f30140
+10f30240	141		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f302d0	93	curl_pop3_multi_statemach	low	0	function_contracts: curl_pop3_multi_statemach
+10f30330	67	curl_imap_doing_10f30330	low	0	function_contracts: curl_imap_doing_10f30330
+10f30380	74		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f303d0	41	curl_pop3_block_statemach_10f303d0	low	0	function_contracts: curl_pop3_block_statemach_10f303d0
+10f30400	204		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f304d0	418	curl_ftp_state_retr_resp	low	0	function_contracts: curl_ftp_state_retr_resp
+10f30680	97	curl_imap_state_login_10f30680	low	0	function_contracts: curl_imap_state_login_10f30680
+10f306f0	61	curl_imap_state_upgrade_tls_10f306f0	low	0	function_contracts: curl_imap_state_upgrade_tls_10f306f0
+10f30730	160		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f307d0	114		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f30842	60		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f30870	143		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f308de	15		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f308ed	94		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f30960	36	curl_imapsendf_10f30960	low	0	function_contracts: curl_imapsendf_10f30960
+10f30990	340	curl_ftp_do_10f30990	low	0	function_contracts: curl_ftp_do_10f30990
+10f30af0	1151		none	0	function_contracts: game_uploaded_unaligned_file_size_lld_out_of_lld
+10f30fd0	190	curl_ftp_connect_10f30fd0	low	0	function_contracts: curl_ftp_connect_10f30fd0
+10f31090	252		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f31190	604	curl_ftp_do_more_10f31190	low	0	function_contracts: curl_ftp_do_more_10f31190
+10f313f0	36	curl_ftp_multi_statemach	low	0	function_contracts: curl_ftp_multi_statemach
+10f31420	83	curl_ftp_getsock	low	0	function_contracts: curl_ftp_getsock
+10f31480	125	curl_ftp_doing	low	0	function_contracts: curl_ftp_doing
+10f31500	203	curl_ftp_parse_url_path	low	0	function_contracts: curl_ftp_parse_url_path
+10f315d0	168	curl_ftp_allow_server_connect	low	0	function_contracts: curl_ftp_allow_server_connect
+10f31680	222	curl_ftp_allow_server_connect_wait_loop_10f31680	low	0	function_contracts: curl_ftp_allow_server_connect_wait_loop_10f31680
+10f31760	394	curl_get_ftp_response_10f31760	low	0	function_contracts: curl_get_ftp_response_10f31760
+10f318f0	225	curl_ftpsendf	low	0	function_contracts: curl_ftpsendf
+10f319e0	193	curl_ftp_initiate_transfer	low	0	function_contracts: curl_ftp_initiate_transfer
+10f31ab0	319	curl_ftp_received_server_connect_10f31ab0	low	0	function_contracts: curl_ftp_received_server_connect_10f31ab0
+10f31bf0	113	curl_ftp_freedirs	low	0	function_contracts: curl_ftp_freedirs
+10f31c70	158	curl_ftp_dophase_done_10f31c70	low	0	function_contracts: curl_ftp_dophase_done_10f31c70
+10f31d10	41	curl_ftp_block_statemach	low	0	function_contracts: curl_ftp_block_statemach
+10f31d40	106	curl_ftp_endofresp	low	0	function_contracts: curl_ftp_endofresp
+10f31db0	201	curl_ftp_init	low	0	function_contracts: curl_ftp_init
+10f31e80	103	curl_ftp_nb_type_10f31e80	low	0	function_contracts: curl_ftp_nb_type_10f31e80
+10f31ef0	1136		none	0	function_contracts: facefx_curl_easy_unescape
+10f32360	464	curl_ftp_sendquote_10f32360	low	0	function_contracts: curl_ftp_sendquote_10f32360
+10f32530	522	curl_ftp_state_get_resp_10f32530	low	0	function_contracts: curl_ftp_state_get_resp_10f32530
+10f32740	82	curl_ftp_state_loggedin	low	0	function_contracts: curl_ftp_state_loggedin
+10f327a0	574	curl_ftp_state_mdtm_resp_10f327a0	low	0	function_contracts: curl_ftp_state_mdtm_resp_10f327a0
+10f329e0	1331		none	0	function_contracts: net_socket_can_t_resolve_proxy_host_s_hu
+10f32f40	80	curl_ftp_state_mdtm_10f32f40	low	0	function_contracts: curl_ftp_state_mdtm_10f32f40
+10f32f90	96	curl_ftp_state_post_mdtm_10f32f90	low	0	function_contracts: curl_ftp_state_post_mdtm_10f32f90
+10f32ff0	207	curl_ftp_state_post_rest_10f32ff0	low	0	function_contracts: curl_ftp_state_post_rest_10f32ff0
+10f330c0	457	curl_ftp_state_retr	low	0	function_contracts: curl_ftp_state_retr
+10f33290	77	curl_ftp_state_post_size_10f33290	low	0	function_contracts: curl_ftp_state_post_size_10f33290
+10f332e0	121	curl_ftp_state_post_type_10f332e0	low	0	function_contracts: curl_ftp_state_post_type_10f332e0
+10f33360	43	curl_ftp_state_pwd	low	0	function_contracts: curl_ftp_state_pwd
+10f33390	492	curl_ftp_state_quote_10f33390	low	0	function_contracts: curl_ftp_state_quote_10f33390
+10f33580	430	curl_ftp_state_type_resp_10f33580	low	0	function_contracts: curl_ftp_state_type_resp_10f33580
+10f33730	571	curl_ftp_state_ul_setup	low	0	function_contracts: curl_ftp_state_ul_setup
+10f33970	115	curl_ftp_state_use_pasv	low	0	function_contracts: curl_ftp_state_use_pasv
+10f339f0	1815		none	0	function_contracts: net_socket_socket_failure_s
+10f34110	77	curl_ftp_state_user	low	0	function_contracts: curl_ftp_state_user
+10f34160	2947		none	0	function_contracts: game_got_a_03d_ftp_server_response_when_220_was_e
+10f34d70	113	curl_ftp_timeleft_accept	low	0	function_contracts: curl_ftp_timeleft_accept
+10f34df0	536	curl_ftp_init_wc_data	low	0	function_contracts: curl_ftp_init_wc_data
+10f35010	43	curl_ftp_is_bad_string	low	0	function_contracts: curl_ftp_is_bad_string
+10f35040	27	curl_ftp_parselist_data_destroy	low	0	function_contracts: curl_ftp_parselist_data_destroy
+10f35060	799	curl_ftp_wc_statemach_10f35060	low	0	function_contracts: curl_ftp_wc_statemach_10f35060
+10f353a0	1318		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f358d0	75		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f35920	368		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f35a90	736		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f35d70	1844		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f35e28	1623		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f35e2f	1631		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f35e82	1623		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f35e89	1623		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f35e90	1623		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f35e97	1623		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f35e9e	1623		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f35ea5	1633		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f35eac	1623		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f35eb3	1623		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f35eba	43		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f35ec2	27		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f36550	129		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f365e0	72		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f36630	39		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f36660	591		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f368b0	80	curl_rtsp_conncheck	low	0	function_contracts: curl_rtsp_conncheck
+10f36900	414	curl_rtsp_parseheader	low	0	function_contracts: curl_rtsp_parseheader
+10f36aa0	658		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f36d40	133		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f36de0	1699		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f37490	81		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f374f0	644		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f37780	255	curl_telnet_printoption	low	0	function_contracts: curl_telnet_printoption
+10f37880	699	curl_telnet_printsub	low	0	function_contracts: curl_telnet_printsub
+10f37b70	100	curl_telnet_send_negotiation	low	0	function_contracts: curl_telnet_send_negotiation
+10f37be0	203	curl_telnet_send_data	low	0	function_contracts: curl_telnet_send_data
+10f37cb0	339	curl_telnet_sendsuboption	low	0	function_contracts: curl_telnet_sendsuboption
+10f37e10	611	curl_telnet_suboption	low	0	function_contracts: curl_telnet_suboption
+10f38080	2026		none	0	function_contracts: game_exopl
+10f388b0	349	curl_tftp_connect	low	0	function_contracts: curl_tftp_connect
+10f38a10	89		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f38a70	462		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f38c40	44		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f38c70	112		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f38ce0	349	curl_tftp_multi_statemach_10f38ce0	low	0	function_contracts: curl_tftp_multi_statemach_10f38ce0
+10f38e40	5		none	0	function_contracts: thunk_curl_tftp_multi_statemach_10f38ce0
+10f38e50	32	curl_tftp_getsock	low	0	function_contracts: curl_tftp_getsock
+10f38e70	59	curl_tftp_connect_for_rx	low	0	function_contracts: curl_tftp_connect_for_rx
+10f38eb0	59	curl_tftp_connect_for_tx	low	0	function_contracts: curl_tftp_connect_for_tx
+10f38ef0	725	curl_tftp_easy_statemach_10f38ef0	low	0	function_contracts: curl_tftp_easy_statemach_10f38ef0
+10f391d0	618	curl_tftp_parse_option_ack	low	0	function_contracts: curl_tftp_parse_option_ack
+10f39440	473	curl_tftp_receive_packet_10f39440	low	0	function_contracts: curl_tftp_receive_packet_10f39440
+10f39630	588	curl_tftp_rx	low	0	function_contracts: curl_tftp_rx
+10f39890	883		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f39c03	44		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f39c1f	19		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f39c32	19		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f39c45	24		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f39c80	372	curl_tftp_set_timeouts	low	0	function_contracts: curl_tftp_set_timeouts
+10f39e00	97	curl_tftp_state_machine_10f39e00	low	0	function_contracts: curl_tftp_state_machine_10f39e00
+10f39e80	34		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f39e9f	6		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f39ea5	6		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f39eab	6		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f39eb1	6		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f39eb7	6		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f39ebd	6		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f39ec3	6		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f39ec9	6		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f39ecf	6		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f39ed5	6		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f39f80	690	curl_tftp_tx	low	0	function_contracts: curl_tftp_tx
+10f3a250	1587		none	0	function_contracts: net_socket_ldap_local_ldap_vendor_s_ldap_version_d
+10f3a890	158	curl_ldap_free_urldesc	low	0	function_contracts: curl_ldap_free_urldesc
+10f3a930	651	curl_ldap_url_parse	low	0	function_contracts: curl_ldap_url_parse
+10f3abc0	134	curl_ldap_split_str	low	0	function_contracts: curl_ldap_split_str
+10f3ac50	457	curl_gopher_do	low	0	function_contracts: curl_gopher_do
+10f3ae20	81	curl_getenv	high	0	export table | port/recovered_types/curl_util_printf_slist_share_ops.c: rome2_l82_curl_getenv | function_contracts: curl_getenv
+10f3ae80	253	curl_urldecode	low	0	function_contracts: curl_urldecode
+10f3af80	215	curl_easy_escape	high	0	export table | port/recovered_types/curl_util_printf_slist_share_ops.c: rome2_l82_curl_easy_escape | function_contracts: curl_easy_escape
+10f3b0c0	229	curl_easy_unescape	high	0	export table | port/recovered_types/curl_util_printf_slist_share_ops.c: rome2_l82_curl_easy_unescape | function_contracts: curl_easy_unescape
+10f3b1b0	19	curl_escape	high	0	export table | port/recovered_types/curl_util_printf_slist_share_ops.c: rome2_l82_curl_escape | function_contracts: curl_escape
+10f3b1d0	21	curl_unescape	high	0	export table | port/recovered_types/curl_util_printf_slist_share_ops.c: rome2_l82_curl_unescape | function_contracts: curl_unescape
+10f3b1f0	717	curl_parsenetrc	low	0	function_contracts: curl_parsenetrc
+10f3b4c0	36	curl_digest_cleanup	low	0	function_contracts: curl_digest_cleanup
+10f3b4f0	1161		none	0	function_contracts: game_algorithm
+10f3b9f0	1162		none	0	function_contracts: facefx_curl_maprintf
+10f3be80	170	curl_digest_cleanup_one	low	0	function_contracts: curl_digest_cleanup_one
+10f3bf30	50	curl_digest_md5_to_ascii	low	0	function_contracts: curl_digest_md5_to_ascii
+10f3bf70	10	curlx_uztosi	medium	0	port/recovered_types/curl_util_printf_slist_share_ops.c: rome2_l82_curlx_uztosi | function_contracts: curlx_uztosi
+10f3bf80	6		none	0	function_contracts: identity_return_this_10f3bf80
+10f3bf90	5	identity_u8	medium	0	port/recovered_types/curl_util_printf_slist_share_ops.c: rome2_l82_identity_u8 | function_contracts: identity_return_this_10f3bf90
+10f3bfa0	192	curl_input_ntlm_10f3bfa0	low	0	function_contracts: curl_input_ntlm_10f3bfa0
+10f3c060	447	curl_output_ntlm	low	0	function_contracts: curl_output_ntlm
+10f3c220	1105		none	0	function_contracts: game_can_t_complete_socks4_connection_to_d_d_d_d
+10f3c690	1580		none	0	function_contracts: game_socks5_server_resolving_disabled_for_hostnam
+10f3ccc0	167	curl_blockread_all	low	0	function_contracts: curl_blockread_all
+10f3cd70	2557		none	0	function_contracts: net_socket_establish_http_proxy_tunnel_to_s_hu_n
+10f3d770	116	curl_proxy_connect	low	0	function_contracts: curl_proxy_connect
+10f3d7f0	34	curlx_nonblock	low	0	function_contracts: curlx_nonblock
+10f3d820	209	curl_splay	medium	0	port/recovered_types/curl_form_global_easy_multi_ops.c: rome2_l83_curl_splay | function_contracts: curl_splay
+10f3d900	193	curl_splaygetbest	low	0	function_contracts: curl_splaygetbest
+10f3d9d0	218	curl_splayinsert	low	0	function_contracts: curl_splayinsert
+10f3dab0	226	curl_splayremovebyaddr	low	0	function_contracts: curl_splayremovebyaddr
+10f3dba0	40	curl_md5_final	low	0	function_contracts: curl_md5_final
+10f3dbd0	71	curl_md5_init	low	0	function_contracts: curl_md5_init
+10f3dc20	28	curl_md5_hmac_update_icf	low	0	function_contracts: curl_md5_hmac_update_icf
+10f3dc40	70	curl_md5it	low	0	function_contracts: curl_md5it
+10f3dc90	31		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f3dcb0	183	curl_pp_multi_statemach	low	0	function_contracts: curl_pp_multi_statemach
+10f3dd70	113	curl_pp_flushsend	low	0	function_contracts: curl_pp_flushsend
+10f3ddf0	47	curl_pp_getsock	low	0	function_contracts: curl_pp_getsock
+10f3de20	45	curl_pp_init	low	0	function_contracts: curl_pp_init
+10f3de50	148	curl_pp_multi_statemach	low	0	function_contracts: curl_pp_multi_statemach
+10f3def0	638	curl_pp_readresp	low	0	function_contracts: curl_pp_readresp
+10f3e170	299	curl_pp_sendf	low	0	function_contracts: curl_pp_sendf
+10f3e2a0	109	curl_pp_state_timeout	low	0	function_contracts: curl_pp_state_timeout
+10f3e310	296	curl_pp_vsendf	low	0	function_contracts: curl_pp_vsendf
+10f3e440	389	curl_sasl_create_cram_md5_message	low	0	function_contracts: curl_sasl_create_cram_md5_message
+10f3e5d0	2103		none	0	function_contracts: facefx_curl_msnprintf
+10f3ee10	100	curl_sasl_create_login_message	low	0	function_contracts: curl_sasl_create_login_message
+10f3ee80	5		none	0	function_contracts: thunk_curl_ntlm_create_type1_message
+10f3ee90	57	curl_sasl_create_ntlm_type3_message_10f3ee90	low	0	function_contracts: curl_sasl_create_ntlm_type3_message_10f3ee90
+10f3eed0	216	curl_sasl_create_plain_message	low	0	function_contracts: curl_sasl_create_plain_message
+10f3efb0	101	curl_sasl_digest_get_key_value	low	0	function_contracts: curl_sasl_digest_get_key_value
+10f3f020	53	curl_gethostname	low	0	function_contracts: curl_gethostname
+10f3f060	213	add_form_dataf	medium	0	port/recovered_types/curl_dup_getinfo_form_share_ops.c: rome2_l86_add_form_dataf | function_contracts: curl_form_add_formdataf
+10f3f140	112	curl_form_boundary	medium	0	port/recovered_types/curl_dup_getinfo_form_share_ops.c: rome2_l86_curl_form_boundary | function_contracts: curl_form_boundary
+10f3f1b0	44		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f3f1e0	225		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f3f2d0	58	curl_formclean	medium	0	port/recovered_types/curl_dup_getinfo_form_share_ops.c: rome2_l86_curl_formclean | function_contracts: curl_formclean
+10f3f310	35		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f3f340	2021		none	0	function_contracts: game_r_n_s_r_ncontent_disposition_attachment_file
+10f3fb40	2142	FormAdd	high	0	this audit: called by curl_formadd with (httppost**, last**, &va) at 0x10f403fd; option 0x11 ends the list (0x10f3fb9d) | port/recovered_types/curl_form_global_easy_multi_ops.c: rome2_l83_form_add | function_contracts: game_application_octet_stream
+10f403f0	22	curl_formadd	high	1	export table | port/recovered_types/curl_form_global_easy_multi_ops.c: rome2_l83_curl_formadd | function_contracts: curl_formadd
+10f40410	135	curl_formfree	high	1	export table | port/recovered_types/curl_form_global_easy_multi_ops.c: rome2_l83_curl_formfree | function_contracts: curl_formfree
+10f404a0	449	curl_formget	high	0	export table | function_contracts: curl_formget
+10f40670	115	form_memdup	medium	0	port/recovered_types/curl_form_global_easy_multi_ops.c: rome2_l83_form_memdup | function_contracts: curl_form_memdup
+10f406f0	132		none	0	port/lifted_live/extra_functions.tsv (no label)
+10f40780	102	strippath	medium	0	port/recovered_types/curl_dup_getinfo_form_share_ops.c: rome2_l86_strippath | function_contracts: curl_form_strippath
+10f407f0	209	curl_base64_decode	low	0	function_contracts: curl_base64_decode
+10f408d0	411	curl_base64_encode	low	0	function_contracts: curl_base64_encode
+10f40a70	127	curl_base64_decode_quantum	low	0	function_contracts: curl_base64_decode_quantum
+10f40af0	37	curl_fileinfo_alloc	low	0	function_contracts: curl_fileinfo_alloc
+10f40b20	45	curl_fileinfo_dtor	low	0	function_contracts: curl_fileinfo_dtor
+10f40b60	2772		none	0	function_contracts: game_apm0123456789
+10f41710	14	curl_ftp_parselist_data_alloc	low	0	function_contracts: curl_ftp_parselist_data_alloc
+10f41720	29	curl_ftp_parselist_data_free	low	0	function_contracts: curl_ftp_parselist_data_free
+10f41740	49	curl_ftp_parselist_set_error	low	0	function_contracts: curl_ftp_parselist_set_error
+10f41780	289	curl_ftp_pl_get_permission	low	0	function_contracts: curl_ftp_pl_get_permission
+10f418b0	293	curl_ftp_pl_insert_finfo_10f418b0	low	0	function_contracts: curl_ftp_pl_insert_finfo_10f418b0
+10f419e0	127	curl_ntlm_create_type1_message	low	0	function_contracts: curl_ntlm_create_type1_message
+10f41a60	1104		none	0	function_contracts: game_gethostname_failed_continuing_without_n
+10f41eb0	226	curl_ntlm_decode_type2_message	low	0	function_contracts: curl_ntlm_decode_type2_message
+10f41fa0	39	curl_ntlm_unicodecpy	low	0	function_contracts: curl_ntlm_unicodecpy
+10f41fd0	69	curl_hmac_final	low	0	function_contracts: curl_hmac_final
+10f42020	271	curl_hmac_init	low	0	function_contracts: curl_hmac_init
+10f42130	33	curl_fnmatch	low	0	function_contracts: curl_fnmatch
+10f42160	582	curl_fnmatch_loop	low	0	function_contracts: curl_fnmatch_loop
+10f423b0	939		none	0	function_contracts: unknown_str_alnum
+10f42760	795	curl_fnmatch_setcharset	low	0	function_contracts: curl_fnmatch_setcharset
+10f42a90	129	curl_ntlm_core_lm_resp	low	0	function_contracts: curl_ntlm_core_lm_resp
+10f42b20	183	curl_ntlm_core_mk_lm_hash	low	0	function_contracts: curl_ntlm_core_mk_lm_hash
+10f42be0	151	curl_ntlm_core_mk_nt_hash	low	0	function_contracts: curl_ntlm_core_mk_nt_hash
+10f42c80	155	curl_ntlm_setup_des_key	low	0	function_contracts: curl_ntlm_setup_des_key
