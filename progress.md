@@ -338,7 +338,11 @@ evidence: `port/lifted_live/milestones.json`.
     the TLS index and cookie-encoded pointers, and counted in two new,
     separate, address-listed categories (`environment_answer` 10,
     `encoded_pointer_pair` 9). Unexplained: 0. No shim or lifter defect.
-  - The three `E_INVALIDARG` returns after the first frame are the game's own
+  - The `E_INVALIDARG` lines after the first frame ("d3d call failed
+    (0x80070057) : E_INVALIDARG": three in each recorded run to the menu, the
+    16:37 run of `0cd124b` and the 19:33 run of `6f31941`; six in some runs
+    with scripted clicks (`--input`), where `--log-d3d-fail` shows the same
+    three requests again after the clicks) are the game's own
     request (`CreateTexture2D` from `0x115c8b7a` for a texture built at
     `0x11400086` with flags `0x20001a0`), refused by Direct3D 11 for x86 and
     x64 alike; `test_d3d11_bridge.c` holds that behaviour.
