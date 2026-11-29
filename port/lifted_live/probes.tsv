@@ -1,0 +1,3 @@
+address	what (scripts/lift/live_probes.py: every live build reports the first execution of these)
+1018583f	0x10185780 passes the BattleConflictPhaseCommenced event to 0x1016d9f0: the battle's conflict phase starts (milestones.py, rung "battle")
+101857d0	0x10185780 passes the BattleDeploymentPhaseCommenced event to 0x1016d9f0: the battle's deployment phase starts

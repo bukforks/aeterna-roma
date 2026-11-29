@@ -4440,6 +4440,33 @@ static int cmp_entered_desc(const void *pa, const void *pb) {
     return a < b ? -1 : (a > b);
 }
 
+/* ---- probes (scripts/lift/live_probes.py) --------------------------------------------------------------------
+ * Guest addresses lifted.dll counts as their instruction starts. The first hit of each prints a REACHED line at once;
+ * report() prints every count. A lifted.dll built before probes existed has no live_probe_set and reports nothing. */
+typedef uint32_t (*probe_set_fn)(live_probe_fn first_hit, const uint32_t **addrs, const volatile int64_t **hits);
+static const uint32_t *g_probe_addrs;
+static const volatile int64_t *g_probe_hits;
+static uint32_t g_probe_n;
+
+static void probe_first_hit(lift_ctx *c, uint32_t i) {
+    LARGE_INTEGER now, freq;
+    uint64_t ms;
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&freq);
+    ms = (uint64_t)(now.QuadPart - g_started.QuadPart) * 1000u / (uint64_t)freq.QuadPart; /* no FPU: the guest's MXCSR */
+    printf("REACHED: guest address %08x, first at %llu.%03llu s, thread %lu%s\n", g_probe_addrs[i],
+           (unsigned long long)(ms / 1000u), (unsigned long long)(ms % 1000u), GetCurrentThreadId(),
+           c == g_main_ctx ? " (main)" : "");
+    fflush(stdout);
+}
+
+static void probes_init(void) {
+    probe_set_fn set = (probe_set_fn)GetProcAddress(GetModuleHandleA("lifted.dll"), "live_probe_set");
+    if (set != NULL) {
+        g_probe_n = set(probe_first_hit, &g_probe_addrs, &g_probe_hits);
+    }
+}
+
 static void report(int stopped) {
     uint32_t i, fns = 0u, shimmed = 0u;
     uint64_t insns = 0u, total = g_cov_off[g_core->n_fns];
@@ -4507,6 +4534,13 @@ static void report(int stopped) {
         }
     }
     printf("\n");
+    if (g_probe_addrs != NULL) {
+        printf("probe hits:                  %s", g_probe_n == 0u ? " none built in" : "");
+        for (i = 0u; i < g_probe_n; ++i) {
+            printf(" %08x=%lld", g_probe_addrs[i], (long long)g_probe_hits[i]);
+        }
+        printf("\n");
+    }
     if (g_profile_top > 0u) {
         uint32_t *idx = malloc((size_t)g_core->n_fns * sizeof *idx);
         if (idx != NULL) {
@@ -4677,6 +4711,7 @@ int main(int argc, char **argv) {
     }
 
     g_core = live_core_get();
+    probes_init();
     g_main_ctx = g_c = lift_ctx_create();
     g_pt = g_c->pt;
     lift_set_thunks(g_c, g_core->thunks, g_core->n_thunks);

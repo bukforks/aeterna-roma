@@ -24,9 +24,25 @@ watch_rungs.py, against the lifted run's own log). entry_point has no comparison
 The ladder is port/lifted_live/milestones.json and one row of the README status table. It is an axis of its
 own: nothing it says moves another row. scripts/test_live_milestones.py holds the row to the file.
 
-Rules are only written for what a run is known to show. Nothing is known yet that shows a battle running (the
-checksum lines the game prints while one is being loaded do not), so that rung has no rule, cannot be reached,
-and says so.
+Rules are only written for what a run is known to show. The battle rung counts when the battle's conflict phase
+starts (the user's choice of 2026-11-28; the start of deployment was the other candidate): the run log shows the
+runner's line for the probe at 0x1018583f (scripts/lift/live_probes.py; every build has the probes of
+port/lifted_live/probes.tsv). What the code there is, from the image (empire.retail.dll, TimeDateStamp 0x6480e696):
+
+  - 0x10185780 (ecx = this) reads the dword at [[[this]+0x68]+0xc0]+0x14. While the byte at this+0x66 is 0 and that
+    dword is 0, 3 or 5, it builds an event on its stack with the vtable 0x1174da24, passes it to 0x1016d9f0 (the call
+    at 0x101857d0) and sets the byte to 1. While the byte at this+0x67 is 0 and the dword is 6, 7, 8, 9 or 10, it does
+    the same with the vtable 0x1174dae8 (the call at 0x1018583f) and sets this+0x67 to 1. So each call runs once per
+    object.
+  - Slot 2 of 0x1174dae8 is 0x10185710 (mov eax, 0x11746d4c; ret): the string "BattleConflictPhaseCommenced". The
+    static initializer 0x1000bdd0 (an entry of the table 0x1172fa04..0x1173942c that the CRT start-up hands to
+    0x116a23ed at 0x11683f8c, which calls each entry) passes that string, "Fired once at the start of conflict"
+    (0x11746d98) and "BATTLE_CONFLICT_PHASE_COMMENCED" (0x11746dbc) to 0x10c987f0.
+  - Slot 2 of 0x1174da24 is 0x10185720: "BattleDeploymentPhaseCommenced" (0x11746ccc). The initializer 0x1000be00
+    (the entry before 0x1000bdd0) passes it, "Fired once at the start of deployment" and
+    "BATTLE_DEPLOYMENT_PHASE_COMMENCED" to 0x10c987f0. The probe at 0x101857d0 shows a battle in deployment, which
+    does not count. The checksum lines the game prints while a battle is loading ("- BMD checksum ---", text at
+    0x117e4754) do not count either.
 """
 from __future__ import annotations
 
@@ -38,8 +54,10 @@ from pathlib import Path
 
 import compare_d3d
 import compare_rungs
+import live_probes
 
 ROOT = Path(__file__).resolve().parents[2]
+BATTLE_CONFLICT = 0x1018583F  # the battle rung's probe (module text); port/lifted_live/probes.tsv lists it
 LADDER = ROOT / "port" / "lifted_live" / "milestones.json"
 README = ROOT / "README.md"
 ROW = re.compile(r"(?m)^\| Live x64 run milestones \|.*$")
@@ -95,9 +113,11 @@ RUNGS = (
     # front end (built by 0x10eb2740, named L"Front end") because the start-up mode is L"front_end" unless a game_startup_mode command
     # changes it (default set at 0x100e3202), and the runner passes no command line. It does not show the menu drawn: a saved frame does.
     ("menu", "menu", "the front end is up", line(r"^\*\*\*  TIME TO FIRST FRAME: \d+seconds$"), "menu"),
-    # No rule. The game's "- BMD checksum ---" lines (text at 0x117e4754) are not one: the runs that print them have clicked the
-    # menu's Start Prologue and the last frame they save is a loading screen. That is a battle being loaded, not one running.
-    ("battle", "battle", "a battle runs", None, None),
+    # The game's "- BMD checksum ---" lines (text at 0x117e4754) are not the rule: the runs that print them have clicked the menu's
+    # Start Prologue and the last frame they save is a loading screen. That is a battle being loaded, not one running. The rule is
+    # the conflict phase's event (see the module text).
+    ("battle", "battle", "the battle's conflict phase starts: 0x10185780 passes the game's BattleConflictPhaseCommenced event on (the call at 0x1018583f)",
+     line(rf"^{re.escape(live_probes.reached_line(BATTLE_CONFLICT))}.*$"), None),
 )
 
 

@@ -371,3 +371,19 @@ void live_ctx_destroy_worker(lift_ctx *c) {
     c->pt = NULL;
     lift_ctx_destroy(c);
 }
+
+/* ---- probes (scripts/lift/live_probes.py) ---------------------------------------------------------------------- */
+static live_probe_fn live_probe_first;
+
+void live_probe_hit(lift_ctx *c, uint32_t i) {
+    if (_InterlockedIncrement64(&live_probe_hits[i]) == 1 && live_probe_first != NULL) {
+        live_probe_first(c, i);
+    }
+}
+
+uint32_t live_probe_set(live_probe_fn first_hit, const uint32_t **addrs, const volatile int64_t **hits) {
+    live_probe_first = first_hit;
+    *addrs = live_probe_addrs;
+    *hits = live_probe_hits;
+    return live_probe_count;
+}

@@ -16,6 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts" / "lift"))
 import compare_rungs  # noqa: E402
+import live_probes  # noqa: E402
 import milestones  # noqa: E402
 
 # A run log that shows every rung with a rule. The runner's lines are cut short; the game's lines (VFS, the first-frame
@@ -26,6 +27,9 @@ LOG = ("REACHED: DLL entry returned 1 for DLL_PROCESS_ATTACH (x)\nlauncher: bloc
        "total UniStrings:0)\n"
        "guest: \n\n*******************************************\n***  TIME TO FIRST FRAME: 161seconds\n"
        "*******************************************\n\n\nguest: - BMD checksum -----------------------------------\n")
+# The runner's lines for the first hit of the two battle probes (port/lifted_live/probes.tsv), in live_main.c's form.
+CONFLICT = "REACHED: guest address 1018583f, first at 812.470 s, thread 10244 (main)\n"
+DEPLOYMENT = "REACHED: guest address 101857d0, first at 790.015 s, thread 10244 (main)\n"
 
 # Record lines copied from real records in generated/lifted/d3d_watch/ (scripts/lift/watch_d3d.py's): lifted_partial.txt of a
 # lifted run (lifted_menu.txt has the same lines but for PRESENT), PRESENT_COUNT and the two Buffer lines from test_1.txt and
@@ -83,6 +87,10 @@ class LadderTests(unittest.TestCase):
         self.assertIsNone(got["device"], "a slot counted 0 times is not a call")
         self.assertIsNone(got["present"])
         self.assertIsNone(got["menu"])
+        self.assertIsNone(got["battle"])
+
+    def test_the_battle_probe_is_built_by_default(self) -> None:
+        self.assertIn(milestones.BATTLE_CONFLICT, live_probes.load_defaults())
 
 
 class BuildTests(unittest.TestCase):
@@ -109,6 +117,17 @@ class BuildTests(unittest.TestCase):
         self.assertFalse(self.ladder(LOG.replace("***  TIME TO FIRST FRAME: 161seconds\n", ""))["menu"]["reached"])
         for joined in (LOG.replace("\n***  TIME", "***  TIME"), LOG.replace("161seconds\n", "161seconds")):  # to the asterisks above, or below
             self.assertFalse(self.ladder(joined)["menu"]["reached"], "the banner's text inside a longer line")
+
+    def test_battle_rule(self) -> None:
+        rungs = self.ladder(DEPLOYMENT + LOG + CONFLICT + "probe hits:                   1018583f=1 101857d0=1\n")
+        self.assertTrue(rungs["battle"]["reached"])
+        self.assertEqual(rungs["battle"]["evidence"], CONFLICT.strip())
+        self.assertFalse(rungs["battle"]["compared"])
+        self.assertFalse(self.ladder(LOG + DEPLOYMENT)["battle"]["reached"], "deployment is not the conflict phase")
+        self.assertFalse(self.ladder(LOG + "probe hits:                   1018583f=0 101857d0=1\n")["battle"]["reached"])
+        self.assertFalse(self.ladder(LOG + "guest: " + CONFLICT)["battle"]["reached"], "the runner's line inside a longer one")
+        self.assertFalse(self.ladder(LOG.replace(" IDXGISwapChain#8=232", "") + CONFLICT)["battle"]["reached"],
+                         "the probe above a rung not reached")
 
     def test_records_that_differ_after_the_marker(self) -> None:
         rungs = self.ladder(original=TO_DEVICE + [ASSOCIATION, PRESENT, PRESENT_COUNT, PRESENT],
