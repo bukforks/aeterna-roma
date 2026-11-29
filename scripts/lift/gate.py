@@ -17,6 +17,9 @@ failed:
     native    scripts/lift/check_native.py (--quick: only its sse-compare check)
               the native stand-ins of port/native/ against the original bytes and against the lifted functions they
               replace, and live_sse.h's compare helpers against the instructions
+    sync      scripts/lift/check_sync.py
+              the runner's synchronisation shims (port/lifted_live/live_sync.c) against the Windows functions they
+              stand for, many threads at once: results, last errors, stress totals, and a time limit per scenario
     start-up  scripts/lift/compare_orig.py
               the lifted DLL start-up against the original DLL in a 32-bit process; fails when the import calls or
               the DLL entry result differ
@@ -73,6 +76,11 @@ def step_native(quick: bool) -> tuple[bool, str]:
     return ok, "\n".join(line for line in text.splitlines() if not line.startswith("    ") or "cases" in line)[-3000:]
 
 
+def step_sync() -> tuple[bool, str]:
+    ok, text = command(str(LIFT / "check_sync.py"))
+    return ok, text.splitlines()[-1] if ok else "\n".join(line for line in text.splitlines() if not line.startswith(("same", "note", "    info")))[-3000:]
+
+
 def compat_layer(exe: Path) -> str:
     """The application-compatibility layer Windows gives exe: a value named by its path under the AppCompatFlags
     Layers keys, or an inherited __COMPAT_LAYER. Windows puts it in the process environment as __COMPAT_LAYER,
@@ -125,7 +133,7 @@ def main(argv=None) -> int:
     why = "--quick" if args.quick else "" if built else "no game image or no built tier in this checkout"
     no_header = "" if check_fast_rt.header_path(ROOT).exists() else f"no {check_fast_rt.HEADER.as_posix()} in this checkout"
     steps = [("ledger", step_ledger, ""), ("bridge", step_bridge, ""), ("fast-rt", step_fast_rt, no_header),
-             ("native", lambda: step_native(bool(why)), ""),
+             ("native", lambda: step_native(bool(why)), ""), ("sync", step_sync, ""),
              ("start-up", step_startup, why), ("run", lambda: step_run(args.record), why)]
     failed = []
     for name, fn, skip in steps:

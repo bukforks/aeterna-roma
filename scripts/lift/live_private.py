@@ -23,7 +23,7 @@ import toolchain
 from image import ROOT
 
 LIVE_DIR = ROOT / "port" / "lifted_live"
-RUNNER_OWN = ("live_main.c", "live_rt.c", "live.h")  # taken from <root>
+RUNNER_OWN = ("live_main.c", "live_rt.c", "live.h", "live_sync.c")  # taken from <root>
 RUN_PARTS = ("lifted.dll", "image.bin")
 STACK = 64 << 20
 
@@ -39,6 +39,8 @@ def build(root: Path, work: Path, edit=None, lib: Path | None = None) -> tuple[P
     for part in [*LIVE_DIR.glob("*.c"), *LIVE_DIR.glob("*.h")]:
         if part.name not in RUNNER_OWN:
             shutil.copyfile(part, work / part.name)
+        else:  # a copy an older build left there would be found before <root>'s
+            (work / part.name).unlink(missing_ok=True)
     # The flags that checkout builds live.exe with.
     flags = re.search(r"^EXE_CFLAGS = (\[.*\])$", (root / "scripts" / "lift" / "build_live.py").read_text(encoding="utf-8"), re.M)
     cflags = ast.literal_eval(flags.group(1)) if flags else [f for f in toolchain.RUNTIME_CFLAGS if f not in ("/W4", "/WX")] + ["/W3"]
