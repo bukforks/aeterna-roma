@@ -60,8 +60,10 @@
     "    key name without DIK_ (ESCAPE, SPACE, RETURN, A, 1, F1, LSHIFT, LCONTROL, LMENU, LEFT, NUMPADENTER,\n" \
     "    ...) or a DIK code (0x01). Each event reaches the game as its window message (from PeekMessageW) and in\n" \
     "    the DirectInput keyboard and mouse state, GetCursorPos and GetAsyncKeyState, which is how\n" \
-    "    empire.retail.dll reads input. Example: a click 100 frames after the game has logged its first frame,\n" \
-    "    then Escape: --input \"on:TIME TO FIRST FRAME;100:click:1280,1397;200:key:ESCAPE\"\n"
+    "    empire.retail.dll reads input. Example: the front end's Start Prologue button (its centre in a\n" \
+    "    3840x2160 client area; 1920,2096, near its top edge, did not start the prologue), clicked 250 frames\n" \
+    "    after the game has logged its first frame:\n" \
+    "    --input \"on:TIME TO FIRST FRAME;250:click:1920,2118@3840x2160\"\n"
 
 enum { INP_MOVE, INP_BUTTON, INP_WHEEL, INP_KEY };
 #define INP_EVENTS 256u

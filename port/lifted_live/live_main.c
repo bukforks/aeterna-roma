@@ -1639,9 +1639,35 @@ static void write_msg32(uint32_t dst, const MSG *m) {
     wr32(dst + 24u, (uint32_t)m->pt.y);
 }
 
+/* The game learns whether its window is active from WM_ACTIVATEAPP and WM_ACTIVATE: the window procedure's
+ * message table (0x100ed635) passes wParam != 0 of each to slot +4 and slot +8 of a listener object (the one its
+ * vtable +0x3c4 returns). 0x113ea240, slot +8 of the vtable 0x118b4b40, stores that flag at +0x71588 of its object
+ * and, given 0 while the bytes at +0x71bf1 and [[0x120f5cb8]+0x1c] are 0, calls ShowWindow(SW_MINIMIZE) through
+ * 0x101153a0 (0x113ea28b). Windows sends the two messages only when the window really gets the foreground, which
+ * another program's window can hold for a whole run. While a script runs the runner already answers that the game's
+ * window has the foreground (GetForegroundWindow, GetActiveWindow, GetFocus), so before the first scripted message
+ * it also sends the window WM_ACTIVATEAPP and WM_ACTIVATE (active), as Windows does when a window is brought to the
+ * front, unless the window really is the foreground one. A deactivation Windows sends later still reaches the game. */
+static volatile LONG g_inp_activated;
+
+static void activate_for_script(void) {
+    HWND fg = GetForegroundWindow();
+    char cls[64] = "";
+    if (_InterlockedExchange(&g_inp_activated, 1) != 0 || fg == g_main_hwnd) {
+        return;
+    }
+    if (fg != NULL) GetClassNameA(fg, cls, (int)sizeof cls);
+    printf("[input] the foreground window is %s\"%s\", not the game's: sending it WM_ACTIVATEAPP and WM_ACTIVATE\n",
+           fg != NULL ? "of class " : "none", cls);
+    SendMessageW(g_main_hwnd, WM_ACTIVATEAPP, (WPARAM)TRUE, 0);
+    SendMessageW(g_main_hwnd, WM_ACTIVATE, (WPARAM)WA_ACTIVE, 0);
+}
+
 /* The next --input message due (live_input.c). Positions are the game window's client area; where that area is
- * on the screen now is added here. */
-static int next_synthetic_msg(HWND filter_hwnd, UINT wmin, UINT wmax, UINT flags, MSG *out) {
+ * on the screen now is added here. caller is the guest's return address (printed with each message taken), msgless
+ * whether the guest passed no MSG (the message is then dropped, as natively). */
+static int next_synthetic_msg(HWND filter_hwnd, UINT wmin, UINT wmax, UINT flags, MSG *out, uint32_t caller,
+                              int msgless) {
     uint64_t cur;
     POINT origin = {0, 0};
     RECT client = {0, 0, 0, 0};
@@ -1662,10 +1688,13 @@ static int next_synthetic_msg(HWND filter_hwnd, UINT wmin, UINT wmax, UINT flags
     if (found) {
         out->hwnd = g_main_hwnd;
         out->time = GetTickCount();
+        activate_for_script();
         if ((flags & PM_REMOVE) != 0u) {
-            printf("[input] frame=%llu msg=0x%x wp=0x%x lp=0x%x client=(%ld,%ld) of %ldx%ld screen=(%ld,%ld)\n",
+            printf("[input] frame=%llu msg=0x%x wp=0x%x lp=0x%x client=(%ld,%ld) of %ldx%ld screen=(%ld,%ld) "
+                   "taken at %08x%s\n",
                    (unsigned long long)cur, out->message, (uint32_t)out->wParam, (uint32_t)out->lParam,
-                   out->pt.x - origin.x, out->pt.y - origin.y, client.right, client.bottom, out->pt.x, out->pt.y);
+                   out->pt.x - origin.x, out->pt.y - origin.y, client.right, client.bottom, out->pt.x, out->pt.y,
+                   caller, msgless ? " without a MSG: dropped" : "");
         }
     }
     return found;
@@ -1680,7 +1709,7 @@ SHIM(PeekMessageW) {
     MSG m;
     HWND filter_hwnd = a[1] != 0u ? (HWND)(uintptr_t)(int32_t)a[1] : NULL;
     BOOL ok;
-    if (next_synthetic_msg(filter_hwnd, a[2], a[3], a[4], &m)) {
+    if (next_synthetic_msg(filter_hwnd, a[2], a[3], a[4], &m, a[-1], a[0] == 0u)) {
         if (a[0] == 0u) {
             wr32(FS_BASE + TEB_LAST_ERROR, ERROR_NOACCESS);
             return 0u;
@@ -1700,7 +1729,7 @@ SHIM(PeekMessageA) {
     MSG m;
     HWND filter_hwnd = a[1] != 0u ? (HWND)(uintptr_t)(int32_t)a[1] : NULL;
     BOOL ok;
-    if (next_synthetic_msg(filter_hwnd, a[2], a[3], a[4], &m)) {
+    if (next_synthetic_msg(filter_hwnd, a[2], a[3], a[4], &m, a[-1], a[0] == 0u)) {
         if (a[0] == 0u) {
             wr32(FS_BASE + TEB_LAST_ERROR, ERROR_NOACCESS);
             return 0u;
