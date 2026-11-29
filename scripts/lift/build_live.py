@@ -15,14 +15,15 @@ Output in generated/lifted/live/ (git-ignored):
     image.bin                the mapped image the runner loads
     last_run.txt             output of the last run, written as it comes (run_log.py)
 
-The inventory's lifted sources are reused while core/functions.tsv exists; --relift regenerates them. Each run
-holds the machine's live-run slot (live_lock.py) while it lasts.
+The inventory's lifted sources are reused while core/functions.tsv exists; --relift regenerates them. A core object
+is recompiled when its source, its flags (core/.live_cflags) or a header it includes (core/.live_deps.json,
+live_deps.py) changes. Each run holds the machine's live-run slot (live_lock.py) while it lasts.
 """
 from __future__ import annotations
 
 import argparse
+import collections
 import contextlib
-import hashlib
 import heapq
 import json
 import re
@@ -30,6 +31,7 @@ import sys
 import time
 from pathlib import Path
 
+import live_deps
 import live_extra
 import live_lock
 import live_ops
@@ -218,43 +220,62 @@ def write_extra(functions, extras, atomic, hot_set) -> tuple[int, int]:
     return bad, len(hot_code)
 
 
+COLD_INC = (toolchain.RUNTIME_DIR, LIVE_DIR)  # a core object's /I directories, in cl's order
+HOT_INC = (FAST_INC, *COLD_INC)
+
+
 def _core_cflags_stamp() -> str:
-    fast_hdr = (FAST_INC / "lift_rt.h").read_bytes()
-    sse_hdr = (LIVE_DIR / "live_sse.h").read_bytes() if (LIVE_DIR / "live_sse.h").exists() else b""
-    h = hashlib.sha256(fast_hdr + sse_hdr).hexdigest()
-    return f"hot={' '.join(LIVE_GEN_CFLAGS)}\ncold={' '.join(toolchain.GENERATED_CFLAGS)}\nfast_inc={h}\n"
+    return f"hot={' '.join(LIVE_GEN_CFLAGS)}\ncold={' '.join(toolchain.GENERATED_CFLAGS)}\n"
 
 
-def compile_core() -> list[Path]:
+def compile_core(adopt_headers: bool = False) -> list[Path]:
+    """Compiles the core sources whose object is missing or older than the source, was compiled with other flags
+    (.live_cflags) or with other headers (.live_deps.json, live_deps.py). adopt_headers: an object without a record
+    of its headers is taken to match the headers there are now."""
     sources = sorted(CORE.glob("*.c"))
     stamp_path = CORE / ".live_cflags"
     stamp = _core_cflags_stamp()
     old_lines = dict(line.split("=", 1) for line in stamp_path.read_text(encoding="ascii", errors="replace").splitlines() if "=" in line) if stamp_path.exists() else {}
     cur_lines = dict(line.split("=", 1) for line in stamp.splitlines() if "=" in line)
-    force_hot = old_lines.get("hot") != cur_lines.get("hot") or old_lines.get("fast_inc") != cur_lines.get("fast_inc")
+    force_hot = old_lines.get("hot") != cur_lines.get("hot")
     force_cold = old_lines.get("cold") != cur_lines.get("cold")
-    stale = [s for s in sources
-             if (force_hot if s.name.startswith("live_hot_") else force_cold)
-             or not s.with_suffix(".obj").exists()
-             or s.with_suffix(".obj").stat().st_mtime < s.stat().st_mtime]
+    deps = live_deps.Deps(CORE / ".live_deps.json")
+    deps.forget_missing(s.name for s in sources)
+    include = lambda s: HOT_INC if s.name.startswith("live_hot_") else COLD_INC  # noqa: E731
+    stale, for_headers, n_headers = [], collections.Counter(), 0
+    for s in sources:
+        obj = s.with_suffix(".obj")
+        if (force_hot if s.name.startswith("live_hot_") else force_cold) or not obj.exists() or obj.stat().st_mtime < s.stat().st_mtime:
+            stale.append(s)
+        elif why := deps.reason(s, obj, include(s), adopt_headers):
+            stale.append(s)
+            for_headers.update(why)
+            n_headers += 1
+    if n_headers:
+        print(f"{n_headers} core objects recompile for their headers ("
+              + ", ".join(f"{why}: {n}" for why, n in for_headers.most_common()) + ")", flush=True)
+    deps.save()
     if stale:
+        for s in stale:
+            deps.will_compile(s, include(s))
         stale_hot = [s for s in stale if s.name.startswith("live_hot_")]
         stale_cold = [s for s in stale if not s.name.startswith("live_hot_")]
         if stale_cold:
             mp = ["/MP"] if len(stale_cold) > 4 else []
             toolchain.run_tool(
-                ["cl", *toolchain.GENERATED_CFLAGS, *mp, "/c", f"/I{toolchain.RUNTIME_DIR}",
-                 f"/I{LIVE_DIR}", *[s.name for s in stale_cold]],
+                ["cl", *toolchain.GENERATED_CFLAGS, *mp, "/c", *[f"/I{d}" for d in COLD_INC],
+                 *[s.name for s in stale_cold]],
                 cwd=CORE,
             )
         if stale_hot:
             mp = ["/MP"] if len(stale_hot) > 4 else []
             toolchain.run_tool(
-                ["cl", *LIVE_GEN_CFLAGS, *mp, "/c", f"/I{FAST_INC}", f"/I{toolchain.RUNTIME_DIR}",
-                 f"/I{LIVE_DIR}", *[s.name for s in stale_hot]],
+                ["cl", *LIVE_GEN_CFLAGS, *mp, "/c", *[f"/I{d}" for d in HOT_INC],
+                 *[s.name for s in stale_hot]],
                 cwd=CORE,
             )
         _write_if_changed(stamp_path, stamp)
+        deps.compiled()
     return [s.with_suffix(".obj") for s in sources]
 
 
@@ -305,7 +326,7 @@ def build_dll(args, timings) -> None:
     n_ranges = write_ranges(sorted(functions + extras, key=lambda f: f.addr))
     print(f"{len(extras)} extra functions ({bad} with untranslated instructions), {len(atomic)} atomic, "
           f"{n_hot} hot (/O2), {n_ranges} ranges", flush=True)
-    timed("compile", compile_core)
+    timed("compile", compile_core, args.adopt_headers)
     timed("link", link_dll, sorted(CORE.glob("*.obj")))
     flat_image_path()
     if not (OUT / "image.bin").exists():
@@ -371,6 +392,10 @@ def main(argv=None) -> int:
     ap.add_argument("--jobs", type=int, default=None, help="lifter processes")
     ap.add_argument("--run", action="store_true", help="run after building; add missing code and repeat")
     ap.add_argument("--max-rounds", type=int, default=200, help="rebuilds a --run may do for missing code")
+    ap.add_argument("--adopt-headers", action="store_true",
+                    help="core objects without a record of their headers (core/.live_deps.json) are taken to match "
+                         "the headers there are now, not recompiled when one is newer: for a generated/ folder copied "
+                         "from a checkout with the same headers")
     ap.add_argument("--survey", action="store_true",
                     help="with --run: imports without a shim return 0 so one run lists many (not execution)")
     ap.add_argument("live_args", nargs="*", help="arguments passed to live.exe (after --)")

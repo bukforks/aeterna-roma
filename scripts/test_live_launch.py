@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""The live runner's launch tools: run_log.py (a log that survives a kill) and live_lock.py (one live run at a time
-on the machine).
+"""The live runner's launch tools: run_log.py (a log that survives a kill), live_lock.py (one live run at a time on the
+machine) and live_deps.py (core objects recompiled when a header they include changes).
 
 Needs neither the game nor a compiler. The children are small Python programs; the lock tests use a mutex name and a
 record folder of their own (AETERNA_LIVE_LOCK_NAME, AETERNA_LIVE_LOCK_DIR), so they neither wait for nor block a real
@@ -9,6 +9,7 @@ run.
 from __future__ import annotations
 
 import contextlib
+import io
 import os
 import queue
 import shutil
@@ -25,6 +26,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 LIFT = ROOT / "scripts" / "lift"
 sys.path.insert(0, str(LIFT))
+import live_deps  # noqa: E402
 import live_lock  # noqa: E402
 import run_log  # noqa: E402
 
@@ -239,6 +241,131 @@ class LiveLockTest(unittest.TestCase):
         self.assertIn(f"slot 0: held by pid {holder.proc.pid}", live_lock.status())
         holder.finish()
         self.assertIn("slot 0: free", live_lock.status())
+
+
+class LiveDepsTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def write(self, rel: str, text: str, mtime: float | None = None) -> Path:
+        path = self.tmp / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8", newline="\n")
+        if mtime is not None:
+            os.utime(path, (mtime, mtime))
+        return path
+
+    def tree(self, mtime: float) -> tuple[Path, Path, list[Path]]:
+        """core/a.c -> "x.h" (inc) -> "y.h" (inc), "z.h" (core: the includer's directory), <w.h> (inc2); comments and
+        a header found nowhere left out."""
+        source = self.write("core/a.c", '#include "x.h"\n#include <stdio.h>\n// #include "nope.h"\n/*\n * #include "nope.h"\n */\n'
+                                       'int a;\n', mtime)
+        self.write("inc/x.h", '#pragma once\n  #  include "y.h"\n#include "z.h"\n', mtime)
+        self.write("inc/y.h", "#include <w.h>\n", mtime)
+        self.write("core/z.h", "/* z */\n", mtime)
+        self.write("inc2/w.h", "/* w */\n", mtime)
+        self.write("inc/nope.h", "", mtime)
+        obj = self.write("core/a.obj", "", mtime + 10)
+        return source, obj, [self.tmp / "inc", self.tmp / "inc2"]
+
+    def test_the_scan_resolves_as_cl_does(self):
+        source, _, dirs = self.tree(time.time() - 100)
+        found = sorted(Path(p).relative_to(Path(os.path.normcase(self.tmp))).as_posix() for p in live_deps.includes(source, dirs))
+        self.assertEqual(found, ["core/z.h", "inc/x.h", "inc/y.h", "inc2/w.h"])
+
+    def test_a_changed_header_makes_the_object_stale(self):
+        source, obj, dirs = self.tree(time.time() - 100)
+        record = self.tmp / "core" / ".live_deps.json"
+        deps = live_deps.Deps(record)
+        self.assertEqual(deps.reason(source, obj, dirs), [])  # no record, headers older than the object: taken as built
+        deps.save()
+        self.assertEqual(live_deps.Deps(record).reason(source, obj, dirs), [])
+        self.write("inc/y.h", "#include <w.h>\n#define MORE 1\n", time.time() - 200)  # an older time does not hide it
+        deps = live_deps.Deps(record)
+        self.assertEqual(deps.reason(source, obj, dirs), ["y.h changed"])
+        deps.will_compile(source, dirs)
+        deps.compiled()
+        self.assertEqual(live_deps.Deps(record).reason(source, obj, dirs), [])
+        (self.tmp / "core" / "z.h").unlink()
+        self.assertEqual(live_deps.Deps(record).reason(source, obj, dirs), ["z.h changed"])
+
+    def test_without_a_record_a_newer_header_makes_the_object_stale(self):
+        source, obj, dirs = self.tree(time.time() - 100)
+        os.utime(self.tmp / "inc2" / "w.h")
+        self.assertEqual(live_deps.Deps(self.tmp / "core" / ".live_deps.json").reason(source, obj, dirs), ["w.h newer"])
+        self.assertEqual(live_deps.Deps(self.tmp / "core" / ".live_deps.json").reason(source, obj, dirs, adopt=True), [])
+
+    def test_a_copied_folder_is_checked_against_its_own_headers(self):
+        source, obj, dirs = self.tree(time.time() - 100)
+        deps = live_deps.Deps(self.tmp / "core" / ".live_deps.json")
+        deps.reason(source, obj, dirs)
+        deps.save()
+        copy = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, copy, ignore_errors=True)
+        shutil.copytree(self.tmp, copy / "tree")
+        moved = copy / "tree"
+        moved_dirs = [moved / "inc", moved / "inc2"]
+        reason = lambda: live_deps.Deps(moved / "core" / ".live_deps.json").reason(moved / "core" / "a.c", moved / "core" / "a.obj", moved_dirs)  # noqa: E731
+        self.assertEqual(reason(), [])
+        (moved / "inc" / "x.h").write_text('#include "y.h"\n', encoding="utf-8")
+        self.assertEqual(reason(), ["x.h changed"])
+        self.assertEqual(live_deps.Deps(self.tmp / "core" / ".live_deps.json").reason(source, obj, dirs), [])
+
+
+class CompileCoreTest(unittest.TestCase):
+    """build_live.compile_core with the compiler replaced by one that writes empty objects."""
+
+    def setUp(self):
+        try:
+            import build_live
+        except ImportError as error:  # the lifter's packages (capstone) are not installed
+            self.skipTest(f"build_live does not import: {error}")
+        self.build_live = build_live
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.core, inc, fast = self.tmp / "core", self.tmp / "runtime", self.tmp / "fast_inc"
+        for d in (self.core, inc, fast):
+            d.mkdir()
+        old = time.time() - 100
+        for path, text in ((self.core / "batch_f000.c", '#include "batch.h"\n'), (self.core / "batch.h", '#include "lift_rt.h"\n'),
+                           (self.core / "live_hot_00.c", '#include "live_extra.h"\n'), (self.core / "live_extra.h", '#include "batch.h"\n'),
+                           (inc / "lift_rt.h", "/* rt */\n"), (fast / "lift_rt.h", '#include "../runtime/lift_rt.h"\n')):
+            path.write_text(text, encoding="utf-8")
+            os.utime(path, (old, old))
+        self.compiled: list[str] = []
+        for patch in (mock.patch.object(build_live, "CORE", self.core), mock.patch.object(build_live, "COLD_INC", (inc,)),
+                      mock.patch.object(build_live, "HOT_INC", (fast, inc)),
+                      mock.patch.object(build_live.toolchain, "run_tool", self.fake_cl)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def fake_cl(self, args, cwd, arch="x64"):
+        for name in args:
+            if name.endswith(".c"):
+                (Path(cwd) / name).with_suffix(".obj").write_bytes(b"")
+                self.compiled.append(name)
+        return ""
+
+    def compile(self) -> tuple[list[str], str]:
+        self.compiled.clear()
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            self.build_live.compile_core()
+        return sorted(self.compiled), printed.getvalue()
+
+    def test_headers_decide_what_recompiles(self):
+        self.assertEqual(self.compile()[0], ["batch_f000.c", "live_hot_00.c"])  # no objects yet
+        self.assertEqual(self.compile(), ([], ""))
+        (self.tmp / "runtime" / "lift_rt.h").write_text("/* rt, changed */\n", encoding="utf-8")
+        compiled, printed = self.compile()
+        self.assertEqual(compiled, ["batch_f000.c", "live_hot_00.c"])
+        self.assertIn("2 core objects recompile for their headers (lift_rt.h changed: 2)", printed)
+        (self.core / "live_extra.h").write_text('#include "batch.h"\n/* one more */\n', encoding="utf-8")
+        self.assertEqual(self.compile()[0], ["live_hot_00.c"])
+        (self.tmp / "fast_inc" / "lift_rt.h").write_text('#include "../runtime/lift_rt.h"\n/* hot only */\n', encoding="utf-8")
+        self.assertEqual(self.compile()[0], ["live_hot_00.c"])
+        self.assertEqual(self.compile(), ([], ""))
 
 
 if __name__ == "__main__":
