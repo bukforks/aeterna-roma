@@ -25,7 +25,8 @@ failed:
               exit code is not the verdict: the step fails when a rung of the committed milestone ladder is no
               longer reached.
 
-start-up and run need the game image and the built tier and are skipped, visibly, without them; fast-rt needs
+start-up warns when live.exe runs under a Windows compatibility layer (see compat_layer). start-up and run need the
+game image and the built tier and are skipped, visibly, without them; fast-rt needs
 neither and is skipped the same way in a checkout that has no such header. The game allows one instance of
 itself: do not run this while another live.exe of the same checkout is running.
 """
@@ -72,11 +73,32 @@ def step_native(quick: bool) -> tuple[bool, str]:
     return ok, "\n".join(line for line in text.splitlines() if not line.startswith("    ") or "cases" in line)[-3000:]
 
 
+def compat_layer(exe: Path) -> str:
+    """The application-compatibility layer Windows gives exe: a value named by its path under the AppCompatFlags
+    Layers keys, or an inherited __COMPAT_LAYER. Windows puts it in the process environment as __COMPAT_LAYER,
+    which the GetEnvironmentStringsW shim hands the guest: one variable more than the original's process has."""
+    import os
+    import winreg
+    found = [f"inherited __COMPAT_LAYER={os.environ['__COMPAT_LAYER']}"] if os.environ.get("__COMPAT_LAYER") else []
+    for hive, name in ((winreg.HKEY_CURRENT_USER, "HKCU"), (winreg.HKEY_LOCAL_MACHINE, "HKLM")):
+        try:
+            with winreg.OpenKey(hive, r"Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers") as key:
+                found.append(f"{name} AppCompatFlags\\Layers: {winreg.QueryValueEx(key, str(exe))[0]}")
+        except OSError:
+            pass
+    return "; ".join(found)
+
+
 def step_startup() -> tuple[bool, str]:
     ok, text = command(str(LIFT / "compare_orig.py"))
+    layer = compat_layer(GENERATED / "live" / "live.exe")
+    note = (f"\nWARNING: live.exe runs with a compatibility layer ({layer}). Its environment then has __COMPAT_LAYER, "
+            "which the guest's CRT copies like any variable: the lifted start-up makes one HeapAlloc (from 0x116ab77b) "
+            "more than the original's. Not a code difference; a renamed copy of live.exe has no layer.") if layer else ""
     if not ok:
-        return False, text[-3000:]
-    return milestones.startup_check(ROOT)
+        return False, text[-3000:] + note
+    ok, text = milestones.startup_check(ROOT)
+    return ok, text + note
 
 
 def step_run(record: bool) -> tuple[bool, str]:
