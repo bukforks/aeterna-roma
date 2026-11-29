@@ -403,7 +403,8 @@ class CompileCoreTest(unittest.TestCase):
             d.mkdir()
         old = time.time() - 100
         for path, text in ((self.core / "batch_f000.c", '#include "batch.h"\n'), (self.core / "batch.h", '#include "lift_rt.h"\n'),
-                           (self.core / "live_hot_00.c", '#include "live_extra.h"\n'), (self.core / "live_extra.h", '#include "batch.h"\n'),
+                           (self.core / "live_hot_00.c", '#include "batch.h"\n'), (self.core / "live_extra.h", '#include "batch.h"\n'),
+                           (self.core / "live_extra_table.c", '#include "live_extra.h"\n'),
                            (inc / "lift_rt.h", "/* rt */\n"), (fast / "lift_rt.h", '#include "../runtime/lift_rt.h"\n')):
             path.write_text(text, encoding="utf-8")
             os.utime(path, (old, old))
@@ -429,17 +430,30 @@ class CompileCoreTest(unittest.TestCase):
         return sorted(self.compiled), printed.getvalue()
 
     def test_headers_decide_what_recompiles(self):
-        self.assertEqual(self.compile()[0], ["batch_f000.c", "live_hot_00.c"])  # no objects yet
+        everything = ["batch_f000.c", "live_extra_table.c", "live_hot_00.c"]
+        self.assertEqual(self.compile()[0], everything)  # no objects yet
         self.assertEqual(self.compile(), ([], ""))
         (self.tmp / "runtime" / "lift_rt.h").write_text("/* rt, changed */\n", encoding="utf-8")
         compiled, printed = self.compile()
-        self.assertEqual(compiled, ["batch_f000.c", "live_hot_00.c"])
-        self.assertIn("2 core objects recompile for their headers (lift_rt.h changed: 2)", printed)
+        self.assertEqual(compiled, everything)
+        self.assertIn("3 core objects recompile for their headers (lift_rt.h changed: 3)", printed)
         (self.core / "live_extra.h").write_text('#include "batch.h"\n/* one more */\n', encoding="utf-8")
-        self.assertEqual(self.compile()[0], ["live_hot_00.c"])
+        self.assertEqual(self.compile()[0], ["live_extra_table.c"])  # what a --run round that adds a function changes
         (self.tmp / "fast_inc" / "lift_rt.h").write_text('#include "../runtime/lift_rt.h"\n/* hot only */\n', encoding="utf-8")
         self.assertEqual(self.compile()[0], ["live_hot_00.c"])
         self.assertEqual(self.compile(), ([], ""))
+
+    def test_a_shard_declares_only_its_own_thunks(self):
+        """A shard does not include live_extra.h, so a --run round that adds a function elsewhere leaves its text, and
+        so its object, as they were."""
+        one = ("void lifted_00000001(lift_ctx *c) { LIFT_TX(t_a); LIFT_TX(t_b); }\n", {"t_a", "t_b"})
+        two = ("void lifted_00000002(lift_ctx *c) { LIFT_TX(t_c); }\n", {"t_c"})
+        text = self.build_live._shard_text([one, two], {"t_b"}, '#include "live_sse.h"')
+        self.assertEqual(text.splitlines()[1:6], ['#include "batch.h"', '#include "live.h"', "LIFT_THUNK_DECL(t_a);",
+                                                   "LIFT_THUNK_DECL(t_c);", '#include "live_sse.h"'])
+        self.assertNotIn("live_extra.h", text)
+        self.assertTrue(text.endswith(one[0] + "\n" + two[0] + "\n"))
+        self.assertNotIn("live_sse.h", self.build_live._shard_text([one], set()))
 
 
 if __name__ == "__main__":
