@@ -371,7 +371,7 @@ vector fills.
 | Varargs | `luaL_error` 354 and `lua_pushfstring` 71 sites; all literal formats use only `%s`; one dynamic format at `0x112dbcdb` | the adapter walks the format and reads 4-byte guest arguments (`%s` `%d` `%c` `%p`; `%f` reads 8) |
 | `luaL_Reg` | 8-byte guest rows `{u32 name, u32 func}` in `.rdata` | translate to a native array, or push and set each row |
 | `lua_Debug` | guest structure of 0x128 bytes on the stack of `0x112be4c0`, with `short_src` at 0x24, `i_ci` at 0x124 and `LUA_IDSIZE` 255 | copy in and out on `lua_getstack`, `lua_getinfo` and `lua_getlocal`, keeping `i_ci` as an opaque native handle |
-| Guest `lua_CFunction`s | about 954 functions; `lua_tocfunction` results compared with `0x112be4c0` (`0x101d12c8`) | native Lua stores the guest address in `CClosure.f`, and `luaD_precall` dispatches through `guest_call` when the address belongs to the guest. This needs native Lua code above 4 GiB, or a tag bit. `lua_tocfunction` returns the stored guest address. The same path covers `__gc`/`__index` metamethods run by the native GC, so dispatch must be re-entrant (plan M2.1) |
+| Guest `lua_CFunction`s | about 954 functions; `lua_tocfunction` results compared with `0x112be4c0` (`0x101d12c8`) | native Lua stores the guest address in `CClosure.f`, and `luaD_precall` dispatches through `guest_call` when the address belongs to the guest. This needs native Lua code above 4 GiB, or a tag bit. `lua_tocfunction` returns the stored guest address. The same path covers `__gc`/`__index` metamethods run by the native GC, so dispatch must be re-entrant: the runner's `guest_call` already is, per guest thread (`docs/libcurl_binding_audit.md` section 7), but it is `static` in `live_main.c`, so the native tier needs an entry to it |
 | Errors crossing lifted frames | `luaL_error`/`typerror`/`argerror`/`lua_error`: 1,158 engine sites; a native `longjmp` from them skips lifted frames | `luaD_rawrunprotected` (or the dispatch trampoline) saves and restores guest ESP, registers and runner nesting. See the SEH note below |
 | SEH between `setjmp` and `longjmp` | only 128 image functions touch `fs:[0]`; none of the 1,420 engine Lua callers do; of those 128, only `entry_point` `0x100edd70` reaches Lua by direct calls | skipping guest frames is faithful: there is nothing to unwind. Whether MSVC x64 `longjmp` runs `__finally`/destructors in native frames is upstream CRT behaviour, not checked (TODO test) |
 | Allocator | guest `0x10102c60` assumes pointers below 4 GiB (page tag at `0x10102db3`) | **A:** native Lua calls the guest allocator through `guest_call`. It stays low, but there is one guest call per allocation and the 64-bit object sizes change the pool use. **B:** a native arena below 4 GiB. Either way the engine heap no longer matches the original in `compare_orig.py` (it needs a new axis, not a relabelled one) |
@@ -420,7 +420,9 @@ cdecl (the callers clean up with `add esp`). The adapters cover:
 **Blockers.**
 
 1. Low-memory allocation for every object the guest can see (option A or B).
-2. Re-entrant `guest_call` (plan M2.1): GC metamethods and nested `pcall` run guest C functions inside native Lua.
+2. An entry to the runner's `guest_call` from the native tier: GC metamethods and nested `pcall` run guest C
+   functions inside native Lua. `guest_call` is already re-entrant and per guest thread
+   (`docs/libcurl_binding_audit.md` section 7); it is `static` in `live_main.c`.
 3. The error boundary: guest state restored when a native `longjmp` (or C++ throw) skips lifted frames.
 4. The exact upstream release and float numerics, without which the M4 gate fails.
 5. Unresolved registrations (129 sites, 4 tables) only matter for coverage tests, not for correctness: the dispatch is
