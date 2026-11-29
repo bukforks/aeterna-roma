@@ -7,8 +7,8 @@
 Steps, cheapest first; a failed step does not keep the later ones from running, and the exit code is 1 when any
 failed:
 
-    ledger    python -m unittest scripts/test_lift_ledger.py scripts/test_live_milestones.py
-              the committed lifted-tier ledger and milestone ladder agree with the README
+    ledger    python -m unittest scripts/test_lift_ledger.py scripts/test_lift_live_ledger.py scripts/test_live_milestones.py
+              the committed lifted-tier ledgers and milestone ladder agree with the README and with the files they test
     bridge    scripts/lift/gen_d3d11_bridge.py --test
               the Direct3D bridge against the SDK headers and, end to end, against WARP
     fast-rt   scripts/lift/check_fast_rt.py
@@ -54,7 +54,8 @@ def command(*args: str) -> tuple[bool, str]:
 
 
 def step_ledger() -> tuple[bool, str]:
-    ok, text = command("-m", "unittest", "scripts/test_lift_ledger.py", "scripts/test_live_milestones.py")
+    ok, text = command("-m", "unittest", "scripts/test_lift_ledger.py", "scripts/test_lift_live_ledger.py",
+                       "scripts/test_live_milestones.py")
     return ok, text.splitlines()[-1] if ok else text[-3000:]
 
 

@@ -47,6 +47,7 @@ memory semantics are plain C and are what the differential test checks.
 | `generated/lifted/` | Generated C, binaries, per-batch results (git-ignored, regenerable) |
 | `port/lifted/ledger_part*.tsv`, `manifest.json` | Committed result ledger |
 | `port/lifted/trials_part*.tsv` | The extra trials behind the ledger's coverage, by function |
+| `scripts/lift/live_verify.py`, `port/lifted/live_*.tsv`, `live_manifest.json` | The code the live build runs beyond the inventory ledger: extra functions, hot functions in their `/O2` form (see "Live build") |
 
 Generated C is never committed: it is a mechanical transformation of the
 original code and stays local, like `src_canonical_out/`.
@@ -964,6 +965,124 @@ pointer loaded from one 170,211), which no seed changes because image data is
 the same in every trial; then a field read through a loaded pointer
 (282,243), a stack local (258,785) and a call stub's result or a field of it
 (255,819). Those are what input overrides are for.
+
+## Live build
+
+The ledger verifies the C this tier generates for the inventory, compiled
+`/Od` and linked with `lift_rt.c`. `scripts/lift/build_live.py` links more
+than that into `lifted.dll`:
+
+| Code | Functions | What differs from the verified C |
+| --- | ---: | --- |
+| inventory, cold (`core/batch*.c`) | 80,418 | nothing: the same lifter and flags; `live_rt.c` replaces `lift_leave`, `lift_stub_insn` and the page-validity rule of `lift_rt.c` |
+| inventory with atomic forms (`core/atomic.tsv`), cold | 464 | lifted again under `live_ops.atomic()`: LOCK-prefixed instructions and XCHG with memory call `live_lock_*`, VEX and x87-environment instructions `live_v*`/`live_x87_*` (all in `live_rt.c`), and calls to the four `live_ops.INLINE_LEAFS` are replaced by C |
+| hot (`hot_functions.tsv`) | 400 (398 inventory, 17 of them in `atomic.tsv` and 2 the native stand-ins' fallbacks; 2 extra) | lifted under `atomic()` and `fast_sse()` (common SSE forms as `live_sse.h` intrinsics instead of thunks) and compiled `/O2` against `port/lifted_live/fast_inc/lift_rt.h` |
+| extra (`extra_functions.tsv`) | 11,827 | not in the inventory, so not in the ledger; lifted under `atomic()` |
+| native stand-ins (`live_ops.NATIVE`) | 2 | hand-written C, checked by `check_native.py` against the original bytes |
+
+`scripts/lift/live_verify.py` tests the extra and the hot functions with the
+same harness and rules as the ledger:
+
+- `extra` verifies every row of `extra_functions.tsv` like an inventory
+  function (16 seeds, the 64-seed second round, extra trials, directed
+  search). `verify_batch` finds them through a function index the worker
+  installs, the way the canary runs on its synthetic inventory. Callee stack
+  bytes come from the inventory as for any other function; an extra's own
+  `pop_bytes` is 0 (`live_extra.load_extra`), which only matters to its
+  callers.
+- `hot` builds the hot functions the way `build_live.compile_core` builds
+  `core/live_hot_NN.c`: lifted with `live_ops.fast_sse()`, compiled with
+  `LIVE_GEN_CFLAGS`, `fast_inc` ahead of the runtime and `live_sse.h`
+  included after `lift_rt.h`, and linked with the tier's own runner and
+  `lift_rt.c`. Each function runs the trials its `/Od` row stands on: its
+  seeds (16, or 64 for a second-round row) and the trials the trials files
+  list for it. Nothing is explored: `fast_inc`'s inline paths do not report to
+  the exploration hooks, and the point is the same trials in the other build.
+  A hot function whose live form has `atomic()` forms is checked without them,
+  as the trial tier lifts those instructions (`form` `no-atomic`). The
+  `live_lock_*` helpers take the operand as one host range, which only the
+  live build's contiguous guest memory gives, and an inlined leaf call is no
+  call event, which the trial model stubs. `live_verify.live_form`
+  reproduces `build_live.write_extra`; on the build of this ledger its text
+  equals `core/live_hot_NN.c` for all 400 functions.
+- `ledger` writes `port/lifted/live_extra_ledger.tsv` (the ledger's columns
+  plus `body_ranges`, `found_by` and `live_form`: `same` when the live build's
+  `atomic()` lifting gives the verified C, `atomic` when it does not, `hot`),
+  `live_extra_trials.tsv` (like `trials_part*.tsv`), `live_hot_ledger.tsv`
+  (`form`; `live_sha256` of the live form; `checked_sha256` of the C that ran;
+  `ledger_insn_covered`, what the `/Od` row reaches) and `live_manifest.json`.
+  The inventory ledger and its manifest are left alone, so their hashes and
+  the README row do not move. Batches are kept in
+  `generated/lifted/live_batches/`, keyed by the tier's tool hash, the body
+  ranges of their functions and, for `hot`, the hashes of
+  `fast_inc/lift_rt.h`, `live_sse.h`, `live_ops.py` and `LIVE_GEN_CFLAGS`.
+  `scripts/test_lift_live_ledger.py` (in `gate.py`'s ledger step) fails when
+  the extra table, the hot list or one of those files changed without a new
+  run.
+
+Results of 2026-11-28, on the tools of the ledger above:
+
+- `extra`: all 11,827 extra functions verified (3 in the 64-seed round), none
+  mismatching or uncomparable; 189,005 comparable first trials, all matching.
+  Their matching trials reach 250,714 of 269,317 instructions (93.1%), 11,436
+  functions in full, with 5,904 further trials of 3,225 functions (3,906 of
+  them directed). The live build's `atomic()` lifting changes the C of 148 of
+  them (`live_form` `atomic`; 134 found by relocation, 14 by call); 2 are hot.
+- `hot`: all 400 hot functions verified in their `/O2` form, none mismatching:
+  6,225 comparable first trials, all matching; 65,927 of 85,224 instructions
+  reached, 204 functions in full. 350 are checked in exactly the form the live
+  build compiles, 50 without their atomic forms (48 call an inlined leaf, 7
+  have LOCK-prefixed instructions, 5 both). 399 reach exactly what their `/Od`
+  row reaches. The other, `0x1158e490`, reaches 165 instructions instead of
+  150: one of its first trials was excluded in the ledger's run (15
+  comparable) and comparable here, and a replay of its `/Od` form
+  (`driver.py run --entries 1158e490 --replay`) now reaches 165 too.
+
+### What a profiled run executes
+
+`live_verify.py coverage` weighs every function by the processor time a
+profiled run spent in it (`profile_live.py`; helpers it calls included) and
+puts it in one class by what tests the code that ran. By default it reads
+`port/lifted_live/startup_profile.tsv`, the per-function sums of the newest
+profile: main's build of 2026-11-28 11:56 from start-up to the game's
+"TIME TO FIRST FRAME" (303 s under the profiler). 1,362 lifted functions were
+sampled; lifted code took 46.5% of the processor time (its own instructions
+37.1%, helpers 9.4%), the runner and its shims 52.2%. Shares of the lifted
+time:
+
+| Class | Inventory ledger only | With the live ledgers |
+| --- | ---: | ---: |
+| cold, the verified C, reached in full | 12.10% (753) | 12.16% (767) |
+| cold, the verified C, reached in part | 11.48% (291) | 11.52% (293) |
+| hot, the `/O2` form verified | - | 56.50% (236) |
+| hot, the `/O2` form verified without its atomic forms | - | 19.72% (46) |
+| hot, only the `/Od` form verified | 74.66% (281) | - |
+| cold with atomic forms, only the trial form verified | 0.10% (19) | 0.11% (20) |
+| no differential trials (extra functions) | 1.65% (18) | - |
+
+So before this, the code that ran had itself matched the reference for 23.6%
+of the lifted time (11.0% of all processor time): the hot functions alone take
+76.2%, and none of them had run in the form the live build compiles. With the
+live ledgers it is 80.2% (37.3% of all processor time), and 99.9% when the 46
+hot functions checked without their atomic forms count. In both columns a
+function counts as a whole: the share in functions whose trials reach every
+instruction is 12.1% before and 31.6% after. Which of a function's
+instructions a live run executes is not recorded (the runner keeps a reached
+byte per instruction but prints only the total), so a finer measure needs a
+new profile. The profile covers start-up only: battle loading, where the two
+native stand-ins and the battle-load rows of `hot_functions.tsv` run, is not
+in it. The `steps` column of `hot_functions.tsv` comes from a `--profile-top`
+run whose total the file does not keep, so it gives no share.
+
+Not covered by either ledger: the atomic forms themselves (`live_lock_*`,
+`live_v*`, `live_x87_*` in `live_rt.c` and the four `INLINE_LEAFS` snippets of
+`live_ops.py`), `live_rt.c`'s replacements of `lift_leave`, `lift_stub_insn`
+and the page-validity rule, and the runner's dispatch between functions.
+
+    python scripts/lift/live_verify.py extra && python scripts/lift/live_verify.py hot
+    python scripts/lift/live_verify.py ledger
+    python scripts/lift/live_verify.py coverage
+    python scripts/lift/live_verify.py coverage --samples generated/lifted/live_profile/samples.tsv --write-profile --note "run: ..."
 
 ## Mutation audit
 
