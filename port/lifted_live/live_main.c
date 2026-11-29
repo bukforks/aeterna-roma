@@ -2528,7 +2528,7 @@ SHIM(SteamGameServer_GetHSteamPipe) { (void)c; (void)a; return 0u; }
 SHIM(SteamGameServer_GetHSteamUser) { (void)c; (void)a; return 0u; }
 SHIM(SteamInternal_GameServer_Init) { (void)c; (void)a; return 0u; }
 
-/* ---- shims: offline OpenSSL (SSLEAY32 / LIBEAY32, cdecl) and Winsock (WS2_32, stdcall) ---- */
+/* ---- shims: offline Winsock (WS2_32, stdcall); OpenSSL (SSLEAY32 / LIBEAY32) is openssl_shims.c ---- */
 
 SHIM(ret0) { (void)c; (void)a; return 0u; }
 SHIM(ret1) { (void)c; (void)a; return 1u; }
@@ -3527,10 +3527,7 @@ SHIM(BinkGetError) {
 #define SD(dll, name, nargs) {dll, #name, nargs, sh_##name, 0u}
 #define SDF(dll, name, nargs) {dll, #name, nargs, sh_##name, SH_FREE}
 
-#define D3D11_BRIDGE_LIVE
-#include "d3d11_bridge.c"
-#define AUDIO_BRIDGE_LIVE
-#include "audio_bridge.c"
+#include "shim_modules.h" /* Direct3D 11, DirectSound 8, OpenSSL */
 
 static const shim g_shims[] = {
     SF(GetLastError, 0), SF(SetLastError, 1), SF(GetSystemTimeAsFileTime, 1), SF(GetCurrentProcessId, 0),
@@ -3595,12 +3592,6 @@ static const shim g_shims[] = {
     SF(SteamGameServer_Shutdown, 0), SF(SteamGameServer_RunCallbacks, 0),
     SF(SteamGameServer_GetHSteamPipe, 0), SF(SteamGameServer_GetHSteamUser, 0),
     SF(SteamInternal_GameServer_Init, 0),
-    {"SSLEAY32.dll", "#74", 0, sh_ret0, SH_FREE}, {"SSLEAY32.dll", "#183", 0, sh_ret1, SH_FREE},
-    {"SSLEAY32.dll", "#12", 0, sh_ret0, SH_FREE}, {"SSLEAY32.dll", "#75", 0, sh_ret0, SH_FREE},
-    {"SSLEAY32.dll", "#8", 0, sh_ret0, SH_FREE}, {"SSLEAY32.dll", "#48", 0, sh_ret0, SH_FREE},
-    {"SSLEAY32.dll", "#31", 0, sh_ret0, SH_FREE},
-    {"LIBEAY32.dll", "#3212", 0, sh_ret0, SH_FREE}, {"LIBEAY32.dll", "#222", 0, sh_ret0, SH_FREE},
-    {"LIBEAY32.dll", "#227", 0, sh_ret0, SH_FREE}, {"LIBEAY32.dll", "#248", 0, sh_ret0, SH_FREE},
     {"WS2_32.dll", "#115", 2, sh_WSAStartup, SH_FREE}, {"WS2_32.dll", "#116", 0, sh_WSACleanup, SH_FREE},
     {"WS2_32.dll", "#111", 0, sh_WSAGetLastError, SH_FREE}, {"WS2_32.dll", "#112", 1, sh_WSASetLastError, SH_FREE},
     {"WS2_32.dll", "getaddrinfo", 4, sh_getaddrinfo, SH_FREE}, {"WS2_32.dll", "freeaddrinfo", 1, sh_freeaddrinfo, SH_FREE},
@@ -3725,8 +3716,7 @@ static const shim g_shims[] = {
     {"binkw32.dll", "_BinkGetError@0", 0, sh_BinkGetError, SH_FREE},
     SF(AppPolicyGetThreadInitializationType, 2), SF(AppPolicyGetProcessTerminationMethod, 2),
     SF(AppPolicyGetWindowingModel, 2), SF(AppPolicyGetShowDeveloperDiagnostic, 2),
-    D3D11_BRIDGE_SHIMS
-    AUDIO_BRIDGE_SHIMS
+    LIVE_SHIM_MODULE_ROWS
 };
 
 static const shim *find_shim(const char *dll, const char *name) {

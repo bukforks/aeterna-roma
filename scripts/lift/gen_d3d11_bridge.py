@@ -290,7 +290,7 @@ def check_runner(root: Path, out: Path) -> None:
     against the lifted functions when that checkout has built them. root is only read."""
     source = root / "port" / "lifted_live" / "live_main.c"
     text = source.read_text(encoding="utf-8")
-    if "D3D11_BRIDGE_SHIMS" not in text:  # not included yet: add the two lines to a copy
+    if "D3D11_BRIDGE_SHIMS" not in text and "LIVE_SHIM_MODULE_ROWS" not in text:  # not included yet: add the two lines to a copy
         if text.count(SHIM_TABLE) != 1:
             raise GenError(f"{source} has no shim table to add the bridge to")
         text = text.replace(SHIM_TABLE, f'#define D3D11_BRIDGE_LIVE\n#include "{TARGET.as_posix()}"\n\n{SHIM_TABLE}    D3D11_BRIDGE_SHIMS\n')
@@ -298,8 +298,13 @@ def check_runner(root: Path, out: Path) -> None:
     work.mkdir(parents=True, exist_ok=True)
     copy = work / "live_main_with_bridge.c"
     copy.write_text(text, encoding="utf-8", newline="\n")
-    # This checkout's bridge, next to the copy: an include by name finds it there before the runner's own.
-    for part in (TARGET, TARGET.with_suffix(".h")):
+    # This checkout's bridge and the other shim modules (shim_modules.h and what it includes), next to the copy:
+    # an include by name finds them there before the runner's own.
+    modules = TARGET.with_name("shim_modules.h")
+    parts = [TARGET, TARGET.with_suffix(".h"), modules]
+    parts += [TARGET.with_name(n) for n in re.findall(r'^#include "([^"]+)"', modules.read_text(encoding="utf-8"), re.M)]
+    parts += [p.with_suffix(".h") for p in parts if p.suffix == ".c" and p.with_suffix(".h").exists()]
+    for part in dict.fromkeys(parts):
         shutil.copyfile(part, work / part.name)
     # The flags that checkout builds live.exe with.
     flags = re.search(r"^EXE_CFLAGS = (\[.*\])$", (root / "scripts" / "lift" / "build_live.py").read_text(encoding="utf-8"), re.M)

@@ -22,6 +22,11 @@ failed:
     sync      scripts/lift/check_sync.py
               the runner's synchronisation shims (port/lifted_live/live_sync.c) against the Windows functions they
               stand for, many threads at once: results, last errors, stress totals, and a time limit per scenario
+    audio     scripts/lift/check_audio_bridge.py
+              the DirectSound bridge against the x86 SDK layout and the host's DirectSound 8, linked and included
+              as live_main.c does (NOT CHECKED on a machine without an audio output device)
+    openssl   scripts/lift/check_openssl_shims.py
+              port/lifted_live/openssl_shims.c against the installed OpenSSL DLLs' exports and the image's exit path
     start-up  scripts/lift/compare_orig.py
               the lifted DLL start-up against the original DLL in a 32-bit process; fails when the import calls or
               the DLL entry result differ
@@ -31,8 +36,9 @@ failed:
               longer reached.
 
 start-up warns when live.exe runs under a Windows compatibility layer (see compat_layer). start-up and run need the
-game image and the built tier and are skipped, visibly, without them; fast-rt needs
-neither and is skipped the same way in a checkout that has no such header. start-up and run each hold the machine's
+game image and the built tier and are skipped, visibly, without them; openssl reads the game's files and is skipped
+under --quick and without them; fast-rt needs neither and is skipped the same way in a checkout that has no such
+header. start-up and run each hold the machine's
 live-run slot (scripts/lift/live_lock.py) while they last, waiting for it when another run has it. With more than one
 slot (AETERNA_LIVE_SLOTS), two runs of the same checkout still must not overlap: they share its last_run.txt and
 profile.
@@ -84,6 +90,16 @@ def step_input() -> tuple[bool, str]:
     proc = subprocess.run([str(exe)], capture_output=True, text=True, errors="replace")
     text = (proc.stdout + proc.stderr).strip()
     return proc.returncode == 0, text.splitlines()[-1] if proc.returncode == 0 and text else text[-3000:]
+
+
+def step_audio() -> tuple[bool, str]:
+    ok, text = command(str(LIFT / "check_audio_bridge.py"))
+    return ok, "\n".join(line for line in text.splitlines() if "checks passed" in line or "NOT CHECKED" in line) if ok else text[-3000:]
+
+
+def step_openssl() -> tuple[bool, str]:
+    ok, text = command(str(LIFT / "check_openssl_shims.py"))
+    return ok, text[-3000:]
 
 
 def step_fast_rt() -> tuple[bool, str]:
@@ -156,6 +172,8 @@ def main(argv=None) -> int:
     no_header = "" if check_fast_rt.header_path(ROOT).exists() else f"no {check_fast_rt.HEADER.as_posix()} in this checkout"
     steps = [("ledger", step_ledger, ""), ("bridge", step_bridge, ""), ("input", step_input, ""),
              ("fast-rt", step_fast_rt, no_header), ("native", lambda: step_native(bool(why)), ""), ("sync", step_sync, ""),
+             ("audio", step_audio, ""),
+             ("openssl", step_openssl, "--quick" if args.quick else "" if IMAGE_PATH.exists() else "no game image in this checkout"),
              ("start-up", step_startup, why), ("run", lambda: step_run(args.record), why)]
     failed = []
     for name, fn, skip in steps:

@@ -8,9 +8,13 @@
  * ones the game's DirectSound sink makes, in its order (audio_bridge.c lists them); then the test checks
  * that the bytes the guest wrote reached the host's buffer, that the bridge counted them, the cases that
  * must stop the run, and that every object and block is gone at the end. The samples it writes are -1, 0
- * and +1, which cannot be heard.
+ * and +1, which cannot be heard. On a machine without DirectSound or without an audio output device it says
+ * NOT CHECKED and exits 0.
  *
- *     cl /nologo /W4 /WX /std:c17 test_audio_bridge.c audio_bridge.c /Fe:test_audio_bridge.exe
+ * scripts/lift/check_audio_bridge.py (the gate's audio step) builds it twice and runs both: linked with
+ * audio_bridge.c, through audio_bridge_host_t; and with TEST_LIVE, standing in for live_main.c (its shim
+ * row type, import_addr, g_lock, galloc, gfree and stop) and including audio_bridge.c the way live_main.c
+ * does, so every bridge function is reached through its row of AUDIO_BRIDGE_SHIMS.
  */
 #define COBJMACROS
 #define CINTERFACE
@@ -114,26 +118,21 @@ static uint32_t gput(const void *data, uint32_t size) {
 #define THUNK_BASE 0xf0000000u
 typedef struct thunk {
     char name[64];
-    const audio_bridge_method_t *m;
+    audio_bridge_fn fn;
+    uint32_t nargs;
 } thunk;
 static thunk g_thunks[128];
 static uint32_t g_nthunks;
 
-static uint32_t register_method(const char *iface, uint32_t slot) {
-    char name[64];
-    uint32_t i, k;
-    snprintf(name, sizeof name, "%s#%u", iface, slot);
+static uint32_t thunk_addr(const char *name, audio_bridge_fn fn, uint32_t nargs) {
+    uint32_t i;
     for (i = 0u; i < g_nthunks && strcmp(g_thunks[i].name, name) != 0; ++i) {
     }
     if (i == g_nthunks) {
-        CHECK(g_nthunks < sizeof g_thunks / sizeof g_thunks[0]);
-        memcpy(g_thunks[i].name, name, sizeof name);
-        g_thunks[i].m = NULL;
-        for (k = 0u; k < audio_bridge_method_count; ++k) {
-            if (strcmp(audio_bridge_methods[k].iface, iface) == 0 && audio_bridge_methods[k].slot == slot) {
-                g_thunks[i].m = &audio_bridge_methods[k];
-            }
-        }
+        CHECK(g_nthunks < sizeof g_thunks / sizeof g_thunks[0] && strlen(name) < sizeof g_thunks[i].name);
+        strcpy(g_thunks[i].name, name);
+        g_thunks[i].fn = fn;
+        g_thunks[i].nargs = nargs;
         ++g_nthunks;
     }
     return THUNK_BASE + 16u * i;
@@ -147,6 +146,63 @@ static void stop(const char *fmt, ...) {
     ++g_stops;
 }
 
+#ifdef TEST_LIVE
+/* ---- as live_main.c: the names and types the bridge's glue uses there ----------------------------- */
+
+#define SH_FREE 1u
+typedef struct shim {
+    const char *dll;
+    const char *name;
+    uint32_t nargs;
+    audio_bridge_fn fn;
+    uint32_t flags;
+} shim;
+static CRITICAL_SECTION g_lock;
+static const shim *find_shim(const char *dll, const char *name);
+
+/* The address of an import: live_main.c edits its import table here, under g_lock. A slot without a row
+ * gets an address too, which stops the run when it is called. */
+static uint32_t import_addr(const char *dll, const char *name, uint32_t iat) {
+    const shim *sh = find_shim(dll, name);
+    (void)iat;
+    CHECK(g_lock.OwningThread == (HANDLE)(uintptr_t)GetCurrentThreadId());
+    CHECK(strcmp(dll, "com") == 0 && (sh == NULL || sh->flags == SH_FREE));
+    return thunk_addr(name, sh != NULL ? sh->fn : NULL, sh != NULL ? sh->nargs : 0u);
+}
+
+#define AUDIO_BRIDGE_LIVE
+#include "audio_bridge.c"
+
+static const shim g_shims[] = {
+    AUDIO_BRIDGE_SHIMS
+};
+static const shim *find_shim(const char *dll, const char *name) {
+    size_t i;
+    for (i = 0u; i < sizeof g_shims / sizeof g_shims[0]; ++i) {
+        if (_stricmp(g_shims[i].dll, dll) == 0 && strcmp(g_shims[i].name, name) == 0) {
+            return &g_shims[i];
+        }
+    }
+    return NULL;
+}
+
+#else
+/* ---- as a host of its own, through audio_bridge_host_t -------------------------------------------- */
+
+static uint32_t register_method(const char *iface, uint32_t slot) {
+    char name[64];
+    uint32_t k;
+    snprintf(name, sizeof name, "%s#%u", iface, slot);
+    for (k = 0u; k < audio_bridge_method_count; ++k) {
+        if (strcmp(audio_bridge_methods[k].iface, iface) == 0 && audio_bridge_methods[k].slot == slot) {
+            return thunk_addr(name, audio_bridge_methods[k].fn, audio_bridge_methods[k].nargs);
+        }
+    }
+    return thunk_addr(name, NULL, 0u);
+}
+
+#endif
+
 /* obj->slot(args...): n dwords after this. */
 static uint32_t call(uint32_t obj, uint32_t slot, uint32_t n, ...) {
     uint32_t stack[16], addr, i;
@@ -156,11 +212,11 @@ static uint32_t call(uint32_t obj, uint32_t slot, uint32_t n, ...) {
     i = (addr - THUNK_BASE) / 16u;
     CHECK(addr >= THUNK_BASE && i < g_nthunks);
     t = &g_thunks[i];
-    if (t->m == NULL) {
+    if (t->fn == NULL) {
         printf("FAIL: the guest called %s, which has no row\n", t->name);
         exit(1);
     }
-    CHECK(t->m->nargs == n + 1u && n + 2u <= sizeof stack / sizeof stack[0]);
+    CHECK(t->nargs == n + 1u && n + 2u <= sizeof stack / sizeof stack[0]);
     stack[0] = FAKE_RET;
     stack[1] = obj;
     va_start(ap, n);
@@ -168,7 +224,7 @@ static uint32_t call(uint32_t obj, uint32_t slot, uint32_t n, ...) {
         stack[2u + i] = va_arg(ap, uint32_t);
     }
     va_end(ap);
-    return t->m->fn(NULL, stack + 1);
+    return t->fn(NULL, stack + 1);
 }
 
 /* ---- the guest's side --------------------------------------------------------------------------- */
@@ -215,8 +271,21 @@ static uint64_t write_region(uint32_t dsb8, uint32_t off, uint32_t bytes, int se
     return nonzero;
 }
 
+/* The host buffer's DSBCAPS_GETCURRENTPOSITION2 and DSBCAPS_GLOBALFOCUS. */
+static uint32_t host_focus_flags(uint32_t guest) {
+    DSBCAPS caps;
+    IDirectSoundBuffer *host = (IDirectSoundBuffer *)audio_bridge_host_object(guest);
+    CHECK(host != NULL);
+    memset(&caps, 0, sizeof caps);
+    caps.dwSize = sizeof caps;
+    CHECK_HR((uint32_t)IDirectSoundBuffer_GetCaps(host, &caps));
+    return caps.dwFlags & (DSBCAPS_GETCURRENTPOSITION2 | DSBCAPS_GLOBALFOCUS);
+}
+
 int main(void) {
+#ifndef TEST_LIVE
     static const audio_bridge_host_t host = {galloc, gfree, register_method, stop};
+#endif
     const WAVEFORMATEX fmt = {WAVE_FORMAT_PCM, 2u, 48000u, 48000u * 4u, 4u, 16u, 0u};
     IDirectSound8 *ds_host = NULL;
     uint32_t ds, prim, dsb, dsb8, wfx, out, hwnd, play1, play2, i;
@@ -229,10 +298,30 @@ int main(void) {
         printf("FAIL: no guest memory at %08x\n", GUEST_BASE);
         return 1;
     }
+#ifdef TEST_LIVE
+    /* Inside live_main.c the first call into the bridge initialises it. Every slot of its method table is a
+     * free row of AUDIO_BRIDGE_SHIMS with the same function and argument count. */
+    InitializeCriticalSection(&g_lock);
+    CHECK(sizeof g_shims / sizeof g_shims[0] == audio_bridge_method_count);
+    for (i = 0u; i < audio_bridge_method_count; ++i) {
+        char name[64];
+        const shim *sh;
+        snprintf(name, sizeof name, "%s#%u", audio_bridge_methods[i].iface, audio_bridge_methods[i].slot);
+        sh = find_shim("com", name);
+        CHECK(sh != NULL && sh->nargs == audio_bridge_methods[i].nargs && sh->fn == audio_bridge_methods[i].fn);
+        CHECK(sh->flags == SH_FREE);
+    }
+#else
     audio_bridge_init(&host);
+#endif
     CHECK_HR((uint32_t)CoInitializeEx(NULL, COINIT_MULTITHREADED)); /* as the sound engine does, 0x11636731 */
     hr = CoCreateInstance(&CLSID_DirectSound8, NULL, CLSCTX_INPROC_SERVER, &IID_IDirectSound8, (void **)&ds_host);
-    CHECK_HR((uint32_t)hr);
+    if (FAILED(hr)) {
+        printf("test_audio_bridge: NOT CHECKED: no DirectSound 8 on this machine (CoCreateInstance returned %08lx)\n",
+               (unsigned long)hr);
+        CoUninitialize();
+        return 0;
+    }
 
     /* Only the three interfaces are wrapped; another leaves the reference with the caller. */
     CHECK(audio_bridge_wrap(ds_host, &IID_IDirectSound) == 0u);
@@ -240,8 +329,16 @@ int main(void) {
     CHECK(ds != 0u && audio_bridge_host_object(ds) == (void *)ds_host);
     CHECK(g_nthunks == 12u);
 
-    /* CAkSinkDirectSound::Init, 0x1166bd50. */
-    CHECK_HR(call(ds, DS_INIT, 1u, 0u));
+    /* CAkSinkDirectSound::Init, 0x1166bd50. A machine without an audio output device (a CI runner) ends here. */
+    hr = (HRESULT)call(ds, DS_INIT, 1u, 0u);
+    if (hr == DSERR_NODRIVER) {
+        printf("test_audio_bridge: NOT CHECKED: no audio output device (IDirectSound8::Initialize returned %08lx); "
+               "%u checks passed before it\n", (unsigned long)hr, g_checks);
+        CHECK(call(ds, DS_RELEASE, 0u) == 0u);
+        CoUninitialize();
+        return 0;
+    }
+    CHECK_HR((uint32_t)hr);
     w = CreateWindowExA(0, "STATIC", "test_audio_bridge", WS_OVERLAPPEDWINDOW, 0, 0, 64, 64, NULL, NULL, NULL, NULL);
     CHECK(w != NULL);
     hwnd = (uint32_t)(uintptr_t)w;
@@ -256,10 +353,13 @@ int main(void) {
     CHECK_HR(call(prim, B_FORMAT, 1u, wfx));
     CHECK_HR(call(prim, B_PLAY, 3u, 0u, 0u, DSBPLAY_LOOPING));
 
-    /* 0x1166b8c0: the secondary buffer, as IDirectSoundBuffer8. */
+    /* 0x1166b8c0: the secondary buffer, as IDirectSoundBuffer8. Its flags are those of the recorded runs,
+     * 0x00018000: DSBCAPS_GETCURRENTPOSITION2, and DSBCAPS_GLOBALFOCUS because the byte at 0x12124b30 is set
+     * (0x1166b8f2). The host's buffer has the same two, so it plays on when the window loses focus. */
     CHECK_HR(call(ds, DS_CREATE, 3u, desc32(DSBCAPS_GETCURRENTPOSITION2 | DSBCAPS_GLOBALFOCUS, BUF_BYTES, wfx), out, 0u));
     dsb = rd32(out);
     CHECK(dsb != 0u && dsb != prim);
+    CHECK(host_focus_flags(dsb) == (DSBCAPS_GETCURRENTPOSITION2 | DSBCAPS_GLOBALFOCUS));
     CHECK_HR(call(dsb, B_QI, 2u, gput(&IID_IDirectSoundBuffer8, sizeof(GUID)), out + 4u));
     dsb8 = rd32(out + 4u);
     CHECK(dsb8 != 0u && dsb8 != dsb && audio_bridge_host_object(dsb8) != NULL);
@@ -305,7 +405,7 @@ int main(void) {
         uint32_t fake = gput("\0\0\0\0", 4u), args[2] = {FAKE_RET, 0u};
         wr32(fake, rd32(dsb8));
         args[1] = fake;
-        CHECK(g_thunks[(rd32(rd32(dsb8) + 4u * B_STOP) - THUNK_BASE) / 16u].m->fn(NULL, args + 1) == (uint32_t)E_FAIL);
+        CHECK(g_thunks[(rd32(rd32(dsb8) + 4u * B_STOP) - THUNK_BASE) / 16u].fn(NULL, args + 1) == (uint32_t)E_FAIL);
         CHECK(g_stops == (int)i + 2 && strstr(g_stop, "is not a bridged DirectSound object") != NULL);
     }
     i = (uint32_t)g_stops;
@@ -318,6 +418,12 @@ int main(void) {
         CHECK(g_stops == (int)i + 2 && strstr(g_stop, "DSBUFFERDESC of 24 bytes") != NULL);
     }
 
+    /* With the byte at 0x12124b30 clear, 0x1166b8fc leaves DSBCAPS_GLOBALFOCUS out, and the host's buffer has
+     * none either: the bridge passes the game's flags on as they are. */
+    CHECK_HR(call(ds, DS_CREATE, 3u, desc32(DSBCAPS_GETCURRENTPOSITION2, BUF_BYTES, wfx), out, 0u));
+    CHECK(host_focus_flags(rd32(out)) == DSBCAPS_GETCURRENTPOSITION2);
+    CHECK(call(rd32(out), B_RELEASE, 0u) == 0u);
+
     /* 0x1166c387, 0x1166c390, 0x1166c3a7: the sink's destructor. Everything goes. */
     CHECK(call(dsb8, B_RELEASE, 0u) == 0u);
     CHECK(call(prim, B_RELEASE, 0u) == 0u);
@@ -327,6 +433,11 @@ int main(void) {
     CHECK(live_bridge_blocks() == 3u); /* the three vtables */
     DestroyWindow(w);
     CoUninitialize();
-    printf("test_audio_bridge: %u checks passed\n", g_checks);
+#ifdef TEST_LIVE
+    printf("test_audio_bridge, included as in live_main.c (%u shim rows): %u checks passed\n",
+           (unsigned)(sizeof g_shims / sizeof g_shims[0]), g_checks);
+#else
+    printf("test_audio_bridge, linked: %u checks passed\n", g_checks);
+#endif
     return 0;
 }
