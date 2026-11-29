@@ -2954,9 +2954,12 @@ B11_FN(ID3D11DeviceContext, GetData) {
  * guest heap, where the shadows are, with MEM_WRITE_WATCH, and GetWriteWatch lists the pages written since
  * its last reset, by guest code, a shim or the kernel alike (ReadFile into a mapping: test_d3d11_bridge.c).
  * A WRITE_NO_OVERWRITE Unmap of a mirror of B11_WATCH_MIN bytes or more resets that record and copies the
- * pages it listed, in one call (a page written meanwhile is listed again next time). The record is always a
- * superset of the pages where shadow and resource differ: the first fill from the host resets it, and a
- * WRITE_DISCARD Unmap copies everything and leaves it as it is.
+ * pages it listed, in one call (a page written meanwhile is listed again next time). The record covers the
+ * pages wholly inside the shadow; the shadow's part of a page at either end, which a neighbour shares (another
+ * mirror's shadow, whose resets would clear it: test_d3d11_bridge.c, test_shared_page), is copied at every
+ * such Unmap. Within those pages the record is always a superset of the ones where shadow and resource
+ * differ: the first fill from the host resets it, and a WRITE_DISCARD Unmap copies everything and leaves it
+ * as it is.
  *
  * The record costs the call (a few us; about 20 over 30 MiB) and a soft fault on the first write to a page after
  * a reset (about 0.3 us). scripts/lift/gen_d3d11_bridge.py --bench, a ring of 4 KiB writes: no gain at 64 KiB,
@@ -2991,8 +2994,9 @@ typedef struct b11_mirror {
     uint32_t shadow;
     size_t size;
     int filled;
-    /* The shadow's pages when the host watches them and the mirror is large enough to pay (pages != NULL):
-     * the first and the length of the range, and room for every page address GetWriteWatch can list. */
+    /* The pages wholly inside the shadow when the host watches them and the mirror is large enough to pay
+     * (pages != NULL): the first and the length of the range, and room for every page address GetWriteWatch
+     * can list. */
     void *page0;
     size_t span;
     PVOID *pages;
@@ -3063,8 +3067,10 @@ static b11_mirror *b11_mirror_of(ID3D11Resource *res, size_t size) {
     }
     b11_mirror_release(&m->iface); /* the resource's reference keeps it */
     if (size >= B11_WATCH_MIN) {
-        const uintptr_t lo = (uintptr_t)B11_GP(m->shadow) & ~(uintptr_t)(B11_PAGE - 1u);
-        const uintptr_t hi = ((uintptr_t)B11_GP(m->shadow) + size + B11_PAGE - 1u) & ~(uintptr_t)(B11_PAGE - 1u);
+        /* The pages wholly inside the shadow. A page it shares with a neighbour, perhaps another mirror's
+         * shadow, is not this mirror's to reset: b11_copy_written copies the shadow's part of it every time. */
+        const uintptr_t lo = ((uintptr_t)B11_GP(m->shadow) + B11_PAGE - 1u) & ~(uintptr_t)(B11_PAGE - 1u);
+        const uintptr_t hi = ((uintptr_t)B11_GP(m->shadow) + size) & ~(uintptr_t)(B11_PAGE - 1u);
         PVOID one;
         ULONG_PTR count = 1u;
         ULONG page = 0u;
@@ -3086,10 +3092,12 @@ static void b11_watch_reset(b11_mirror *m) {
     }
 }
 
-/* A WRITE_NO_OVERWRITE Unmap of a watched mirror: the pages written since the record's last reset, the reset
- * done first, copied to the host mapping in runs. 0 (nothing copied) when the host cannot say. */
+/* A WRITE_NO_OVERWRITE Unmap of a watched mirror: the shadow's parts of the pages at either end, which the
+ * record leaves out, and the pages written since the record's last reset, the reset done first, copied to
+ * the host mapping in runs. 0 (nothing copied) when the host cannot say. */
 static int b11_copy_written(b11_mirror *m, void *host) {
     const uintptr_t lo = (uintptr_t)B11_GP(m->shadow), hi = lo + m->size;
+    const uintptr_t in_lo = (uintptr_t)m->page0, in_hi = in_lo + m->span;
     ULONG_PTR count = m->span / B11_PAGE, i, j;
     ULONG page = 0u;
     if (GetWriteWatch(WRITE_WATCH_FLAG_RESET, m->page0, m->span, m->pages, &count, &page) != 0u || page != B11_PAGE) {
@@ -3097,16 +3105,13 @@ static int b11_copy_written(b11_mirror *m, void *host) {
         m->pages = NULL;
         return 0;
     }
+    memcpy(host, (const void *)lo, in_lo - lo);
+    memcpy((uint8_t *)host + (in_hi - lo), (const void *)in_hi, hi - in_hi);
     for (i = 0u; i < count; i = j) {
-        uintptr_t from = (uintptr_t)m->pages[i], to;
+        const uintptr_t from = (uintptr_t)m->pages[i];
         for (j = i + 1u; j < count && (uintptr_t)m->pages[j] == from + (j - i) * B11_PAGE; ++j) {
         }
-        to = from + (j - i) * B11_PAGE;
-        from = from > lo ? from : lo; /* the first and last pages are partly the heap's */
-        to = to < hi ? to : hi;
-        if (from < to) {
-            memcpy((uint8_t *)host + (from - lo), (const void *)from, to - from);
-        }
+        memcpy((uint8_t *)host + (from - lo), (const void *)from, (j - i) * B11_PAGE);
     }
     return 1;
 }

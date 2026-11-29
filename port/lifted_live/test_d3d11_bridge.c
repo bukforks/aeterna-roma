@@ -1391,6 +1391,92 @@ static void test_dynamic_maps(void) {
     no_stop();
 }
 
+/* Two large dynamic buffers mapped WRITE_NO_OVERWRITE at once, their shadows on one shared page (A's last, B's
+ * first): a write into that page through either map reaches its buffer whatever the other map's first fill or
+ * Unmap does in between. Both orders of Unmap, and B's first map (filled from its initial data) while A's map
+ * is open. */
+static void test_shared_page(void) {
+    const uint32_t size = 256u << 10;
+    D3D11_BUFFER_DESC *bd = gmem(sizeof *bd);
+    uint32_t *ma = gmem(12u), *mb = gmem(12u), *init = gmem(12u), a, b, staging, maps = live_maps(), i;
+    uint8_t *model_a = malloc(size), *model_b = malloc(size);
+    MUST(model_a != NULL && model_b != NULL);
+    for (i = 0u; i < size; ++i) {
+        model_a[i] = (uint8_t)(i * 5u + 1u);
+        model_b[i] = (uint8_t)(i * 3u + (i >> 12));
+    }
+    *bd = (D3D11_BUFFER_DESC){size, D3D11_USAGE_DYNAMIC, D3D11_BIND_VERTEX_BUFFER, D3D11_CPU_ACCESS_WRITE, 0u, 0u};
+    CHECK_HR(CALL(g_dev, ID3D11Device, CreateBuffer, G(bd), 0u, G(g_out)));
+    a = *g_out;
+    init[0] = gput(model_b, size);
+    init[1] = init[2] = 0u;
+    CHECK_HR(CALL(g_dev, ID3D11Device, CreateBuffer, G(bd), G(init), G(g_out)));
+    b = *g_out;
+    *bd = (D3D11_BUFFER_DESC){size, D3D11_USAGE_STAGING, 0u, D3D11_CPU_ACCESS_READ, 0u, 0u};
+    CHECK_HR(CALL(g_dev, ID3D11Device, CreateBuffer, G(bd), 0u, G(g_out)));
+    staging = *g_out;
+    /* The harness's heap never reuses an address: A's shadow, made next, starts half a page in, and B's (made
+     * at B's first map) follows it 16 bytes on, on A's last page. */
+    {
+        const uint32_t pad = (0x800u - g_top) & 4095u;
+        if (pad != 0u) {
+            gmem(pad - 16u);
+        }
+    }
+    CHECK_HR(CALL(g_ctx, ID3D11DeviceContext, Map, a, 0u, D3D11_MAP_WRITE_DISCARD, 0u, G(ma)));
+    memcpy(GP(ma[0]), model_a, size);
+    CALL(g_ctx, ID3D11DeviceContext, Unmap, a, 0u);
+
+    /* B's first map, filled from its initial data, while A's WRITE_NO_OVERWRITE map has written A's last page. */
+    CHECK_HR(CALL(g_ctx, ID3D11DeviceContext, Map, a, 0u, D3D11_MAP_WRITE_NO_OVERWRITE, 0u, G(ma)));
+    put(ma[0], model_a, size - 8u, 8u, 7u);
+    CHECK_HR(CALL(g_ctx, ID3D11DeviceContext, Map, b, 0u, D3D11_MAP_WRITE_NO_OVERWRITE, 0u, G(mb)));
+    CHECK(memcmp(GP(mb[0]), model_b, size) == 0);
+    CHECK(mb[0] == ma[0] + size + 16u && (ma[0] + size - 1u) / 4096u == mb[0] / 4096u);
+#ifdef TEST_LIVE
+    {
+        /* Both mirrors keep a record of written pages (watched memory). */
+        ID3D11Resource *host[2] = {host_object(a), host_object(b)};
+        int k;
+        for (k = 0; k < 2; ++k) {
+            IUnknown *u = NULL;
+            UINT n = sizeof u;
+            CHECK(SUCCEEDED(ID3D11Resource_GetPrivateData(host[k], &B11_MIRROR_KEY, &n, &u)) && u != NULL);
+            CHECK(((b11_mirror *)u)->pages != NULL && ((b11_mirror *)u)->shadow == (k == 0 ? ma[0] : mb[0]));
+            u->lpVtbl->Release(u);
+        }
+    }
+#endif
+    put(mb[0], model_b, 100000u, 100u, 8u);
+    CALL(g_ctx, ID3D11DeviceContext, Unmap, b, 0u);
+    CALL(g_ctx, ID3D11DeviceContext, Unmap, a, 0u);
+    CHECK(buffer_holds(a, staging, model_a, size));
+    CHECK(buffer_holds(b, staging, model_b, size));
+    /* B writes its first page, the shared one; A is mapped, written elsewhere and unmapped first. */
+    CHECK_HR(CALL(g_ctx, ID3D11DeviceContext, Map, b, 0u, D3D11_MAP_WRITE_NO_OVERWRITE, 0u, G(mb)));
+    put(mb[0], model_b, 0u, 16u, 9u);
+    CHECK_HR(CALL(g_ctx, ID3D11DeviceContext, Map, a, 0u, D3D11_MAP_WRITE_NO_OVERWRITE, 0u, G(ma)));
+    put(ma[0], model_a, 1000u, 16u, 10u);
+    CALL(g_ctx, ID3D11DeviceContext, Unmap, a, 0u);
+    CALL(g_ctx, ID3D11DeviceContext, Unmap, b, 0u);
+    CHECK(buffer_holds(a, staging, model_a, size));
+    CHECK(buffer_holds(b, staging, model_b, size));
+    /* A writes its last page, the shared one; B is mapped, written elsewhere and unmapped first. */
+    CHECK_HR(CALL(g_ctx, ID3D11DeviceContext, Map, a, 0u, D3D11_MAP_WRITE_NO_OVERWRITE, 0u, G(ma)));
+    put(ma[0], model_a, size - 100u, 100u, 11u);
+    CHECK_HR(CALL(g_ctx, ID3D11DeviceContext, Map, b, 0u, D3D11_MAP_WRITE_NO_OVERWRITE, 0u, G(mb)));
+    put(mb[0], model_b, 5000u, 16u, 12u);
+    CALL(g_ctx, ID3D11DeviceContext, Unmap, b, 0u);
+    CALL(g_ctx, ID3D11DeviceContext, Unmap, a, 0u);
+    CHECK(buffer_holds(a, staging, model_a, size));
+    CHECK(buffer_holds(b, staging, model_b, size));
+    CHECK(RELEASE(a) == 0u && RELEASE(b) == 0u && RELEASE(staging) == 0u);
+    CHECK(live_maps() == maps);
+    free(model_a);
+    free(model_b);
+    no_stop();
+}
+
 /* ---- the other compiler entry points ------------------------------------------------------------ */
 
 static void test_compiler(void) {
@@ -2352,6 +2438,7 @@ int main(int argc, char **argv) {
     test_render();
     test_maps();
     test_dynamic_maps();
+    test_shared_page();
     test_compiler();
     test_reflection();
     test_d3dx();
