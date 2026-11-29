@@ -1640,15 +1640,24 @@ static int next_synthetic_msg(HWND filter_hwnd, UINT wmin, UINT wmax, UINT flags
     return found;
 }
 
+/* A null lpMsg goes to Windows as null. Natively (x86 and x64 alike) PeekMessage(NULL, ..., PM_REMOVE) then
+ * takes the message off the queue and returns 0 with ERROR_NOACCESS, and returns 0 at once when only a WM_PAINT
+ * is pending. The game drains its queue with while (PeekMessageW(NULL, 0, 0, 0, PM_REMOVE)); at 0x112d8e90, at
+ * 0x100e8da6 and in each database table loader (0x10cfc580 the first): one pass natively. Given a host MSG instead, that loop emptied the queue and, with a WM_PAINT pending (never
+ * validated: nothing is dispatched), spun for ever. */
 SHIM(PeekMessageW) {
     MSG m;
     HWND filter_hwnd = a[1] != 0u ? (HWND)(uintptr_t)(int32_t)a[1] : NULL;
     BOOL ok;
     if (next_synthetic_msg(filter_hwnd, a[2], a[3], a[4], &m)) {
-        if (a[0] != 0u) write_msg32(a[0], &m);
+        if (a[0] == 0u) {
+            wr32(FS_BASE + TEB_LAST_ERROR, ERROR_NOACCESS);
+            return 0u;
+        }
+        write_msg32(a[0], &m);
         return 1u;
     }
-    ok = PeekMessageW(&m, filter_hwnd, a[2], a[3], a[4]);
+    ok = PeekMessageW(a[0] != 0u ? &m : NULL, filter_hwnd, a[2], a[3], a[4]);
     LAST_ERROR();
     if (ok && a[0] != 0u) {
         write_msg32(a[0], &m);
@@ -1661,10 +1670,14 @@ SHIM(PeekMessageA) {
     HWND filter_hwnd = a[1] != 0u ? (HWND)(uintptr_t)(int32_t)a[1] : NULL;
     BOOL ok;
     if (next_synthetic_msg(filter_hwnd, a[2], a[3], a[4], &m)) {
-        if (a[0] != 0u) write_msg32(a[0], &m);
+        if (a[0] == 0u) {
+            wr32(FS_BASE + TEB_LAST_ERROR, ERROR_NOACCESS);
+            return 0u;
+        }
+        write_msg32(a[0], &m);
         return 1u;
     }
-    ok = PeekMessageA(&m, filter_hwnd, a[2], a[3], a[4]);
+    ok = PeekMessageA(a[0] != 0u ? &m : NULL, filter_hwnd, a[2], a[3], a[4]);
     LAST_ERROR();
     if (ok && a[0] != 0u) {
         write_msg32(a[0], &m);
