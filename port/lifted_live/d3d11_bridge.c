@@ -2939,7 +2939,14 @@ B11_FN(ID3D11DeviceContext, GetData) {
 /* Map. The host maps the subresource wherever it likes, usually above 4 GiB, so the guest gets a shadow
  * block in guest memory with the same pitches. It is filled from the host mapping unless the map
  * discards the contents, and copied back at Unmap unless the map was read-only.
- * TODO: a WRITE_NO_OVERWRITE map of a large buffer copies the whole buffer both ways. */
+ *
+ * A dynamic resource's host mapping is write-combined memory, which the CPU reads very slowly: filling a
+ * shadow of the game's 30 MiB vertex buffer took about 120 ms per WRITE_NO_OVERWRITE map, several times a
+ * second in battle. The GPU cannot write a dynamic resource, so its contents are only ever what the CPU put
+ * there: such a resource keeps one shadow for its lifetime (a b11_mirror, attached to the host resource as
+ * private data, so it is freed when the resource is), filled from the host once, at its first map, for the
+ * initial data, and handed to every WRITE_DISCARD and WRITE_NO_OVERWRITE map after that. Unmap still copies
+ * the whole shadow back. */
 typedef struct b11_mapping {
     struct b11_mapping *next;
     ID3D11DeviceContext *ctx;
@@ -2949,7 +2956,82 @@ typedef struct b11_mapping {
     void *host;
     size_t size;
     int write;
+    int mirrored; /* the shadow is a b11_mirror's: not freed at Unmap */
 } b11_mapping;
+
+typedef struct b11_mirror {
+    IUnknown iface;
+    volatile LONG ref;
+    uint32_t shadow;
+    size_t size;
+    int filled;
+} b11_mirror;
+/* {5d6c1f3a-8b2e-4c71-9a40-7e3b52d1c0f6}: the bridge's own key for b11_mirror private data */
+static const GUID B11_MIRROR_KEY = {0x5d6c1f3a, 0x8b2e, 0x4c71, {0x9a, 0x40, 0x7e, 0x3b, 0x52, 0xd1, 0xc0, 0xf6}};
+
+static HRESULT STDMETHODCALLTYPE b11_mirror_qi(IUnknown *u, REFIID iid, void **out) {
+    if (IsEqualIID(iid, &IID_IUnknown)) {
+        *out = u;
+        u->lpVtbl->AddRef(u);
+        return S_OK;
+    }
+    *out = NULL;
+    return E_NOINTERFACE;
+}
+static ULONG STDMETHODCALLTYPE b11_mirror_addref(IUnknown *u) { return (ULONG)InterlockedIncrement(&((b11_mirror *)u)->ref); }
+static ULONG STDMETHODCALLTYPE b11_mirror_release(IUnknown *u) {
+    b11_mirror *m = (b11_mirror *)u;
+    LONG n = InterlockedDecrement(&m->ref);
+    if (n == 0) {
+        b11_host.gfree(m->shadow);
+        free(m);
+    }
+    return (ULONG)n;
+}
+static IUnknownVtbl b11_mirror_vtbl = {b11_mirror_qi, b11_mirror_addref, b11_mirror_release};
+
+static int b11_dynamic(ID3D11Resource *res) {
+    D3D11_RESOURCE_DIMENSION dim = D3D11_RESOURCE_DIMENSION_UNKNOWN;
+    ID3D11Resource_GetType(res, &dim);
+    if (dim == D3D11_RESOURCE_DIMENSION_BUFFER) {
+        D3D11_BUFFER_DESC d;
+        ID3D11Buffer_GetDesc((ID3D11Buffer *)res, &d);
+        return d.Usage == D3D11_USAGE_DYNAMIC;
+    }
+    if (dim == D3D11_RESOURCE_DIMENSION_TEXTURE2D) {
+        D3D11_TEXTURE2D_DESC d;
+        ID3D11Texture2D_GetDesc((ID3D11Texture2D *)res, &d);
+        return d.Usage == D3D11_USAGE_DYNAMIC;
+    }
+    return 0;
+}
+
+/* The resource's mirror of `size` bytes, made on first use; NULL when it cannot have one. The returned
+ * pointer stays valid while the resource lives (the resource holds the reference). */
+static b11_mirror *b11_mirror_of(ID3D11Resource *res, size_t size) {
+    IUnknown *u = NULL;
+    UINT n = sizeof u;
+    b11_mirror *m;
+    if (SUCCEEDED(ID3D11Resource_GetPrivateData(res, &B11_MIRROR_KEY, &n, &u)) && u != NULL) {
+        m = (b11_mirror *)u;
+        u->lpVtbl->Release(u); /* GetPrivateData added a reference; the resource keeps its own */
+        return m->size == size ? m : NULL;
+    }
+    m = calloc(1u, sizeof *m);
+    if (m == NULL) {
+        return NULL;
+    }
+    m->iface.lpVtbl = &b11_mirror_vtbl;
+    m->ref = 1;
+    m->size = size;
+    m->shadow = b11_host.galloc(size != 0u ? (uint32_t)size : 1u, 0);
+    if (m->shadow == 0u || FAILED(ID3D11Resource_SetPrivateDataInterface(res, &B11_MIRROR_KEY, &m->iface))) {
+        b11_mirror_release(&m->iface);
+        return NULL;
+    }
+    b11_mirror_release(&m->iface); /* the resource's reference keeps it */
+    return m;
+}
 static b11_mapping *b11_maps;
 static uint32_t b11_map_n;
 
@@ -3018,6 +3100,7 @@ B11_FN(ID3D11DeviceContext, Map) {
     D3D11_MAPPED_SUBRESOURCE m;
     ID3D11Resource *res;
     b11_mapping *map;
+    b11_mirror *mir;
     size_t size = 0u;
     uint32_t shadow = 0u;
     int bad = 0;
@@ -3033,8 +3116,12 @@ B11_FN(ID3D11DeviceContext, Map) {
         return (uint32_t)hr;
     }
     map = malloc(sizeof *map);
+    mir = NULL;
     if (map != NULL && b11_map_size(res, a[2], &m, &size) && size <= 0x7fffffffu) {
-        shadow = b11_host.galloc(size != 0u ? (uint32_t)size : 1u, 0);
+        if ((a[3] == D3D11_MAP_WRITE_DISCARD || a[3] == D3D11_MAP_WRITE_NO_OVERWRITE) && a[2] == 0u && b11_dynamic(res)) {
+            mir = b11_mirror_of(res, size);
+        }
+        shadow = mir != NULL ? mir->shadow : b11_host.galloc(size != 0u ? (uint32_t)size : 1u, 0);
     }
     if (shadow == 0u) {
         free(map);
@@ -3043,7 +3130,12 @@ B11_FN(ID3D11DeviceContext, Map) {
                     m.RowPitch, m.DepthPitch);
         return (uint32_t)E_OUTOFMEMORY;
     }
-    if (a[3] != D3D11_MAP_WRITE_DISCARD) {
+    if (mir != NULL) {
+        if (!mir->filled && a[3] != D3D11_MAP_WRITE_DISCARD) {
+            memcpy(B11_GP(shadow), m.pData, size); /* the initial data, once */
+        }
+        mir->filled = 1;
+    } else if (a[3] != D3D11_MAP_WRITE_DISCARD) {
         memcpy(B11_GP(shadow), m.pData, size);
     }
     map->ctx = self;
@@ -3053,6 +3145,7 @@ B11_FN(ID3D11DeviceContext, Map) {
     map->host = m.pData;
     map->size = size;
     map->write = a[3] != D3D11_MAP_READ;
+    map->mirrored = mir != NULL;
     EnterCriticalSection(&b11_lock);
     map->next = b11_maps;
     b11_maps = map;
@@ -3086,7 +3179,9 @@ B11_FN(ID3D11DeviceContext, Unmap) {
         if (map->write) {
             memcpy(map->host, B11_GP(map->shadow), map->size);
         }
-        b11_host.gfree(map->shadow);
+        if (!map->mirrored) {
+            b11_host.gfree(map->shadow);
+        }
         free(map);
     }
     ID3D11DeviceContext_Unmap(self, res, a[2]);

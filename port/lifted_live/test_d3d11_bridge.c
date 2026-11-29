@@ -1134,6 +1134,26 @@ static void test_maps(void) {
     CHECK_HR(CALL(g_ctx, ID3D11DeviceContext, Map, staging, 0u, D3D11_MAP_READ, 0u, G(m)));
     CHECK(memcmp(GP(m[0]), pattern, sizeof pattern) == 0);
     CALL(g_ctx, ID3D11DeviceContext, Unmap, staging, 0u);
+    /* A dynamic buffer made with initial data: its first map, NO_OVERWRITE, holds that data (the bridge's
+     * lifetime shadow of a dynamic resource is filled from the host once), and what the map writes reaches
+     * the buffer. */
+    {
+        uint32_t dyn2;
+        *bd = (D3D11_BUFFER_DESC){sizeof pattern, D3D11_USAGE_DYNAMIC, D3D11_BIND_VERTEX_BUFFER, D3D11_CPU_ACCESS_WRITE, 0u, 0u};
+        init[0] = gput(pattern, sizeof pattern);
+        init[1] = init[2] = 0u;
+        CHECK_HR(CALL(g_dev, ID3D11Device, CreateBuffer, G(bd), G(init), G(g_out)));
+        dyn2 = *g_out;
+        CHECK_HR(CALL(g_ctx, ID3D11DeviceContext, Map, dyn2, 0u, D3D11_MAP_WRITE_NO_OVERWRITE, 0u, G(m)));
+        CHECK(memcmp(GP(m[0]), pattern, sizeof pattern) == 0);
+        memcpy(GP(m[0] + 90u), "ABCDEFGHIJ", 10u);
+        CALL(g_ctx, ID3D11DeviceContext, Unmap, dyn2, 0u);
+        CALL(g_ctx, ID3D11DeviceContext, CopyResource, staging, dyn2);
+        CHECK_HR(CALL(g_ctx, ID3D11DeviceContext, Map, staging, 0u, D3D11_MAP_READ, 0u, G(m)));
+        CHECK(memcmp(GP(m[0]), pattern, 90u) == 0 && memcmp(GP(m[0] + 90u), "ABCDEFGHIJ", 10u) == 0);
+        CALL(g_ctx, ID3D11DeviceContext, Unmap, staging, 0u);
+        CHECK(RELEASE(dyn2) == 0u);
+    }
     /* UpdateSubresource reads guest memory directly; a box selects bytes 10..20 of the buffer. */
     {
         D3D11_BOX *box = gmem(sizeof *box);
