@@ -11,7 +11,7 @@ These rules are mandatory for every session unless the user explicitly overrides
   - MSVC CRT (`stdio`, `strtod`, `sprintf`, `malloc`, `setjmp`, etc.)
   - Win32 APIs / OpenSSL thunks
   - **libcurl**
-  - **Lua 5.1.4** core (VM, GC, parser, auxlib, stdlib)
+  - **Lua 5.1** core (VM, GC, parser, auxlib, stdlib; the image's build of Lua 5.1, not stock 5.1.4: `docs/lua_binding_audit.md`)
   - **FaceFX SDK** boilerplate (`FxName`, `FxAllocate`, `FxLog`, `FxClass`, `FxAnim*` accessors)
 - On x64, link native/upstream libraries or use minimal explicit stubs. Only hand-reconstruct **Creative Assembly's own engine code** and thin integration glue.
 

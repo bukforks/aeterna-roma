@@ -56,7 +56,7 @@ x64 port milestones, and the type-recovery layers.
   Wwise plays sound; XAudio2 stays refused because it calls the guest back on
   its own threads); 375 of 615 static imports have a shim. It renders the main
   menu (the game's own "TIME TO FIRST FRAME" line, about 140-190 s, with the
-  401 hottest functions of `hot_functions.tsv` compiled `/O2`), and with scripted clicks (`--input`)
+  400 hottest functions of `hot_functions.tsv` compiled `/O2`), and with scripted clicks (`--input`)
   it starts the prologue, loads "The Siege of Capua" and plays the battle's
   opening cutscene. Open: a rule for the battle rung (`milestones.py` has
   none, so the rung stays uncounted); comparisons with the original game for
@@ -68,8 +68,11 @@ x64 port milestones, and the type-recovery layers.
   `WM_NCCREATE` itself). Explained, not defects: the DLL-init comparison's 19
   former differences (FLS slots, heap and handle values, clocks, the TLS index
   and encoded pointers, counted as `environment_answer` and
-  `encoded_pointer_pair`; 0 unexplained), and the three `E_INVALIDARG` returns
-  after the first frame, a 1x1 dynamic texture with a full mip chain that the
+  `encoded_pointer_pair`; 0 unexplained), and the game's `E_INVALIDARG` lines
+  after the first frame (three in each recorded run to the menu, one from each
+  of three call chains, returns `0x1140009a`, `0x11407837` and `0x1140596e`;
+  six in some runs with scripted clicks, where the same three chains fail
+  again after a click), a 1x1 dynamic texture with a full mip chain that the
   game itself asks for at `0x11400086` and that Direct3D 11 refuses on x86 as
   on x64.
 - **Native-width migration:** the identity-mapped guest space, guest threads

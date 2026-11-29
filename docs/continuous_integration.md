@@ -14,8 +14,7 @@ It uses GitHub-hosted Windows Server 2025 / Visual Studio 2026 runners.
   local canonical decompilations are identified as local-only by the runner.
 - The standalone `tests/native` CMake project compiles the ported runtime and
   recovered types, then runs their CTest suites and the terminal scenario
-  driver. A synthetic ESF fixture exercises campaign/VFS integration without
-  retail assets. Both optimized profiles use `/W4 /WX`; assertions remain enabled.
+  driver. Both optimized profiles use `/W4 /WX`; assertions remain enabled.
   The `analyze` profile also runs the recovered-types `/analyze` checks.
   The second profile instruments the native code with AddressSanitizer.
 - The live-tier job runs `python scripts/lift/gate.py --quick`: the lifted-tier
