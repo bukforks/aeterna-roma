@@ -15,11 +15,14 @@ functions.
 What the engine does not do:
 
 * call libcurl internals;
-* hold the address of any libcurl function or libcurl data;
-* dereference a `CURL*`, `CURLM*`, `curl_slist*` or `curl_httppost*`.
+* hold the address of any libcurl function or of libcurl's writable data (it does share pooled read-only string
+  literals with libcurl, which stay valid in the guest image; section 4);
+* dereference a `CURL*`, `CURLM*`, `curl_slist*` or `curl_httppost*` in the 10 functions that call libcurl. The check
+  follows each returned value through registers and stack slots of the calling function, not through object fields
+  or into other functions (section 4).
 
-The only libcurl structure the engine reads is the public `CURLMsg`, at `+4`. libcurl calls into the engine through
-one function pointer, the `CURLOPT_WRITEFUNCTION` callback `0x10f7bee0`.
+The only libcurl structure the engine reads is the public `CURLMsg`, at `+4`, in three places. libcurl calls into the
+engine through one function pointer, the `CURLOPT_WRITEFUNCTION` callback `0x10f7bee0`.
 
 The adapter work:
 
@@ -61,7 +64,8 @@ It exits 1 in any of these cases:
 
 * an engine call targets a block function that is not an export;
 * engine code or engine data holds an address of libcurl code or libcurl writable data, outside the handler records;
-* the engine passes an option the image's `Curl_setopt` does not handle, or whose case cannot be traced.
+* the engine passes an option the image's `Curl_setopt` does not handle, or whose case cannot be traced;
+* a path from a libcurl result ends at an indirect jump, or runs out of the state limit, with the value still held.
 
 How it works:
 
@@ -70,9 +74,13 @@ How it works:
   cleanups, callee pop bytes and `pop` instructions, and resolves registers along each path.
 * It follows each `curl_easy_setopt` option through `Curl_setopt`'s compare chains, byte index tables and jump tables
   to its case. It then reads that case's argument dwords and callees.
+* It follows the value each pointer-returning entry gives back (`held_uses`) forward along every path of the calling
+  function: through register copies, and through esp-relative stack slots, with esp tracked through pushes, pops,
+  `add`/`sub esp` and the callee pop bytes of direct calls. Stack slots are dropped after a call whose pop bytes are
+  not known. A `CURLMsg*` read at `+4` yields the easy handle, which is followed too.
 
-The test runs the decoder on byte excerpts copied from the image (the `Curl_setopt` dispatch, five case bodies and a
-telemetry call sequence). Where the image is present, it also checks the gates and the committed inventory. Indirect
+The test runs the decoder on byte excerpts copied from the image (the `Curl_setopt` dispatch, five case bodies, a
+telemetry call sequence and the whole curl worker loop `0x10fb8dc0`). Where the image is present, it also checks the gates and the committed inventory. Indirect
 engine calls are not followed. They cannot reach libcurl, because no engine code or data holds a libcurl code address
 (section 4).
 
@@ -117,7 +125,7 @@ places:
 | `0x11844a9c` | `0x184349c` | `CLIENT libcurl 7.27.0\r\nDEFINE %s %s\r\nQUIT\r\n` |
 | `0x11844ac8` | `0x18434c8` | `CLIENT libcurl 7.27.0\r\n%s\r\nQUIT\r\n` |
 
-The source path `s:\branches\rome2\curator\third_party\curl\lib\ssluse.c` at `0x11842a20` (used at `0x10f2fdc1`)
+The source path `s:\branches\rome2\curator\third_party\curl\lib\ssluse.c` at `0x11842a20` (pushed at `0x10f2fdc0`)
 shows that the library was built from a copy under CA's `third_party` tree.
 
 **Protocols.** The protocol table is at `0x1183f4a0` (`url.c`'s `protocols[]` *(upstream)*). It holds
@@ -135,18 +143,23 @@ libssh2) and no LDAPS record.
 
 | Feature | Evidence |
 |---|---|
-| TLS | OpenSSL, through `LIBEAY32.dll` (66 ordinals) and `SSLEAY32.dll` (41), imported by ordinal; `ssluse.c` path above; `OpenSSL was built without SSLv2 support` (file `0x1841680`) |
+| TLS | OpenSSL, imported by ordinal. libcurl code calls 66 of the image's 71 `LIBEAY32.dll` ordinals (the other 5 are BIO ordinals only engine function `0x10f95930` calls, section 4) and all 41 of its `SSLEAY32.dll` ordinals; `ssluse.c` path above; `OpenSSL was built without SSLv2 support` (file `0x1841680`) |
 | OpenSSL version | the DLLs next to the image: `OpenSSL 0.9.8k 25 Mar 2009` (`libeay32.dll` file `0xa1738`, `ssleay32.dll` file `0x24992`) |
 | zlib | 1.2.3, static and **shared with the engine**: `inflate 1.2.3 Copyright 1995-2005 Mark Adler` (file `0x18ec521`), `deflate 1.2.3 ...` (file `0x18e8f21`). `Curl_unencode_deflate_write` `0x10f2b5e0` calls `inflateInit_(z, "1.2.3", 0x38)` (`0x10f2b615`); `Curl_unencode_gzip_write` `0x10f2b690` compares `zlibVersion()` with `"1.2.0.4"` (`0x10f2b6cf`). The engine itself calls zlib (`0x100f73c0` from `0x10f95930`) |
-| Resolver | threaded: `init_resolve_thread` `0x10f12cc0` starts `getaddrinfo_thread` `0x10f12c40` through `Curl_thread_create` `0x10f24970` (`_beginthreadex` at `0x10f24980`); `Curl_getaddrinfo_ex` `0x10f21530` is the only user of the `getaddrinfo`/`freeaddrinfo` imports (`0x10f21552`, `0x10f2163f`); no c-ares string |
-| LDAP | Win32 LDAP: 14 `WLDAP32.dll` ordinals (`ldap_init`, `ldap_search_s`, ...) |
+| Resolver | threaded: `init_resolve_thread` `0x10f12cc0` starts `getaddrinfo_thread` `0x10f12c40` through `Curl_thread_create` `0x10f24970` (`_beginthreadex` at `0x10f24980`); `Curl_getaddrinfo_ex` `0x10f21530` is the only user of the `getaddrinfo`/`freeaddrinfo` imports (`0x10f21550`, `0x10f2163d`); no c-ares string |
+| LDAP | Win32 LDAP: all 16 of the image's `WLDAP32.dll` ordinals (`ldap_init`, `ldap_search_s`, ...). 14 are called through `call [slot]`; `0x10f3a250` loads `#211 ldap_set_option` (`0x10f3a362`) and `#60 ldap_simple_bind_s` (`0x10f3a3f0`) into a register and calls that |
 | Auth | Basic, Digest and NTLM strings; NTLM through LIBEAY32 `MD4_*` and `DES_*`. No `Negotiate` string in libcurl's `.rdata`, and no SSPI DLL name |
-| Other | cookies (`# Netscape HTTP Cookie File` at file `0x183d5da`); SOCKS4/5 (`socks5h`, `socks4a` at file `0x183e24c`..); `Invalid IPv6 address format` (file `0x183e1e4`); no IDN (`idn` absent) |
+| Other | cookies (`# Netscape HTTP Cookie File` at file `0x183d5d8`); SOCKS4/5 (`socks5h`, `socks4a` at file `0x183e24c`..); `Invalid IPv6 address format` (file `0x183e1dc`); no IDN (`idn` absent) |
 
 The rest of libcurl's imports:
 
-* KERNEL32 (20): critical sections, waits, `Sleep`/`SleepEx`, `LoadLibraryA`/`FreeLibrary`, pipe and console probes;
-* WS2_32 (26).
+* KERNEL32 (21 of the image's 180): critical sections, waits, `Sleep`/`SleepEx`, pipe and console probes, and
+  `LoadLibraryA`/`GetProcAddress`/`FreeLibrary`. The TELNET handler's third entry `0x10f36de0` (record `0x11844af0`)
+  loads `WS2_32.DLL` (`0x10f36ef7`) and looks up `WSACreateEvent`, `WSACloseEvent`, `WSAEventSelect` and
+  `WSAEnumNetworkEvents` (`0x10f36f35`..`0x10f36f9c`);
+* WS2_32 (26 of the image's 31).
+
+The counts include imports loaded into a register and called through it (`mov reg, [slot]`).
 
 The report lists every name.
 
@@ -231,7 +244,8 @@ The script prints the recovered arguments per call path. A few of them:
 
 ## 4. Direct access to libcurl internals from engine code
 
-Every count below comes from the report, and the first four are gates:
+Every count below comes from the report. The first five are gates (on the stray pointers in the fourth); the last
+one gates only on paths it could not follow to their end (none):
 
 | Check | Result |
 |---|---|
@@ -240,7 +254,18 @@ Every count below comes from the report, and the first four are gates:
 | engine references to libcurl's writable data (hooks, init count `0x11fb5948`, flags `0x11fb594c`, ...) | 0 |
 | relocated pointers into libcurl code | 126, all inside the 17 `protocols[]` records and the 8 proxy records; 0 elsewhere |
 | relocated pointers to libcurl's writable data outside libcurl code | 0 |
-| engine memory operands through a register that holds a libcurl result | 2, both `CURLMsg` `+4` in `0x10fb8dc0`: `push [ebx+4]` (`0x10fb8e82`) and `mov ebx, [ebx+4]` (`0x10fb8e8a`) |
+| engine memory operands through a register or stack slot that holds a libcurl result (followed from the 8 calls that return one) | 3, all `CURLMsg` `+4` in `0x10fb8dc0`: `push [ebx+4]` (`0x10fb8e82`), `mov ebx, [ebx+4]` (`0x10fb8e8a`), and `push [eax+4]` (`0x10fb901a`) with `eax` reloaded at `0x10fb9016` from the copy stored at `[esp+0x18]` (`0x10fb8e5c`) |
+
+The last check follows each value only inside the function that called libcurl, through registers and stack slots
+(`held_uses`, section 1). It does not follow a value stored into an object field (for example the easy handle stored
+at `[ebx]`, `0x10f6f7f3`, or the multi handle at `[ebx+0x4c]`, `0x10f5e9c1`) and read back elsewhere, nor other
+methods of the owning
+objects. A dereference there would not be seen.
+
+The writable-data check covers libcurl's writable data only. Engine code does push pooled read-only string literals
+that lie in libcurl's `.rdata` range (section 2): `0x1183f754` `file` (pushed at `0x10f6f9c8` for the `curl_formadd`
+call `0x10f6f9d9`) and `0x11841d34` `PUT` (pushed at `0x10f6f987` for the CUSTOMREQUEST setopt `0x10f6f99f`). This
+does no harm to a binding, because the guest image stays mapped and the literals stay valid.
 
 The engine uses handle values only as opaque 32-bit values, in three ways:
 
@@ -376,9 +401,25 @@ The adapter forwards with the same counting. Under option A it must install the 
   `info_read`, `getinfo` and `remove_handle` under the critical section at `obj+0x58`. `0x10f6f790` adds handles
   under the same critical section from the requesting thread. So the multi handle is used from two threads, always
   under the engine's lock, and the write callback `0x10f7bee0` runs on the worker thread, inside
-  `curl_multi_perform`. The trampoline therefore calls `guest_call` from a native frame on a guest thread, nested in
-  an adapter call from guest code. That needs a re-entrant, per-thread `guest_call` (plan M2.1, as in the Lua audit;
-  `guest_call` is at `port/lifted_live/live_main.c:4437`).
+  `curl_multi_perform`. The trampoline therefore calls `guest_call` from a native frame, nested in an adapter call
+  that guest code made on the same guest thread. The runner already supports that case
+  (`port/lifted_live/live_main.c` at `6f31941`):
+  * each guest thread has its own CPU state. `g_c` is thread-local (line 90), and `worker_thread_proc` runs each
+    guest thread's start routine through `guest_call` on its own context (line 1962), so the worker has its own;
+  * `guest_call` (line 4437) is re-entrant from a shim (its comment, lines 4434..4436). Nested dispatch loops chain
+    through `run_level` (line 4244), and `--selftest-reenter` (line 4915) exercises the path. The window-procedure and
+    timer trampolines already call guest code from inside a Windows call (lines 3047 and 3494): the same shape as
+    libcurl calling the write function inside `curl_multi_perform`.
+
+  What is left for the callback:
+  * `guest_call` is `static` in `live_main.c`. The native tier that hosts the adapters needs an entry to it;
+  * the adapter must hold no host lock across a native `curl_multi_perform` or `curl_easy_perform`, because the
+    guest may leave a `guest_call` without returning (the same comment). The engine's own critical section at
+    `obj+0x58` is outside this rule: guest code enters and leaves it itself;
+  * a guest exception or `longjmp` that left `0x10f7bee0` would unwind across native libcurl frames. Its direct
+    callees are `0x100d12b0` (an allocation: `0x10f6f790` gets a 0x28-byte object from it at `0x10f6f7a7`),
+    `0x116be510`, `0x116bd8d0` and `0x100d12c0` (labels `memset`, `crt_memmove_generic`, `thunk_core_heap_free`).
+    Whether any of them can raise is not established (TODO). Guest exceptions across host frames are plan M3.
 * **Telemetry.** `0x100d5150` and `0x100d5f80` use the easy interface. `curl_easy_perform` blocks the calling
   start-up handler's thread for a whole transfer. Which thread that is: TODO.
 * **libcurl's own threads.** The image's resolver thread is created with `_beginthreadex` and runs only
@@ -438,10 +479,13 @@ can replace the 638-function block once the adapters below exist. The block then
 
 **Blockers.**
 
-1. A re-entrant, per-thread `guest_call` callable from a native frame (plan M2.1). The write callback needs it on the
-   worker thread.
-2. The native tier that hosts the adapters (`port/native/` in the plan; not started, per README).
-3. The network-policy decision and an offline mode.
+1. The native tier that hosts the adapters (`port/native/` in the plan; not started, per README), with an entry to
+   the runner's `guest_call`. The re-entrant, per-thread `guest_call` that the write callback needs on the worker
+   thread is already in the runner (section 7).
+2. The network-policy decision and an offline mode.
+
+One risk is not settled: a guest exception leaving the write callback across native libcurl frames (section 7,
+plan M3).
 
 **Order of work.**
 
@@ -465,6 +509,10 @@ can replace the 638-function block once the adapters below exist. The block then
   it.
 * **TODO:** the URL schemes the `0x10f6f790` clients use, which are built at run time.
 * **TODO:** the size of the guest ERRORBUFFER at `[edi+0x10]` against native `CURL_ERROR_SIZE` *(upstream: 256)*.
+* **TODO:** whether the write callback `0x10f7bee0` or its callees (`0x100d12b0`, `0x116be510`, `0x116bd8d0`,
+  `0x100d12c0`) can leave by a guest exception, which would cross native libcurl frames (plan M3).
+* **TODO:** whether engine code outside the 10 calling functions dereferences a libcurl handle it reads back from an
+  object field (section 4 follows registers and stack slots only).
 * **TODO:** the default-`stdout` behaviour for the telemetry responses, under the lifted runner and natively (GUI
   process `stdout`).
 * **TODO (live):** which engine function made the one recorded `getaddrinfo`.

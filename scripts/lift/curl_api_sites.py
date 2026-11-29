@@ -18,7 +18,9 @@ decodes the image and reports:
     hands to libcurl (the callbacks out of native libcurl into guest code);
   * reach-ins: engine immediates or relocated data pointing into libcurl code,
     engine references to libcurl's writable data, and engine memory operands
-    based on a value a libcurl entry returned;
+    based on a value a libcurl entry returned (followed through registers and
+    stack slots of the calling function, not through object fields; read-only
+    literals libcurl shares with the engine are not checked);
   * the imports libcurl code calls, by DLL, and the engine functions outside
     libcurl that call the same TLS and LDAP DLLs. OpenSSL ordinals are named
     from the libeay32.dll / ssleay32.dll next to the image when they are
@@ -31,8 +33,10 @@ decodes the image and reports:
 
 Exit status 1 when an engine call targets a libcurl function that is not an
 export, when engine code or engine data references libcurl code or libcurl's
-writable data, or when the engine passes an option the image's Curl_setopt
-does not handle. Indirect calls (function pointers, vtables) are not followed.
+writable data, when the engine passes an option the image's Curl_setopt
+does not handle, or when a path from a libcurl result ends at an indirect jump
+(or the state limit) with the value still held. Indirect calls (function
+pointers, vtables) are not followed.
 Option and info names are upstream curl.h names (not in the image); the
 numbers, classes and case behaviour come from the image.
 """
@@ -410,13 +414,16 @@ class Flow:
         self.insns = [i for lo, hi in fn.ranges for i in md.disasm(image[lo - IMAGE_BASE:hi - IMAGE_BASE], lo)]
         self.index = {i.address: k for k, i in enumerate(self.insns)}
         self.preds = defaultdict(list)
+        self.succs = defaultdict(list)
         for k, i in enumerate(self.insns):
             if i.mnemonic not in ("jmp", "ret") and k + 1 < len(self.insns):
                 self.preds[k + 1].append(k)
+                self.succs[k].append(k + 1)
             if i.group(X.X86_GRP_JUMP) and i.operands and i.operands[0].type == X.X86_OP_IMM:
                 t = self.index.get(i.operands[0].imm)
                 if t is not None:
                     self.preds[t].append(k)
+                    self.succs[k].append(t)
 
     def args(self, site: int, n: int, pops, max_paths: int = 32):
         """Distinct argument tuples of the call at site, one per path into it.
@@ -478,6 +485,108 @@ class Flow:
             out.add(got)
             paths += 1
         return sorted(out, key=repr)
+
+
+MSG_EASY = 4  # CURLMsg easy handle: multi_runsingle stores it at +4 of the 12-byte record (0x10f241aa..0x10f241b7)
+
+
+def held_uses(flow: Flow, site: int, label: str, pops, max_states: int = 50000):
+    """Memory operands based on the value the libcurl call at site returned, on every path from the call.
+
+    The value (eax after the call) is followed forward through the function's
+    flow graph: register copies, esp-relative stack slots (stores, pushes,
+    reloads and pops; esp is tracked through push, pop, add/sub esp and the pop
+    bytes of direct callees, and slots are dropped after a call whose pop bytes
+    are not known), and from a curl_multi_info_read CURLMsg* into the easy
+    handle loaded from +4. Not followed: copies into other memory (object
+    fields) and other functions. Returns (uses, cut): uses are (address, text,
+    label of the value) for each instruction whose memory operand has the
+    value as base or index (lea excluded); cut lists the indirect jumps where
+    a path ended with the value still held, plus "states" when max_states ran
+    out.
+    """
+    X = flow.X
+    esp, reg_t, mem_t, imm_t = X.X86_REG_ESP, X.X86_OP_REG, X.X86_OP_MEM, X.X86_OP_IMM
+    uses, cut, seen = {}, set(), set()
+    work = [(flow.index[site] + 1, ((X.X86_REG_EAX, label),), (), 0)]
+    while work:
+        item = work.pop()
+        if item in seen:
+            continue
+        if len(seen) >= max_states:
+            cut.add("states")
+            break
+        seen.add(item)
+        k, regs, slots, delta = item  # slot keys: displacement from the esp right after the call
+        if k >= len(flow.insns):
+            continue
+        regs, slots = dict(regs), None if slots is None else dict(slots)
+        ins = flow.insns[k]
+        ops, m = ins.operands, ins.mnemonic
+
+        def value(op):
+            if op.type == reg_t:
+                return regs.get(op.reg)
+            if op.type == mem_t and op.mem.index == 0:
+                if op.mem.base == esp:
+                    return None if slots is None else slots.get(op.mem.disp - delta)
+                if regs.get(op.mem.base) == "curl_multi_info_read" and op.mem.disp == MSG_EASY:
+                    return "CURLMsg+4 (easy handle)"
+            return None
+
+        for op in ops:
+            if op.type == mem_t and m not in ("lea", "nop") and (op.mem.base in regs or op.mem.index in regs):
+                uses.setdefault(ins.address, (ins.address, f"{m} {ins.op_str}", regs.get(op.mem.base) or regs.get(op.mem.index)))
+        if m == "ret":
+            continue
+        if m == "push":
+            v, delta = value(ops[0]), delta + 4
+            if slots is not None:
+                slots.pop(-delta, None)
+                if v:
+                    slots[-delta] = v
+        elif m == "pop":
+            v = None if slots is None else slots.get(-delta)
+            delta -= 4
+            if ops[0].type == reg_t:
+                regs.pop(ops[0].reg, None)
+                if v:
+                    regs[ops[0].reg] = v
+        elif m in ("add", "sub") and ops[0].type == reg_t and ops[0].reg == esp and ops[1].type == imm_t:
+            delta += ops[1].imm if m == "sub" else -ops[1].imm
+        elif m == "call":
+            for r in (X.X86_REG_EAX, X.X86_REG_ECX, X.X86_REG_EDX):
+                regs.pop(r, None)
+            target = ops[0].imm if ops[0].type == imm_t else None
+            if target in pops:
+                delta -= pops[target]
+            else:
+                slots = None
+        elif m == "leave" or (ops and ops[0].type == reg_t and ops[0].reg == esp and m not in ("cmp", "test")):
+            slots = None
+        elif ops and ops[0].type == reg_t and m not in ("cmp", "test"):
+            v = value(ops[1]) if m == "mov" and len(ops) == 2 else None
+            regs.pop(ops[0].reg, None)
+            if v:
+                regs[ops[0].reg] = v
+        elif ops and ops[0].type == mem_t and ops[0].mem.base == esp and ops[0].mem.index == 0 and \
+                m not in ("cmp", "test") and slots is not None:
+            v = value(ops[1]) if m == "mov" and len(ops) == 2 else None
+            slots.pop(ops[0].mem.disp - delta, None)
+            if v:
+                slots[ops[0].mem.disp - delta] = v
+        if slots is None:
+            delta = 0
+        else:
+            slots = {key: v for key, v in slots.items() if key >= -delta}  # nothing below esp
+        if not regs and not slots:
+            continue
+        if m == "jmp" and ops[0].type != imm_t:
+            cut.add(f"{ins.address:08x}")
+        state = (tuple(sorted(regs.items())), None if slots is None else tuple(sorted(slots.items())), delta)
+        for s in flow.succs.get(k, ()):
+            work.append((s,) + state)
+    return sorted(uses.values()), sorted(cut)
 
 
 def describe(arg, image: bytes, names: dict[int, str]) -> str:
@@ -732,30 +841,26 @@ def main(argv=None) -> int:
         print(f"  {site:08x} option {opt} ({OPTION_NAMES.get(opt, '?')}) -> {v:#x}"
               f" {'function, ret pops ' + str(f.pop_bytes) + ' bytes' if f else 'NOT A FUNCTION START'}")
 
-    # 5. engine memory operands based on a register holding a libcurl result
+    # 5. engine memory operands based on a libcurl result, from each call that returns a pointer, along the
+    #    calling function's flow graph through registers and stack slots (held_uses; not through object fields)
     returns_ptr = {n for n in TAGS if "handle" in TAGS[n] or n in ("curl_slist_append", "curl_multi_info_read")}
-    reach = []
-    for fa in sorted(engine_fns):
-        held = {}
-        for ins in insns(fa):
-            ops = ins.operands
-            for op in ops:
-                if op.type == X.X86_OP_MEM and op.mem.base in held and ins.mnemonic not in ("lea", "nop"):
-                    reach.append((fa, ins.address, held[op.mem.base], f"{ins.mnemonic} {ins.op_str}"))
-            if ins.id == X.X86_INS_CALL:
-                t = ops[0].imm if ops[0].type == X.X86_OP_IMM else None
-                for r in (X.X86_REG_EAX, X.X86_REG_ECX, X.X86_REG_EDX):
-                    held.pop(r, None)
-                if t is not None and exp.get(t) in returns_ptr:
-                    held[X.X86_REG_EAX] = exp[t]
-            elif ops and ops[0].type == X.X86_OP_REG and ins.mnemonic not in ("cmp", "test", "push"):
-                src = held.get(ops[1].reg) if ins.mnemonic == "mov" and len(ops) == 2 and ops[1].type == X.X86_OP_REG else None
-                held.pop(ops[0].reg, None)
-                if src:
-                    held[ops[0].reg] = src
-    print(f"\nengine memory operands through a register holding a libcurl result: {len(reach)}")
-    for fa, at, src, text in reach:
+    reach, cuts = {}, set()
+    for tgt in sorted(sites):
+        if exp.get(tgt) not in returns_ptr:
+            continue
+        for fa, site in sites[tgt]:
+            flow = flows.setdefault(fa, Flow(md, image, fns[fa]))
+            found, cut = held_uses(flow, site, exp[tgt], pops)
+            cuts.update(f"{fa:08x} {c}" for c in cut)
+            for at, text, src in found:
+                reach.setdefault(at, (fa, at, src, text))
+    print(f"\nengine memory operands through a register or stack slot holding a libcurl result "
+          f"(followed from {sum(len(sites[t]) for t in sites if exp.get(t) in returns_ptr)} calls that return one): {len(reach)}")
+    for fa, at, src, text in (reach[a] for a in sorted(reach)):
         print(f"  {fa:08x} @ {at:08x}  {text}   (value from {src})")
+    if cuts:
+        print("  paths not followed to their end: " + ", ".join(sorted(cuts)))
+        status = 1
     print(f"engine immediates/displacements into libcurl code: {len(refs)}")
     for fa, at, v in refs[:20]:
         print(f"  {fa:08x} @ {at:08x} -> {v:08x}")
@@ -785,12 +890,13 @@ def main(argv=None) -> int:
     other = defaultdict(set)
     for fa in sorted(a for a in fns if in_curl(a)):
         for ins in insns(fa):
+            for op in ins.operands:  # call [slot], or mov reg, [slot] for a later call reg (0x10f3a362)
+                if op.type == X.X86_OP_MEM and op.mem.base == 0 and op.mem.index == 0 and (op.mem.disp & 0xFFFFFFFF) in iat:
+                    by_dll[iat[op.mem.disp & 0xFFFFFFFF]].add(fa)
             if ins.id not in (X.X86_INS_CALL, X.X86_INS_JMP) or not ins.operands:
                 continue
             op = ins.operands[0]
-            if op.type == X.X86_OP_MEM and op.mem.base == 0 and op.mem.index == 0 and (op.mem.disp & 0xFFFFFFFF) in iat:
-                by_dll[iat[op.mem.disp & 0xFFFFFFFF]].add(fa)
-            elif op.type == X.X86_OP_IMM and not in_curl(op.imm) and op.imm in fns:
+            if op.type == X.X86_OP_IMM and not in_curl(op.imm) and op.imm in fns:
                 t = op.imm
                 thunk = image[t - IMAGE_BASE:t - IMAGE_BASE + 2] == b"\xff\x25"
                 slot = struct.unpack_from("<I", image, t - IMAGE_BASE + 2)[0] if thunk else None
@@ -805,10 +911,14 @@ def main(argv=None) -> int:
         table = ordinal_names.get(dll, {})
         return f"{n}={table[int(n[1:])]}" if n.startswith("#") and int(n[1:]) in table else n
 
-    print("\nimports libcurl code calls (ordinal names from the DLLs next to the image, and SysWOW64):")
+    imported = defaultdict(int)
+    for dll, _ in iat.values():
+        imported[dll] += 1
+    print("\nimports libcurl code calls, of the image's imports from that DLL "
+          "(ordinal names from the DLLs next to the image, and SysWOW64):")
     for dll in sorted(dlls):
         items = sorted(dlls[dll])
-        print(f"  {dll} ({len(items)}): " + ", ".join(named(dll, n) for n, _ in items))
+        print(f"  {dll} ({len(items)} of {imported[dll]}): " + ", ".join(named(dll, n) for n, _ in items))
 
     def body(t):
         f = fns[t]
