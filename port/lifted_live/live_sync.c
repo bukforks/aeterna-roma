@@ -3,8 +3,9 @@
  * interlocked operations, condition variables, slim locks, interlocked singly linked lists, events, mutexes,
  * semaphores and the waits on them.
  *
- * Not a translation unit of its own: live_main.c includes it among its KERNEL32 shims. The includer defines what
- * the shims use:
+ * Not a translation unit of its own: live_main.c includes it among its KERNEL32 shims, and
+ * test_live_sync.c includes it the same way to run these shims next to the Windows functions they stand for
+ * (scripts/lift/check_sync.py builds and runs that test). The includer defines what the shims use:
  *
  *   SHIM(n)                  the shim signature, uint32_t sh_<n>(lift_ctx *c, const uint32_t *a)
  *   GP, PTR, H, HANDLE32     guest address to host pointer, to pointer or NULL, to handle; handle to dword
@@ -221,14 +222,23 @@ SHIM(QueryDepthSList) { return rd32(a[0] + 4u) & 0xffffu; }
 
 SHIM(CreateEventA) { uint32_t r = HANDLE32(CreateEventA(NULL, (BOOL)a[1], (BOOL)a[2], PTR(a[3]))); LAST_ERROR(); return r; }
 SHIM(CreateEventW) { uint32_t r = HANDLE32(CreateEventW(NULL, (BOOL)a[1], (BOOL)a[2], PTR(a[3]))); LAST_ERROR(); return r; }
-SHIM(SetEvent) { return (uint32_t)SetEvent(H(a[0])); }
-SHIM(ResetEvent) { return (uint32_t)ResetEvent(H(a[0])); }
+/* These calls, and the waits below, set the caller's last error only when they fail (WAIT_FAILED for a wait): a
+ * wait that is satisfied, abandoned, interrupted by a queued call or timed out leaves it as it was, as on Windows.
+ * The host thread's own last error is whatever the runner's last host call left. */
+SHIM(SetEvent) { uint32_t r = (uint32_t)SetEvent(H(a[0])); if (r == 0u) { LAST_ERROR(); } return r; }
+SHIM(ResetEvent) { uint32_t r = (uint32_t)ResetEvent(H(a[0])); if (r == 0u) { LAST_ERROR(); } return r; }
 SHIM(CreateMutexA) { uint32_t r = HANDLE32(CreateMutexA(NULL, (BOOL)a[1], PTR(a[2]))); LAST_ERROR(); return r; }
 SHIM(CreateMutexW) { uint32_t r = HANDLE32(CreateMutexW(NULL, (BOOL)a[1], PTR(a[2]))); LAST_ERROR(); return r; }
-SHIM(ReleaseMutex) { return (uint32_t)ReleaseMutex(H(a[0])); }
+SHIM(ReleaseMutex) { uint32_t r = (uint32_t)ReleaseMutex(H(a[0])); if (r == 0u) { LAST_ERROR(); } return r; }
 SHIM(CreateSemaphoreA) { uint32_t r = HANDLE32(CreateSemaphoreA(NULL, (LONG)a[1], (LONG)a[2], PTR(a[3]))); LAST_ERROR(); return r; }
 SHIM(CreateSemaphoreW) { uint32_t r = HANDLE32(CreateSemaphoreW(NULL, (LONG)a[1], (LONG)a[2], PTR(a[3]))); LAST_ERROR(); return r; }
-SHIM(ReleaseSemaphore) { return (uint32_t)ReleaseSemaphore(H(a[0]), (LONG)a[1], PTR(a[2])); }
+SHIM(ReleaseSemaphore) {
+    uint32_t r = (uint32_t)ReleaseSemaphore(H(a[0]), (LONG)a[1], PTR(a[2]));
+    if (r == 0u) {
+        LAST_ERROR();
+    }
+    return r;
+}
 SHIM(WaitForSingleObjectEx) {
     if (g_stop_event != NULL) {
         HANDLE hh[2] = {H(a[0]), g_stop_event};
@@ -236,12 +246,16 @@ SHIM(WaitForSingleObjectEx) {
         if (r == WAIT_OBJECT_0 + 1u) {
             return WAIT_FAILED;
         }
-        LAST_ERROR();
+        if (r == WAIT_FAILED) {
+            LAST_ERROR();
+        }
         return r;
     }
     {
         uint32_t r = WaitForSingleObjectEx(H(a[0]), a[1], (BOOL)a[2]);
-        LAST_ERROR();
+        if (r == WAIT_FAILED) {
+            LAST_ERROR();
+        }
         return r;
     }
 }
@@ -265,10 +279,14 @@ SHIM(WaitForMultipleObjectsEx) {
         if (r == WAIT_OBJECT_0 + n) {
             return WAIT_FAILED;
         }
-        LAST_ERROR();
+        if (r == WAIT_FAILED) {
+            LAST_ERROR();
+        }
         return r;
     }
     {
+        /* Waits for all, and for any of 64, have no room for the stop event: slices, then one look at the
+         * objects once the time is up, so a wait of 0 ms tests them as Windows does. */
         ULONGLONG deadline = a[3] == INFINITE ? ~0ull : GetTickCount64() + a[3];
         for (;;) {
             DWORD slice = 50u;
@@ -278,15 +296,16 @@ SHIM(WaitForMultipleObjectsEx) {
             if (a[3] != INFINITE) {
                 ULONGLONG t = GetTickCount64();
                 if (t >= deadline) {
-                    return WAIT_TIMEOUT;
-                }
-                if (deadline - t < slice) {
+                    slice = 0u;
+                } else if (deadline - t < slice) {
                     slice = (DWORD)(deadline - t);
                 }
             }
             r = WaitForMultipleObjectsEx(n, handles, (BOOL)a[2], slice, (BOOL)a[4]);
-            if (r != WAIT_TIMEOUT) {
-                LAST_ERROR();
+            if (r != WAIT_TIMEOUT || slice == 0u) {
+                if (r == WAIT_FAILED) {
+                    LAST_ERROR();
+                }
                 return r;
             }
         }

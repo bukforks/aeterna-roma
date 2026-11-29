@@ -1629,7 +1629,7 @@ SHIM(DuplicateHandle) {
     return (uint32_t)ok;
 }
 /* Thread-local slots, critical sections, interlocked operations, condition variables, slim locks, interlocked
- * lists, events, mutexes, semaphores and waits. */
+ * lists, events, mutexes, semaphores and waits (test_live_sync.c holds them against Windows). */
 #include "live_sync.c"
 
 /* ---- guest threads ------------------------------------------------------------------------------ */
