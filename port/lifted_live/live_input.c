@@ -392,3 +392,63 @@ static int inp_vk_down(const inp_state *s, int vk) {
     }
     return 0;
 }
+
+/* THE WINDOW IN FRONT. The game asks for the foreground itself: right after it shows its window (ShowWindow(SW_SHOW),
+ * 0x100e9f7c) it calls 0x10115080, which is SetFocus and BringWindowToTop of the window (0x10115086, 0x1011508f); it
+ * imports no SetForegroundWindow. Windows lets a program take the foreground only on the conditions
+ * SetForegroundWindow's documentation lists: among them, that it was started by the foreground program or given the
+ * right by it (AllowSetForegroundWindow), that it had the last input, or that no window has the foreground. A
+ * program started from a console that is not the foreground window has none of them, so the game's window stays
+ * behind the foreground one, is not activated, and the game is sent no WM_ACTIVATEAPP or WM_ACTIVATE.
+ * inp_bring_to_front asks once more, with SetForegroundWindow, when the window is not the foreground one, and says
+ * what Windows did. It changes nothing Windows would not allow: a refused call leaves the foreground where it was. */
+typedef struct inp_front {
+    int was_front; /* the window was the foreground one before */
+    int front;     /* it is after the attempt */
+    char cls[64];  /* else the class of the window that is ("" when no window is) */
+    char exe[64];  /* and the file name of that window's program ("" when it cannot be asked) */
+} inp_front;
+
+static void inp_bring_to_front(HWND hwnd, inp_front *f) {
+    HWND fg = GetForegroundWindow();
+    memset(f, 0, sizeof *f);
+    f->was_front = fg == hwnd;
+    if (!f->was_front) {
+        SetForegroundWindow(hwnd);
+        fg = GetForegroundWindow();
+    }
+    f->front = fg == hwnd;
+    if (!f->front && fg != NULL) {
+        DWORD pid = 0u, n = MAX_PATH;
+        char path[MAX_PATH];
+        HANDLE p;
+        GetClassNameA(fg, f->cls, (int)sizeof f->cls);
+        GetWindowThreadProcessId(fg, &pid);
+        p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if (p != NULL) {
+            if (QueryFullProcessImageNameA(p, 0u, path, &n)) {
+                const char *base = strrchr(path, '\\');
+                snprintf(f->exe, sizeof f->exe, "%s", base != NULL ? base + 1 : path);
+            }
+            CloseHandle(p);
+        }
+    }
+}
+
+/* The runner's line for it (after "window: "). */
+static void inp_front_text(const inp_front *f, char *out, size_t cap) {
+    if (f->was_front) {
+        snprintf(out, cap, "the game's window has the foreground");
+    } else if (f->front) {
+        snprintf(out, cap, "the game's window has the foreground (given by SetForegroundWindow after the game's own "
+                           "BringWindowToTop)");
+    } else if (f->cls[0] == '\0') {
+        snprintf(out, cap, "no window has the foreground and Windows did not give it to the game's window either");
+    } else {
+        snprintf(out, cap, "the foreground stays with a window of class \"%s\"%s%s: Windows refused the game's window "
+                           "the foreground (SetForegroundWindow), so it is not active; this live.exe may not take the "
+                           "foreground (it was not started from the foreground window, or its launcher did not pass "
+                           "it the right)",
+                 f->cls, f->exe[0] != '\0' ? " of " : "", f->exe);
+    }
+}

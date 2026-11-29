@@ -43,6 +43,7 @@
 
 #pragma comment(lib, "dbghelp.lib")
 #pragma comment(lib, "psapi.lib")
+#pragma comment(lib, "user32.lib")
 
 #define INTERVAL_MS 4u
 #define MIN_CYCLES 200000u
@@ -308,6 +309,7 @@ int main(int argc, char **argv) {
     if (!CreateProcessA(NULL, cmd, NULL, NULL, TRUE, 0u, NULL, NULL, &si, &pi)) {
         die("cannot start live.exe");
     }
+    AllowSetForegroundWindow(pi.dwProcessId); /* passes on the launcher's right to the foreground, if it gave one */
     g_proc = pi.hProcess;
     SymSetOptions(SYMOPT_DEFERRED_LOADS | SYMOPT_UNDNAME | SYMOPT_LOAD_LINES);
     SymInitialize(g_proc, NULL, FALSE);

@@ -116,6 +116,7 @@ static char g_screenshot_path[MAX_PATH] = "";
 static int g_log_d3d_fail = 0;
 static uint32_t g_profile_top = 0u;
 static volatile LONG64 g_present_count = 0;
+static volatile LONG64 g_present_occluded = 0; /* of them, answered DXGI_STATUS_OCCLUDED: the window's content not visible */
 static volatile LONG g_frame_limit_hit = 0;
 static uint64_t g_max_seconds = 0ull;    /* --max-seconds: wall-clock limit from the DLL entry call, 0 none */
 static volatile LONG g_time_limit_hit = 0;
@@ -3277,9 +3278,24 @@ SHIM(SetFocus) {
     HWND prev = SetFocus(H32(HWND, a[0]));
     (void)c; LAST_ERROR(); return (uint32_t)(uintptr_t)prev;
 }
+/* The game's first BringWindowToTop of its window is its own request for the foreground, right after it showed the
+ * window (live_input.c, THE WINDOW IN FRONT): when Windows did not give it, the runner asks once with
+ * SetForegroundWindow and prints what Windows did. */
+static volatile LONG g_front_asked;
 SHIM(BringWindowToTop) {
-    BOOL ok = BringWindowToTop(H32(HWND, a[0]));
-    (void)c; LAST_ERROR(); return (uint32_t)ok;
+    HWND hwnd = H32(HWND, a[0]);
+    BOOL ok = BringWindowToTop(hwnd);
+    DWORD err = GetLastError();
+    (void)c;
+    if (hwnd == g_main_hwnd && hwnd != NULL && _InterlockedExchange(&g_front_asked, 1) == 0) {
+        inp_front f;
+        char text[512];
+        inp_bring_to_front(hwnd, &f);
+        inp_front_text(&f, text, sizeof text);
+        printf("window: %s\n", text);
+    }
+    wr32(FS_BASE + TEB_LAST_ERROR, err);
+    return (uint32_t)ok;
 }
 SHIM(GetWindowThreadProcessId) {
     DWORD pid = 0u, tid = GetWindowThreadProcessId(H32(HWND, a[0]), a[1] != 0u ? &pid : NULL);
@@ -4727,6 +4743,9 @@ static int run(uint32_t ceil) {
             }
             if (im->is_present) {
                 LONGLONG n = _InterlockedIncrement64(&g_present_count);
+                if (c->r[LM_EAX] == 0x087a0001u) { /* DXGI_STATUS_OCCLUDED */
+                    _InterlockedIncrement64(&g_present_occluded);
+                }
                 if (g_max_frames != 0ull && (uint64_t)n >= g_max_frames) {
                     _InterlockedExchange(&g_frame_limit_hit, 1);
                     _InterlockedExchange(&g_stopping, 1);
@@ -5191,6 +5210,8 @@ static void report(int stopped) {
     printf("functions executed:           %u of %u\n", fns, g_core->n_fns);
     printf("distinct instructions reached: %llu of %llu\n", (unsigned long long)insns, (unsigned long long)total);
     printf("static imports with a shim:   %u of %u\n", shimmed, g_static_imports);
+    printf("frames presented:             %llu, %llu of them answered DXGI_STATUS_OCCLUDED (the window's content not "
+           "visible)\n", (unsigned long long)g_present_count, (unsigned long long)g_present_occluded);
     printf("guest heap:                   %llu allocations, %llu bytes live\n", (unsigned long long)g_heap_allocs,
            (unsigned long long)g_heap_live);
     printf("guest virtual memory:         %llu MiB reserved, %llu MiB committed\n", (unsigned long long)(g_vm_reserved >> 8),

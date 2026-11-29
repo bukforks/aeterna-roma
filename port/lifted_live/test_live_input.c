@@ -236,7 +236,34 @@ static void test_triggers(void) {
     CHECK(take(300u, &m) == WM_MOUSEMOVE);
 }
 
+/* inp_bring_to_front says what Windows did, whatever it did: whether this test may take the foreground depends on
+ * how it was started (see live_input.c), so the check is that the answer agrees with GetForegroundWindow and the
+ * window that holds the foreground. The window is never shown, so the test puts nothing on the screen. */
+static void test_front(void) {
+    inp_front f;
+    char text[512], cls[64] = "";
+    HWND fg, w = CreateWindowExA(0, "STATIC", "test_live_input", WS_POPUP, 0, 0, 1, 1, NULL, NULL, NULL, NULL);
+    CHECK(w != NULL);
+    if (w == NULL) return;
+    inp_bring_to_front(w, &f);
+    fg = GetForegroundWindow();
+    CHECK(f.front == (fg == w));
+    CHECK(!f.was_front);
+    if (fg != NULL && fg != w) GetClassNameA(fg, cls, (int)sizeof cls);
+    CHECK(strcmp(f.cls, cls) == 0);
+    inp_front_text(&f, text, sizeof text);
+    CHECK(strstr(text, f.front ? "has the foreground" : fg != NULL ? "Windows refused" : "no window") != NULL);
+    CHECK(f.front || fg == NULL || strstr(text, cls) != NULL);
+    printf("test_live_input: front: %s\n", text);
+    if (f.front) {
+        inp_bring_to_front(w, &f); /* now it is: no second attempt */
+        CHECK(f.was_front && f.front);
+    }
+    DestroyWindow(w);
+}
+
 int main(void) {
+    test_front();
     test_parse();
     test_click();
     test_mouse();

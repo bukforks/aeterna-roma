@@ -1,6 +1,6 @@
 """A child's output in its log file as it is printed, so that a kill or a hang leaves the log whole up to the last line.
 
-    code, out, err = run_log.run(command, log, cwd=..., env=..., timeout=...)
+    code, out, err = run_log.run(command, log, cwd=..., env=..., timeout=..., started=..., times=...)
 
 The command's stdout and stderr each go to a pipe of their own; every line is written to the log the moment it comes,
 the two streams in the order their lines come, and flushed. When the command ends, or is ended (timeout, Ctrl+C:
@@ -8,11 +8,20 @@ it and its children are killed and the exception goes on), the log is rewritten 
 stderr: the form the run logs had when they were written only at the end (scripts/lift/compare_rungs.py reads the
 game's messages, which live.exe prints to stderr, as the text after its stdout). When the launcher itself is killed,
 the log stays as the lines came. Text is decoded as subprocess.run(text=True, errors="replace") decodes it.
+
+started, when given, is called with the Popen as soon as the command has been started (its output may be coming).
+times, when given, is a file that gets one line per line of output as it comes: the milliseconds since just before
+the command was started, "out" or "err", and the line (scripts/lift/profile_live.py lines its samples up by it).
+
+allow_foreground(pid) passes this launcher's right to take the foreground window on to a process it started
+(AllowSetForegroundWindow), and says whether Windows let it: see port/lifted_live/live_input.c, THE WINDOW IN FRONT.
 """
 from __future__ import annotations
 
+import ctypes
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 JOIN_SECONDS = 30  # after the command ends: a child of it that keeps the pipes open is not waited for longer
@@ -25,11 +34,25 @@ def kill_tree(proc: subprocess.Popen) -> None:
     proc.wait()
 
 
-def run(command, log: Path, *, cwd=None, env=None, timeout: float | None = None) -> tuple[int, str, str]:
+def allow_foreground(pid: int) -> str:
+    """AllowSetForegroundWindow(pid): Windows grants it only when this process may set the foreground window itself
+    (started from the foreground window, or it had the last input, ...). Returns the launcher's line saying which."""
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    if user32.AllowSetForegroundWindow(ctypes.c_uint32(pid)):
+        return f"launcher: passed process {pid} the right to take the foreground window (AllowSetForegroundWindow)"
+    return (f"launcher: could not pass process {pid} the right to take the foreground window (AllowSetForegroundWindow: "
+            f"Windows error {ctypes.get_last_error()}): this launcher may not set it either, so the game's window will "
+            f"stay behind the foreground one")
+
+
+def run(command, log: Path, *, cwd=None, env=None, timeout: float | None = None, started=None,
+        times: Path | None = None) -> tuple[int, str, str]:
     """Returns the exit code, stdout and stderr; raises subprocess.TimeoutExpired after the timeout, the log written."""
     parts: dict[str, list[str]] = {"out": [], "err": []}
     guard = threading.Lock()
     sink = open(log, "w", encoding="utf-8", newline="\n")
+    stamps = open(times, "w", encoding="utf-8", newline="\n") if times is not None else None
+    t0 = 0.0
 
     def pump(stream, key: str) -> None:
         for line in stream:
@@ -38,18 +61,26 @@ def run(command, log: Path, *, cwd=None, env=None, timeout: float | None = None)
                 if not sink.closed:
                     sink.write(line)
                     sink.flush()
+                if stamps is not None and not stamps.closed:
+                    stamps.write(f"{int((time.perf_counter() - t0) * 1000)}\t{key}\t{line.rstrip(chr(10))}\n")
+                    stamps.flush()
 
     try:
+        t0 = time.perf_counter()
         proc = subprocess.Popen([str(c) for c in command], cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True, errors="replace")
     except BaseException:
         sink.close()
+        if stamps is not None:
+            stamps.close()
         raise
     pumps = [threading.Thread(target=pump, args=(proc.stdout, "out"), daemon=True),
              threading.Thread(target=pump, args=(proc.stderr, "err"), daemon=True)]
     for thread in pumps:
         thread.start()
     try:
+        if started is not None:
+            started(proc)
         proc.wait(timeout=timeout)
     except BaseException:
         kill_tree(proc)
@@ -61,6 +92,8 @@ def run(command, log: Path, *, cwd=None, env=None, timeout: float | None = None)
                 stream.close()
         with guard:
             sink.close()
+            if stamps is not None:
+                stamps.close()
             out, err = "".join(parts["out"]), "".join(parts["err"])
         Path(log).write_text(out + err, encoding="utf-8", newline="\n")
     return proc.returncode, out, err

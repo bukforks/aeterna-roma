@@ -381,10 +381,12 @@ def stack_bytes_table() -> Path:
 
 
 def run_live(extra_args) -> tuple[int, str]:
-    """last_run.txt grows as live.exe prints (run_log.py) and is stdout then stderr once it ends."""
+    """last_run.txt grows as live.exe prints (run_log.py) and is stdout then stderr once it ends. live.exe is passed
+    this launcher's right to take the foreground window, when it has one (run_log.allow_foreground)."""
     with live_lock.acquire("live.exe (build_live.py --run)"):
         code, out, err = run_log.run([OUT / "live.exe", "--image", OUT / "image.bin", "--game-dir", IMAGE_PATH.parent,
-                                      "--profile", OUT / "profile", *extra_args], OUT / "last_run.txt")
+                                      "--profile", OUT / "profile", *extra_args], OUT / "last_run.txt",
+                                     started=lambda proc: print(run_log.allow_foreground(proc.pid), flush=True))
     return code, out + err
 
 

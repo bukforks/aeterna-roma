@@ -124,6 +124,43 @@ class RunLogTest(unittest.TestCase):
         self.assertFalse(alive(pid))
         self.assertEqual(text, "\n".join([str(pid), *OUT_LINES]) + "\n" + ERR_LINE + "\n")
 
+    def test_started_gets_the_child_and_times_stamp_each_line(self):
+        """started is called with the child's Popen while it runs (build_live.py passes it the foreground right then);
+        times gets every line of both streams with the milliseconds since the start, in the order they came."""
+        seen = []
+        times = self.tmp / "line_times.tsv"
+        t0 = time.perf_counter()
+        code, out, err = run_log.run([*self.child, "1"], self.log, times=times,
+                                     started=lambda proc: seen.append((proc.pid, proc.poll())))
+        took = int((time.perf_counter() - t0) * 1000)
+        self.assertEqual(code, 0)
+        self.assertEqual(seen, [(int(out.splitlines()[0]), None)])  # the child's own pid, not yet ended
+        rows = [line.split("\t", 2) for line in times.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(sorted((stream, line) for _, stream, line in rows),
+                         sorted([("out", line) for line in out.splitlines()] + [("err", ERR_LINE)]))
+        stamps = [int(ms) for ms, _, _ in rows]
+        self.assertEqual(stamps, sorted(stamps))
+        self.assertTrue(all(0 <= ms <= took for ms in stamps))
+        done = next(int(ms) for ms, _, line in rows if line == "done")
+        ready = next(int(ms) for ms, _, line in rows if line == "ready")
+        self.assertGreaterEqual(done - ready, 900)  # CHILD sleeps 1 s between them
+
+    def test_allow_foreground_says_what_windows_did(self):
+        """allow_foreground's line follows AllowSetForegroundWindow's result, whichever it is where the test runs: a
+        launcher may pass the right only when it may set the foreground window itself."""
+        child = subprocess.Popen([*self.child, "5"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(run_log.kill_tree, child)
+        with mock.patch("ctypes.WinDLL") as dll, mock.patch("ctypes.get_last_error", return_value=5):
+            dll.return_value.AllowSetForegroundWindow.return_value = 0
+            refused = run_log.allow_foreground(child.pid)
+            dll.return_value.AllowSetForegroundWindow.return_value = 1
+            granted = run_log.allow_foreground(child.pid)
+        self.assertIn("could not pass", refused)
+        self.assertIn("error 5", refused)
+        self.assertIn(f"passed process {child.pid} the right", granted)
+        line = run_log.allow_foreground(child.pid)  # the real call
+        self.assertTrue(line.startswith("launcher: ") and str(child.pid) in line)
+
 
 class RunnerOutputTest(unittest.TestCase):
     def test_live_exe_stdout_is_unbuffered_before_it_prints(self):
