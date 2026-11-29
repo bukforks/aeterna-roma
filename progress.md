@@ -2439,9 +2439,9 @@ callees.
   (`clean_eng=0`, `clean_crt=0`, `noret_or_thunk=0` across **1,646** functions;
   Lua Layers 75–78 and advice bridge Layer 79 remain in Partition 9).
 
-### Layer 75: `0x10f43cb0..0x10f4df10` Lua 5.1.4 core leaf helpers (`lua_core_leaf_ops`, Partition 9)
+### Layer 75: `0x10f43cb0..0x10f4df10` Lua 5.1 core leaf helpers (`lua_core_leaf_ops`, Partition 9)
 
-- Extended Partition 9 (`extending_layer74_batched_p9`) with **39** Lua 5.1.4 core leaf helpers closing debug/introspection, bytecode `symbexec`, GC mark/barrier/weak-table helpers, hash table lookups, and `TValue`/`TString` utilities across **1,685** functions (`0` open direct CALL edges, `2` open direct jump edges: `0x11695e3c` non-proc tail and `0x10cb6520`):
+- Extended Partition 9 (`extending_layer74_batched_p9`) with **39** Lua 5.1 core leaf helpers closing debug/introspection, bytecode `symbexec`, GC mark/barrier/weak-table helpers, hash table lookups, and `TValue`/`TString` utilities across **1,685** functions (`0` open direct CALL edges, `2` open direct jump edges: `0x11695e3c` non-proc tail and `0x10cb6520`):
   - `0x10f43cb0..0x10f46670`: `luaA_pushobject`, `luaO_chunkid`, `luaO_fb2int`, `luaO_log2` (`0x11846c30[256]`), `luaO_rawequalObj`, `luaO_str2d`.
   - `0x10f46c40..0x10f48c90`: `preinit_state`, `auxgetinfo`, `checkArgMode`, `currentline`, `currentpc`, `findlocal`, `getobjname`, `kname`, `lua_getlocal`, `lua_getstack`, `symbexec` (`0x11847350[38]`), `luaD_rawrunprotected`, `luaF_getlocalname`.
   - `0x10f490a0..0x10f4df10`: `cleartable`, `luaC_barrierback`, `luaC_barrierf`, `luaC_link`, `luaC_linkupval`, `markmt`, `markroot`, `reallymarkobject`, `traverseclosure`, `traversetable`, `luaH_get`/`getn`/`getnum`/`getstr`/`mainposition`, `get_compTM`, `l_strcmp`, `luaV_tonumber`, `luaT_gettm`, `luaT_gettmbyobj`.
@@ -2455,9 +2455,9 @@ callees.
   (`clean_eng=0`, `clean_crt=0`, `noret_or_thunk=0` across **1,685** functions;
   Lua Layers 76–78 and advice bridge Layer 79 remain in Partition 9).
 
-### Layer 76: `0x10f43c00..0x112c0df0` Lua 5.1.4 C stack API & type-name helpers (`lua_stack_api_ops`, Partition 9)
+### Layer 76: `0x10f43c00..0x112c0df0` Lua 5.1 C stack API & type-name helpers (`lua_stack_api_ops`, Partition 9)
 
-- Extended Partition 9 (`extending_layer75_batched_p9`) with **24** Lua 5.1.4 stack/push/to/raw/env/metatable API routines and binding `Pointer<%s>` string helpers across **1,709** functions (`0` open direct CALL edges, `2` open direct jump edges: `0x11695e3c` non-proc tail and `0x10cb6520`):
+- Extended Partition 9 (`extending_layer75_batched_p9`) with **24** Lua 5.1 stack/push/to/raw/env/metatable API routines and binding `Pointer<%s>` string helpers across **1,709** functions (`0` open direct CALL edges, `2` open direct jump edges: `0x11695e3c` non-proc tail and `0x10cb6520`):
   - `0x10f43c00..0x10f44f10`: `index2adr`, `lua_getmetatable`, `lua_gettop`, `lua_getupvalue`, `lua_insert`, `lua_isuserdata`, `lua_pushboolean`, `lua_pushlightuserdata`, `lua_pushnil`, `lua_pushvalue`, `lua_rawget`, `lua_rawgeti`, `lua_remove`, `lua_setfenv`, `lua_setmetatable`, `lua_settop`, `lua_toboolean`, `lua_tointeger`, `lua_tonumber`, `lua_touserdata`, `lua_type`, `lua_typename`.
   - `0x112a5480`, `0x112c0df0`: Lua 3-arg string format helper and unqualified `Pointer<%s>` RTTI formatter.
 - Extended [contracts.json](port/recovered_types/contracts.json) to **1,709** functions,
@@ -2470,14 +2470,14 @@ callees.
   (`clean_eng=0`, `clean_crt=0`, `noret_or_thunk=0` across **1,709** functions;
   Lua Layers 77–78 and advice bridge Layer 79 remain in Partition 9).
 
-### Partition 9 Layer 77: Lua 5.1.4 VM/GC/table core SCC (`lua_vm_gc_table_ops`, 54 functions -> 1,763 total)
+### Partition 9 Layer 77: Lua 5.1 VM/GC/table core SCC (`lua_vm_gc_table_ops`, 54 functions -> 1,763 total)
 
-- **Scope & Closure**: Added [lua_vm_gc_table_ops.h](port/recovered_types/lua_vm_gc_table_ops.h), [lua_vm_gc_table_ops.c](port/recovered_types/lua_vm_gc_table_ops.c), and [test_lua_vm_gc_table_ops.c](port/recovered_types/test_lua_vm_gc_table_ops.c) covering the **54-function** Lua 5.1.4 VM, incremental GC, table, closure/upvalue, protected call, debug/error, parser/undump/dump, and `luaV_execute` (`0x10f4c0f0`, 6,580 B) SCC (`0x10f462b0..0x10f4e0d0`), plus **30** non-overlapping PE globals and **9** instruction witnesses (`1,763` functions, `1,000` globals, `85` vtables, `1,560` witnesses, `11,072` whole-binary globals; `286` Partition 9 records / `2,661` cumulative REA records; `0` open direct CALL edges, `2` open direct jump edges: `0x11695ee2 -> 0x11695e3c`, `0x10cb0440 -> 0x10cb6520`).
+- **Scope & Closure**: Added [lua_vm_gc_table_ops.h](port/recovered_types/lua_vm_gc_table_ops.h), [lua_vm_gc_table_ops.c](port/recovered_types/lua_vm_gc_table_ops.c), and [test_lua_vm_gc_table_ops.c](port/recovered_types/test_lua_vm_gc_table_ops.c) covering the **54-function** Lua 5.1 VM, incremental GC, table, closure/upvalue, protected call, debug/error, parser/undump/dump, and `luaV_execute` (`0x10f4c0f0`, 6,580 B) SCC (`0x10f462b0..0x10f4e0d0`), plus **30** non-overlapping PE globals and **9** instruction witnesses (`1,763` functions, `1,000` globals, `85` vtables, `1,560` witnesses, `11,072` whole-binary globals; `286` Partition 9 records / `2,661` cumulative REA records; `0` open direct CALL edges, `2` open direct jump edges: `0x11695ee2 -> 0x11695e3c`, `0x10cb0440 -> 0x10cb6520`).
 - **Verification**: Passed **134/134** native CTest suites (`/W4 /WX /analyze` and ASan), **118** contract tests, whole-binary contract validation (**11,072** globals), and **981** clean-public Python tests (**348** skipped) on Python 3.14 & 3.15 (`Lua` Layer 78 and advice bridge Layer 79 remain in Partition 9).
 
-### Partition 9 Layer 78: Lua 5.1.4 auxlib, public API, state lifecycle & stringlib (`lua_auxlib_state_ops`, 36 functions -> 1,799 total)
+### Partition 9 Layer 78: Lua 5.1 auxlib, public API, state lifecycle & stringlib (`lua_auxlib_state_ops`, 36 functions -> 1,799 total)
 
-- **Scope & Closure**: Locked `rome2_lua_lg_32` (`0x148` bytes) in [guest32_layouts.h](port/recovered_types/guest32_layouts.h) and added [lua_auxlib_state_ops.h](port/recovered_types/lua_auxlib_state_ops.h), [lua_auxlib_state_ops.c](port/recovered_types/lua_auxlib_state_ops.c), and [test_lua_auxlib_state_ops.c](port/recovered_types/test_lua_auxlib_state_ops.c) covering **36** routines across Lua 5.1.4 public C API, `luaL_findtable`/`newmetatable`/`ref`/`register`/`error`, `lua_newstate`/`close_state`, `luaD_pcall`, `luaC_freeall`, `luaS_newudata`, `luaV_tostring`, and `luaL_openlibs` (`0x10f43cd0..0x116cfa80`), plus **5** `.rdata` globals and **4** instruction witnesses (`1,799` functions, `1,005` globals, `85` vtables, `1,564` witnesses, `11,077` whole-binary globals; `327` Partition 9 records / `2,702` cumulative REA records; `0` open direct CALL edges, `2` open direct jump edges: `0x11695ee2 -> 0x11695e3c`, `0x10cb0440 -> 0x10cb6520`).
+- **Scope & Closure**: Locked `rome2_lua_lg_32` (`0x148` bytes) in [guest32_layouts.h](port/recovered_types/guest32_layouts.h) and added [lua_auxlib_state_ops.h](port/recovered_types/lua_auxlib_state_ops.h), [lua_auxlib_state_ops.c](port/recovered_types/lua_auxlib_state_ops.c), and [test_lua_auxlib_state_ops.c](port/recovered_types/test_lua_auxlib_state_ops.c) covering **36** routines across Lua 5.1 public C API, `luaL_findtable`/`newmetatable`/`ref`/`register`/`error`, `lua_newstate`/`close_state`, `luaD_pcall`, `luaC_freeall`, `luaS_newudata`, `luaV_tostring`, and `luaL_openlibs` (`0x10f43cd0..0x116cfa80`), plus **5** `.rdata` globals and **4** instruction witnesses (`1,799` functions, `1,005` globals, `85` vtables, `1,564` witnesses, `11,077` whole-binary globals; `327` Partition 9 records / `2,702` cumulative REA records; `0` open direct CALL edges, `2` open direct jump edges: `0x11695ee2 -> 0x11695e3c`, `0x10cb0440 -> 0x10cb6520`).
 - **Verification**: Passed **135/135** native CTest suites (`/W4 /WX /analyze` and ASan), **119** contract tests, whole-binary contract validation (**11,077** globals), and **982** clean-public Python tests (**349** skipped) on Python 3.14 & 3.15 (advice bridge Layer 79 remains to seal Partition 9).
 
 ### Partition 9 Layer 79 (Sealed): Empire Lua script bridge & advice dispatch (`startup_advice_script_bridge_ops`, 14 functions -> 1,813 total)
