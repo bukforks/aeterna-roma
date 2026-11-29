@@ -600,9 +600,14 @@ jumps are `goto` and indirect transfers re-enter the dispatch. Requirements:
 
 The runtime builds without `/guard:cf` (thunks are called through data
 pointers) and is not part of the handwritten test graph. Test with
-`python scripts/lift/selftest_lift.py` (hand-encoded snippets against expected
-results, then the whole inventory lifted and a sample of it built and run when
-the game image is present).
+`python scripts/lift/selftest_lift.py`. Its stages: `flags` runs every integer
+flag helper against the real instruction on the host CPU; `vectors` lifts and
+runs 6,000 random register-only instructions, and every SETcc, CMOVcc and Jcc
+under every combination of the flags it can read (1,536 more), against the
+same bytes executed on the host; `synthetic` runs hand-encoded snippets against
+expected terminals, registers, memory, events, coverage and step counts;
+`real` lifts the whole inventory and builds and runs a sample of it when the
+game image is present.
 
 ## Driver and ledger
 
@@ -709,6 +714,19 @@ order, overlapping dwords, an image page (and that the next trial sees the
 image again), the stack, the three registers and the `ST(0)` parts of a call
 stub, the registers of stubbed instructions, initial `XMM` and x87 values,
 the flags, and the five kinds of refused memory override.
+Its last stage, `canary`, is the positive control of the comparison itself. It
+runs `batch_verify.verify_batch` on a small synthetic image, and again with
+the reference on a copy of that image in which five functions differ by one
+byte from the bytes that were lifted. The first run must verify them. The
+second must report exactly those five as mismatches: one through a register of
+the terminal record, one through a register at a call event, one through a
+byte of changed memory, one through the fault address, and one whose step-mode
+re-run stops at its budget before the difference and so must clear nothing. A
+function whose trials the lifted side gives up must be `uncomparable` in both
+runs. Two more functions differ in something the record does not hold (a
+status flag at a call, and memory that only a callee could read); they come
+out `verified`, which pins the two model gaps described under "What the
+differential test does not see".
 `scripts/test_lift_driver.py` covers the comparison and status rules, the
 choice of extra trials and the text forms of trials and overrides.
 
@@ -857,3 +875,200 @@ pointer loaded from one 170,211), which no seed changes because image data is
 the same in every trial; then a field read through a loaded pointer
 (282,243), a stack local (258,785) and a call stub's result or a field of it
 (255,819). Those are what input overrides are for.
+
+## Mutation audit
+
+`scripts/lift/mutation_audit.py` measures what these tests would notice by
+breaking the tools on purpose. A mutant is one small semantic change to a tool
+source, of the kind a wrong translation rule would be (not a crash):
+`(file, exact old text, new text)`. There are 85: 38 in the lifter
+(`ops/*.py` 36, `lifter.py` 1, `meta.py` 1), 42 in the runtime (`lift_rt.c`
+38, `lift_rt.h` 4) and 5 in the comparison (`batch_verify.py`).
+`mutation_audit.py list` prints them and checks that every old text occurs
+exactly once.
+
+`mutation_audit.py run` takes one mutant at a time: apply it, check that the
+source still builds, run the layers, record, restore. The restore is in the
+exit path of a context manager, a journal under `generated/lifted/mutation/`
+lets the next start undo a mutant that a killed process left applied, and
+after every mutant `git diff --quiet HEAD` over the tool sources must hold or
+the run stops. Objects and bytecode built from a mutated source are removed on
+both edges, and `driver.py clean` runs after every mutant.
+
+| Layer | What runs |
+| --- | --- |
+| unit | `scripts/test_lift_driver.py` |
+| gate | `scripts/test_lift_ledger.py`. It fails for every mutant, because the committed ledger names the source hashes. That detects a change, not an error, so it is recorded but never counted as a kill |
+| flags, vectors, synthetic | the stages of `selftest_lift.py --no-real` |
+| real | the `real` stage, only for a mutant the stages above and `selftest_e2e.py` let through (it has no expected values: two runs must agree and no trial may be a harness failure) |
+| e2e | `selftest_e2e.py`: `events`, `core`, `fp`, `kinds`, `canary` |
+| sample | `driver.py run --smallest 4000 --stride 3000 --workers 8`: 6,844 functions, all `verified` with the unmutated tools |
+| targeted | when fewer than 40 sampled functions contain the mutated form: the same driver run over up to 400 functions of the whole inventory that contain it, and over the same list with the unmutated tools |
+
+For every mutant the audit also determines which instructions carry the
+mutated form. For a lifter mutant these are the instructions whose generated C
+(with the bytes of the thunks it names) differs between the unmutated and the
+mutated lifter, narrowed by a pattern where the change is wider than the
+error. For a runtime mutant they are the instructions whose generated C
+matches a pattern given with the mutant, usually the call of the changed
+helper. With the coverage bitmaps of the unmutated run this gives, per mutant,
+the functions that *contain* the form, those in which a matching trial
+*executes* it, and those that *detect* the mutant (leave `verified`).
+
+### Result
+
+Measured on the tools of commit `1175b42`, 2026-11-25, reference CPU as in
+`port/lifted/manifest.json`. "First pass" is the self-tests as they were
+before the audit.
+
+@@FAMILIES@@
+
+- First pass: 70 of 85 mutants fail at least one self-test (`unit` 2,
+  `flags` 24, `vectors` 40, `synthetic` 35, `e2e:events` 13, `e2e:core` 28,
+  `e2e:fp` 11, `e2e:kinds` 4; a mutant can fail several). The `real` stage ran
+  for the 17 mutants that passed every other stage of both self-tests and
+  failed for none of them. The gate tripped for all 85.
+- Of the 80 mutants that change a translation, 63 are noticed by at least one
+  function of the sample or of the targeted run. The 5 comparison mutants
+  cannot be: a weaker comparison shows only as fewer mismatches.
+- 55 mutants are caught by self-tests and driver, 15 by self-tests alone, 8 by
+  the driver alone, and 7 by nothing.
+- With the cases added by the audit (below), all 85 fail at least one
+  self-test.
+
+Of the sampled functions that contain a mutated form, how many detect the
+mutant? Over the 69 mutants whose form occurs in a sampled function:
+
+| Set | function-mutant pairs that contain the form | a matching trial executes it | detect | detect, of those that execute |
+| --- | --- | --- | --- | --- |
+| whole sample | 39,684 | 34,880 (87.9%) | 11,717 (29.5%) | 11,713 of 34,880 (33.6%) |
+| stride part (3,000 functions) | 35,168 | 30,364 (86.3%) | 11,551 (32.8%) | 11,547 of 30,364 (38.0%) |
+| targeted runs (34 mutants) | 6,737 | 3,782 (56.1%) | 1,570 (23.3%) | 1,569 of 3,782 (41.5%) |
+
+Per mutant the detecting fraction of the sample has median 21.6% and mean
+30.0%, and for 18 of the 69 mutants no sampled function detects it. The
+fraction depends on what the error changes: a wrong address, stack slot or
+call record is seen by most functions that execute it (operands 61.8%,
+call/stub 64.3%), a wrong flag almost never (arith/flags 2.5%), because most
+flag results are written again before anything reads them.
+
+@@MATRIX@@
+
+Columns: the stages that fail in the first pass and with the added cases;
+`detect / contain (execute)` for the sample, its stride part and the targeted
+run; the functions of the whole image that carry the form.
+
+### What no self-test noticed, and what was added
+
+Fifteen mutants passed every self-test in the first pass. Each is a missing
+case, and each now has one; the new cases pass on the unmutated tools and
+against the reference (`selftest_lift.py` 46,436 checks, `selftest_e2e.py`
+2,274 checks, 0 failures).
+
+@@NOTES@@
+
+Eight of the fifteen were noticed by the driver (in 1 to 443 functions).
+Seven were noticed by nothing:
+
+- `cmov_reads_when_taken`, `fld_qword_probe_4`, `movs_ignores_df`: the error
+  needs a machine state that the trials' inputs did not produce in any of the
+  400 targeted functions (a false condition with an unreadable source; an
+  operand that starts on a valid page and ends on an invalid one; a `movs`
+  with DF set, where DF is clear at every entry and three functions of the
+  image set it).
+- `popfd_id_bit_fixed`: the image has no `popfd`, so the helper is reachable
+  only from a self-test.
+- `step_compare_ref_with_ref`, `fast_compare_ref_with_ref`,
+  `step_budget_end_not_recognised`: `verify_batch` had unit tests for
+  `compare` and `classify` but nothing ran it on a wrong translation.
+
+### What the differential test does not see
+
+The mutants that only self-tests catch show where a `verified` status says
+less than it seems to. None of this is changed here; the first three items
+are recommendations.
+
+1. **Trials the lifted side gives up.** A trial the reference finished and
+   the lifted side ended with `LM_S_UNSUPPORTED`, `LM_S_HARNESS`,
+   `LM_S_BUDGET` or `LM_S_FOREIGN` is excluded, and the function keeps its
+   status on the other trials. A wrong translation that ends in a give-up is
+   therefore invisible as long as 8 trials avoid it.
+   `jmp_indirect_no_dispatch` makes the lifted code unable to follow any jump
+   table: of the 47 sampled functions with a jump-table jump (26 execute it)
+   all 47 stay `verified`, while 98 trials turn into `lift_unsupported`.
+   `div32_zero_check_missing` lets the runner crash on a zero divisor: 121
+   trials turn into `lift_harness`, and of the 113 sampled functions with a
+   `div r/m32` (49 execute it) 112 stay `verified` and one becomes
+   `uncomparable`; none is a mismatch. The unmutated run of the sample has no
+   `lift_unsupported` and no `lift_harness` trial, 157 `lift_foreign` trials
+   in 78 functions and 2 `lift_budget` trials in 2 functions. A later run
+   that leaves the translation alone (`step_budget_end_not_recognised`)
+   differs from it by 2 given-up trials, one of them `lift_unsupported`; the
+   reference timed out on 51 fewer trials in that run.
+   Recommended: a lifted-side `LM_S_HARNESS` on a trial the reference
+   finished counts as a mismatch. A lifted-side `LM_S_UNSUPPORTED` in a
+   function whose instructions were all translated counts as a mismatch
+   unless the trial changed the body or a step-mode re-run of the reference
+   shows the next instruction address is not an instruction start. Trials
+   given up for `LM_S_FOREIGN` or `LM_S_BUDGET` are confirmed by a step-mode
+   run of both sides up to the last step the lifted side completed, and the
+   ledger counts them per function. At the measured rates (no `lift_harness`
+   trial and at most one `lift_unsupported` trial among 109,568 fast trials)
+   the first two rules cost next to nothing on the unmutated tools.
+2. **Status flags at a function boundary** (model). The digest holds DF only,
+   and `EFLAGS` starts as `LM_EFLAGS_INIT` in every trial.
+   `mutation_audit.py boundary-flags` finds 23 functions that read a status
+   flag before writing it (ZF 23, CF 4, AF, PF and SF 1 each), entered by 74
+   direct calls and jumps in 50 functions, and 13 callees after whose return
+   a status flag is read, at 45 of 549,932 direct call sites. A wrong flag
+   left at such a call or return is in no record (`canary/unseen_flags`), and
+   the 23 functions only ever run with every status flag clear. This can
+   hide an error in up to 86 functions. Recommended: hash the six status
+   flags in call events whose target is one of the 23, and in the terminal
+   record of the 13, named in the job description; start those 23 with status
+   flags taken from the seed.
+3. **Memory at a call event** (model). Memory enters the digest once, when
+   the trial ends. A value stored before a call and replaced after it could
+   be read by the callee only (`canary/unseen_store`).
+   `mutation_audit.py overwritten-stores` counts such stores in address
+   order, with the operand's registers unwritten and the operand unread in
+   between: 4,276 stores in 2,829 functions (3.5% of the inventory); 2,423 of
+   those functions have one outside the stack frame (3,310 stores through a
+   register, 265 to an absolute address). Recommended: add the changed-memory
+   record, or a hash of it, to every call event; if a scan of the dirty pages
+   per call is too slow in the reference, hash the bytes the argument words
+   and ECX point to.
+4. **The job description is common to both sides.** `meta_pop_bytes_zero`
+   changes the call lines of 38,638 functions; 1,443 sampled functions have
+   such a line and none detects the change, because the reference and the
+   runner read callee stack bytes and float returns from the same job file.
+   Errors of `meta.py` are caught by the self-tests' hand-written
+   expectations only.
+5. **States the trials do not reach.** A fault address that differs only for
+   an access straddling the end of a valid page (`fault_addr_first_byte`: 0 of
+   6,283 functions), an x87 store that straddles a page
+   (`x87_store_not_committed`: 0 of 416), `bsr` of zero (0 of 23), a shift by
+   a zero count in CL (0 of 138), a negative `idiv` overflow (0 of 89). And
+   flags that nothing reads before they are written again: `inc_sets_cf` (0
+   of 621), `dec_sets_cf` (0 of 156), `logic_cf_not_cleared` (0 of 1,774),
+   `imul_flags_never_overflow` (0 of 124); in those functions the mutant is
+   equivalent to the correct rule. For both groups the `flags`, `vectors` and
+   `synthetic` stages are the only layer that tells the difference.
+6. **Instructions no matching trial executes.** In 12.1% of the sampled
+   function-mutant pairs, and in 43.9% of the targeted ones, the form is never
+   executed by a matching trial. The ledger's `insn_covered` says so per
+   function.
+
+Reproduce:
+
+```
+python scripts/lift/mutation_audit.py baseline
+python scripts/lift/mutation_audit.py run                                           # every layer: about 2 hours
+python scripts/lift/mutation_audit.py run --layers unit,lift,e2e --results after.json   # self-tests only: 11 minutes
+python scripts/lift/mutation_audit.py report --after after.json
+```
+
+Results are kept in `generated/lifted/mutation/` (`results.json`,
+`matrix.md`, `summary.json`). When a translation rule or a runtime helper
+changes, run the self-test layers of the audit and add a mutant for the new
+rule: a mutant that no self-test kills is a missing case.

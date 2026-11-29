@@ -21,16 +21,29 @@ Every fast trial also runs in step mode. At the end the test requires that
 each kind was actually seen in a trial that matched, so a suite that silently
 stopped exercising something fails instead of passing vacuously.
 
-A last stage runs the directed search (search.py, batch_verify.directed_search)
+A further stage runs the directed search (search.py, batch_verify.directed_search)
 on snippets no seed reaches in full: the search has to find input overrides
 that reach every instruction, find the same ones when it runs again, and the
 reference has to confirm every trial it found.
+The last stage, canary, runs the driver's own batch_verify.verify_batch on a
+small image twice: once as it is, and once with the reference given a copy of
+the image in which five functions differ by one byte from what was lifted.
+The first run must verify them, the second must report exactly those five as
+mismatches, each through a different part of the record, and a function whose
+trials the lifted side gives up must be "uncomparable" in both. One of the
+five runs longer than the step-mode re-run of a differing trial is given, so
+that re-run stops at its budget with equal states and must clear nothing.
+Two more functions differ in something the record does not hold, a status
+flag at a call and memory that only a callee could read; they come out
+verified, which pins the two gaps of the model that docs/lifted_tier.md
+describes.
 
 Everything is written under generated/lifted/selftest_e2e/.
 """
 from __future__ import annotations
 
 import collections
+import dataclasses
 import subprocess
 import sys
 from pathlib import Path
@@ -796,6 +809,170 @@ def run_search(c: Checker, ref_dbg: Path) -> dict:
     return dict(stats)
 
 
+# ---- canary: verify_batch must tell a wrong translation from a right one ----------------------
+
+# name -> (lines lifted, the same lines with one byte changed, what differs between the two)
+CANARY = {
+    "same": ("""
+        b8 2a 00 00 00              | mov eax, 0x2a
+        c3                          | ret
+    """, None, None),
+    "state": ("""
+        b8 2a 00 00 00              | mov eax, 0x2a
+        c3                          | ret
+    """, """
+        b8 2b 00 00 00              | mov eax, 0x2b
+        c3                          | ret
+    """, "a register of the terminal record"),
+    # The stub overwrites EAX, ECX and EDX, so only the call event carries the difference.
+    "event": ("""
+        b9 01 00 00 00              | mov ecx, 1
+        e8 {rel32:canary_callee}    | call {canary_callee}
+        c3                          | ret
+    """, """
+        b9 02 00 00 00              | mov ecx, 2
+        e8 {rel32:canary_callee}    | call {canary_callee}
+        c3                          | ret
+    """, "a register at a call event"),
+    "memory": ("""
+        c6 05 00 01 00 30 01        | mov byte ptr [0x30000100], 1
+        c3                          | ret
+    """, """
+        c6 05 00 01 00 30 02        | mov byte ptr [0x30000100], 2
+        c3                          | ret
+    """, "one byte of changed memory"),
+    "terminal": ("""
+        b8 00 00 00 70              | mov eax, 0x70000000
+        8b 00                       | mov eax, dword ptr [eax]
+        c3                          | ret
+    """, """
+        b8 04 00 00 70              | mov eax, 0x70000004
+        8b 00                       | mov eax, dword ptr [eax]
+        c3                          | ret
+    """, "the fault address"),
+    # The step-mode re-run of the differing fast trials stops at CANARY_CONFIRM_BUDGET, inside the
+    # loop, where both sides are still equal. A trial that stops at its budget clears nothing.
+    "long": ("""
+        b9 00 04 00 00              | mov ecx, 0x400
+        @L: 49                      | dec ecx
+        75 {rel8:@L}                | jne {@L}
+        b8 2a 00 00 00              | mov eax, 0x2a
+        c3                          | ret
+    """, """
+        b9 00 04 00 00              | mov ecx, 0x400
+        @L: 49                      | dec ecx
+        75 {rel8:@L}                | jne {@L}
+        b8 2b 00 00 00              | mov eax, 0x2b
+        c3                          | ret
+    """, "a register, after more steps than the step-mode re-run is given"),
+    # Shared user data: the reference reads it, the lifted side gives every trial up.
+    "given_up": ("""
+        a1 00 00 fe 7f              | mov eax, dword ptr [0x7ffe0000]
+        c3                          | ret
+    """, None, None),
+}
+CANARY_CONFIRM_BUDGET = 1000  # steps; "long" takes 2051
+
+# Differences the record does not hold (docs/lifted_tier.md, "What the differential test does not
+# see"): the reference runs bytes that differ from the lifted ones and every trial matches. These
+# two pin the model as it is. When the model starts to record what differs here, the function
+# turns into a mismatch and its entry moves up into CANARY.
+CANARY_UNSEEN = {
+    # CF differs at the call event and at the return; no register and no memory byte does.
+    "unseen_flags": ("""
+        f9                          | stc
+        e8 {rel32:canary_callee}    | call {canary_callee}
+        c3                          | ret
+    """, """
+        f8                          | clc
+        e8 {rel32:canary_callee}    | call {canary_callee}
+        c3                          | ret
+    """, "a status flag at a call event and at the return"),
+    # The first store is replaced after the call, so only the callee could have read it.
+    "unseen_store": ("""
+        c7 05 00 01 00 30 01 00 00 00   | mov dword ptr [0x30000100], 1
+        e8 {rel32:canary_callee}        | call {canary_callee}
+        c7 05 00 01 00 30 03 00 00 00   | mov dword ptr [0x30000100], 3
+        c3                              | ret
+    """, """
+        c7 05 00 01 00 30 02 00 00 00   | mov dword ptr [0x30000100], 2
+        e8 {rel32:canary_callee}        | call {canary_callee}
+        c7 05 00 01 00 30 03 00 00 00   | mov dword ptr [0x30000100], 3
+        c3                              | ret
+    """, "memory at a call event that is overwritten before the trial ends"),
+}
+
+
+def canary_image(altered: bool) -> sl.Synth:
+    synth = sl.Synth("canary_b" if altered else "canary_a")
+    synth.fn("canary_callee", "c3 | ret")
+    for name, (text, other, _) in {**CANARY, **CANARY_UNSEEN}.items():
+        synth.fn(name, other if altered and other else text)
+    return synth
+
+
+def run_canary(c: Checker) -> dict:
+    """verify_batch with the translation of one image and the reference on another."""
+    work = WORK / "canary"
+    work.mkdir(parents=True, exist_ok=True)
+    lifted, changed = canary_image(False), canary_image(True)
+    for synth in (lifted, changed):
+        synth.path = work / f"{synth.name}.bin"
+        synth.finish(c)
+    c.eq("canary: both images have the same layout", {n: (f.addr, f.size) for n, f in changed.fns.items()},
+         {n: (f.addr, f.size) for n, f in lifted.fns.items()})
+    names = {f.addr: n for n, f in lifted.fns.items()}
+    entries = sorted(names)
+    stats = collections.Counter()
+    saved = (bv.flat_image_path, build_batch.default_meta)
+    try:
+        for label, image in (("control", lifted), ("altered", changed)):
+            with lifted.installed() as meta_for:
+                build_batch.default_meta = meta_for
+                bv.flat_image_path = lambda image=image: image.path
+                params = dataclasses.replace(bv.Params(), confirm_budget=CANARY_CONFIRM_BUDGET)
+                result = bv.verify_batch(label, entries, work / label, params, "canary", "canary")
+            if not c.eq(f"canary {label}: verify_batch finished", result["error"], ""):
+                continue
+            rows = {names[int(row["address"], 16)]: row for row in result["functions"]}
+            for name, (_, other, what) in {**CANARY, **CANARY_UNSEEN}.items():
+                row = rows[name]
+                note = ""
+                if name == "given_up":
+                    want = "uncomparable"
+                elif label == "altered" and name in CANARY_UNSEEN:
+                    want, note = "verified", f" (known gap: {what} is not in the record)"
+                elif label == "altered" and other:
+                    want, note = "mismatch", f" ({what} differs)"
+                else:
+                    want = "verified"
+                c.eq(f"canary {label}/{name}: status{note}", row["status"], want)
+                stats[f"{label} {row['status']}"] += 1
+                if want == "verified":
+                    c.ok(f"canary {label}/{name}: every comparable trial matched",
+                         row["matched"] == row["trials"] >= bv.MIN_COMPARABLE)
+                elif want == "mismatch":
+                    c.eq(f"canary {label}/{name}: matched trials", row["matched"], 0)
+                    modes = {m["mode"] for m in row["mismatches"]}
+                    if name == "long":
+                        c.eq(f"canary {label}/{name}: the step-mode re-run stopped at its budget and cleared nothing",
+                             (modes, row["resolved_in_step"]), ({FAST}, 0))
+                    else:
+                        c.eq(f"canary {label}/{name}: the mismatch stands in both modes", modes, {FAST, STEP})
+                else:
+                    c.eq(f"canary {label}/{name}: comparable trials", row["trials"], 0)
+                    c.ok(f"canary {label}/{name}: the lifted side gave the trials up",
+                         row["excluded_fast"].get("lift_foreign", 0) >= bv.MIN_COMPARABLE)
+            # The reference ran the altered bytes and the runner the translation of the others.
+            if label == "altered" and rows["terminal"]["mismatches"]:
+                first = rows["terminal"]["mismatches"][0]
+                c.eq("canary altered/terminal: fault addresses (reference, lifted)",
+                     (first["ref"].split()[6], first["lift"].split()[6]), ("70000004", "70000000"))
+    finally:
+        bv.flat_image_path, build_batch.default_meta = saved
+    return dict(stats)
+
+
 def main() -> int:
     WORK.mkdir(parents=True, exist_ok=True)
     ref_dbg, _ = build_ref.build()
@@ -818,6 +995,10 @@ def main() -> int:
         c.ok(f"kind {kind} seen in a matching trial", seen[kind] > 0)
     print("  kinds seen in matching trials: " + ", ".join(f"{k} {seen[k]}" for k in sorted(seen)))
     c.report("kinds", since)
+    since = len(c.failures)
+    stats = run_canary(c)
+    print("  canary: " + ", ".join(f"{k} {v}" for k, v in sorted(stats.items())))
+    c.report("canary", since)
     print(f"{c.checks} checks, {len(c.failures)} failures")
     return 1 if c.failures else 0
 

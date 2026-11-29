@@ -11,14 +11,16 @@ No reference debugger is involved. The stages:
   vectors    random register-only instruction encodings are lifted, compiled
              and run; registers and flags must equal those of the same bytes
              executed on the host. This checks the lifter's operand decoding
-             and its use of the helpers end to end.
+             and its use of the helpers end to end. Every SETcc, CMOVcc and
+             Jcc is added under every combination of the flags it can read.
   synthetic  hand-encoded snippets in a synthetic image, with expected
              terminals, registers, memory bytes, call/stub events, coverage and
              step counts: fault atomicity, rep strings, x87/SIMD thunks, FS,
-             step mode, VEX-encoded instructions with the YMM upper halves,
-             x87 environment images. Every digest is recomputed from the
-             trace with the Python port of lift_model.h below. Encodings the
-             lifter must refuse are checked to come out as untranslated.
+             step mode, bodies in several ranges, VEX-encoded instructions
+             with the YMM upper halves, x87 environment images. Every digest
+             is recomputed from the trace with the Python port of
+             lift_model.h below. Encodings the lifter must refuse are checked
+             to come out as untranslated.
   real       a spread of functions of the game image, several seeds each:
              no harness failures, two identical runs; reports lifting and
              compile speed and, over the whole inventory, which instructions
@@ -303,6 +305,7 @@ class Fn:
             offset += size
         self.size = offset
         self.insn_addrs = [addr + off for off, _, _, _ in self.lines]
+        self.chunks: list[Fn] = []  # further ranges of this function
 
     def at(self, label: str) -> int:
         return self.labels[label]
@@ -344,12 +347,18 @@ class Synth:
         self.cursor = IMAGE_BASE + 0x1000
         self.data_cursor = IMAGE_BASE + size - 0x8000
         self.fns: dict[str, Fn] = {}
+        self.chunks: list[Fn] = []
         self.symbols: dict[str, int] = {}
         self.path = WORK / f"{name}.bin"
 
-    def fn(self, name: str, text: str, pop_bytes: int = 0, fp_ret: bool = False) -> Fn:
+    def fn(self, name: str, text: str, pop_bytes: int = 0, fp_ret: bool = False, chunk_of: Fn | None = None) -> Fn:
+        """A new function, or with chunk_of a further body range of that function."""
         f = Fn(name, self.cursor, text, pop_bytes, fp_ret)
-        self.fns[name] = f
+        if chunk_of is None:
+            self.fns[name] = f
+        else:
+            chunk_of.chunks.append(f)
+            self.chunks.append(f)
         self.symbols[name] = f.addr
         self.cursor = (f.addr + f.size + 16) & ~15  # at least one byte between bodies
         if self.cursor >= self.data_cursor:
@@ -369,7 +378,7 @@ class Synth:
     def finish(self, c: Checker) -> None:
         """Encodes every function, checks the encodings against capstone, writes the image."""
         md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_32)
-        for f in self.fns.values():
+        for f in [*self.fns.values(), *self.chunks]:
             code = f.encode(self.symbols.__getitem__)
             self.put(f.addr, code)
             got = [" ".join(f"{i.mnemonic} {i.op_str}".split()) for i in md.disasm(code, f.addr)]
@@ -383,7 +392,8 @@ class Synth:
         self.path.write_bytes(self.buf)
 
     def functions(self) -> tuple[Function, ...]:
-        return tuple(Function(addr=f.addr, name=f.name, ranges=((f.addr, f.addr + f.size),), sha256="",
+        return tuple(Function(addr=f.addr, name=f.name,
+                              ranges=tuple(sorted((g.addr, g.addr + g.size) for g in (f, *f.chunks))), sha256="",
                               pop_bytes=f.pop_bytes, fp_ret=f.fp_ret)
                      for f in sorted(self.fns.values(), key=lambda f: f.addr))
 
@@ -761,6 +771,25 @@ GENERATORS = (g_alu, g_alu, g_alu, g_test, g_group3, g_group3, g_incdec, g_shift
               g_imul, g_extend, g_mov, g_lea, g_cond, g_cond, g_bit, g_bit, g_exchange, g_single)
 
 
+def condition_vectors() -> list[tuple[bytes, list[int], int]]:
+    """Every condition code in SETcc, CMOVcc and Jcc under every combination of CF, PF, ZF, SF and OF.
+
+    The random vectors reach each of the 48 instructions only a few times, so
+    one wrong entry in a condition table could pass them by chance.
+    """
+    out = []
+    regs = [0x11111100, 0x22222222, 0x33333333, 0x44444444, 0x66666666, 0x77777777]
+    for cc in range(16):
+        for bits in range(32):
+            eflags = 0x202 | (bits & 1) | ((bits >> 1 & 1) << 2) | ((bits >> 2 & 1) << 6) | ((bits >> 3 & 1) << 7) \
+                | ((bits >> 4 & 1) << 11)
+            for code in (bytes((0x0F, 0x90 | cc, 0xC0)),         # setcc al
+                         bytes((0x0F, 0x40 | cc, 0xC1)),         # cmovcc eax, ecx
+                         bytes((0x70 | cc, 0x02, 0xB0, 0x01))):  # jcc over "mov al, 1"
+                out.append((code, regs, eflags))
+    return out
+
+
 def packed_flags(eflags: int) -> int:
     """EFLAGS image -> the LAHF/SETO form lift_flagtest --exec takes and prints."""
     return ((eflags & 0xD5) << 8) | ((eflags >> 11) & 1)
@@ -768,15 +797,18 @@ def packed_flags(eflags: int) -> int:
 
 def stage_vectors(c: Checker, args, report: dict) -> None:
     rng = random.Random(0x11F7)
-    synth = Synth("vectors", size=0x10000 + 0x60 * args.vectors + 0x10000)
-    vectors, trials = [], {}
+    plan = []
     for n in range(args.vectors):
         made = GENERATORS[n % len(GENERATORS)](rng)
         code, fix = made if isinstance(made, tuple) else (made, {})
         regs = [value(rng) for _ in range(6)]
         for index, v in fix.items():
             regs[index] = v
-        eflags = 0x202 | (rng.getrandbits(12) & STATUS_FLAGS)
+        plan.append((code, regs, 0x202 | (rng.getrandbits(12) & STATUS_FLAGS)))
+    plan += condition_vectors()
+    synth = Synth("vectors", size=0x10000 + 0x60 * len(plan) + 0x10000)
+    vectors, trials = [], {}
+    for n, (code, regs, eflags) in enumerate(plan):
         prologue = b"".join(bytes((0xB8 | r,)) + struct.pack("<I", v) for r, v in zip(R32, regs))
         prologue += b"\x68" + struct.pack("<I", eflags) + b"\x9d"                 # push imm32; popfd
         body = prologue + code + b"\x9c\x5d\xc3"                                  # pushfd; pop ebp; ret
@@ -1021,6 +1053,32 @@ def build_core_suite() -> Suite:
              mem={STACK_TOP - 4: le32(0x202), STACK_TOP - 8: le32(0xFFFFFFFF), STACK_TOP - 10: b"\x05\x00",
                   STACK_TOP: le32(0x11223344)})
 
+    # POPFD can set the ID flag (bit 21), and PUSHFD shows it.
+    f = s.fn("flags_id_bit", """
+        68 02 02 20 00          | push 0x200202
+        9d                      | popfd
+        9c                      | pushfd
+        58                      | pop eax
+        c3                      | ret
+    """)
+    s.expect(f, kind=T_LEAVE, a=SENTINEL, steps=5, df=0, regs={"eax": 0x200202, "esp": STACK_TOP + 4},
+             mem={STACK_TOP - 4: le32(0x200202)})
+
+    # push esp stores the value ESP had before the push, and an ESP-relative
+    # source is addressed with that value too.
+    f = s.fn("push_esp_forms", """
+        54                      | push esp
+        ff 34 24                | push dword ptr [esp]
+        ff 74 24 04             | push dword ptr [esp + 4]
+        58                      | pop eax
+        5b                      | pop ebx
+        59                      | pop ecx
+        c3                      | ret
+    """)
+    s.expect(f, kind=T_LEAVE, a=SENTINEL, steps=7,
+             regs={"eax": STACK_TOP, "ebx": STACK_TOP, "ecx": STACK_TOP, "esp": STACK_TOP + 4},
+             mem={STACK_TOP - 4: le32(STACK_TOP), STACK_TOP - 8: le32(STACK_TOP), STACK_TOP - 12: le32(STACK_TOP)})
+
     # ---- faults leave the pre-instruction state --------------------------------------
     f = s.fn("fault_rmw", """
         b8 01 00 00 00    | mov eax, 1
@@ -1073,6 +1131,15 @@ def build_core_suite() -> Suite:
     """)
     s.expect(f, kind=T_FAULT, a=f.at("@f"), b=0x70000000, steps=1, regs={"esp": 0x70000000})
 
+    # A conditional move reads its memory source whether or not it moves.
+    f = s.fn("fault_cmov_not_taken", """
+        31 c0             | xor eax, eax
+        bb 00 00 00 70    | mov ebx, 0x70000000
+        @f: 0f 45 03      | cmovne eax, dword ptr [ebx]
+        c3                | ret
+    """)
+    s.expect(f, kind=T_FAULT, a=f.at("@f"), b=0x70000000, steps=2, regs={"eax": 0})
+
     f = s.fn("foreign", """
         @f: a1 00 00 40 00    | mov eax, dword ptr [0x400000]
         c3                    | ret
@@ -1097,6 +1164,46 @@ def build_core_suite() -> Suite:
     s.expect(f, kind=T_FAULT, a=f.at("@f"), b=0x60000000, steps=5,
              regs={"ecx": 2, "esi": 0x60000000, "edi": 0x30000008},
              mem={0x30000000: le32(fill_dword(seed, 0x5FFFFFF8), fill_dword(seed, 0x5FFFFFFC))})
+
+    # A faulting store leaves ESI, EDI and ECX as they were before that iteration.
+    f = s.fn("rep_movs_store_fault", """
+        be 00 04 00 30    | mov esi, 0x30000400
+        bf f8 ff ff 5f    | mov edi, 0x5ffffff8
+        b9 04 00 00 00    | mov ecx, 4
+        @f: f3 a5         | rep movsd dword ptr es:[edi], dword ptr [esi]
+        c3                | ret
+    """)
+    s.expect(f, kind=T_FAULT, a=f.at("@f"), b=0x60000000, steps=5,
+             regs={"ecx": 2, "esi": 0x30000408, "edi": 0x60000000},
+             mem={0x5FFFFFF8: le32(fill_dword(seed, 0x30000400), fill_dword(seed, 0x30000404))})
+
+    f = s.fn("rep_movs_down", """
+        fd                | std
+        be 08 04 00 30    | mov esi, 0x30000408
+        bf 08 05 00 30    | mov edi, 0x30000508
+        b9 03 00 00 00    | mov ecx, 3
+        f3 a5             | rep movsd dword ptr es:[edi], dword ptr [esi]
+        a4                | movsb byte ptr es:[edi], byte ptr [esi]
+        c3                | ret
+    """)
+    s.expect(f, kind=T_LEAVE, a=SENTINEL, steps=9, df=1, regs={"esi": 0x300003FB, "edi": 0x300004FB, "ecx": 0},
+             mem={0x30000500: le32(*(fill_dword(seed, 0x30000400 + 4 * k) for k in range(3))),
+                  0x300004FC: le32(fill_dword(seed, 0x300003FC))[:1]})
+
+    f = s.fn("strings_down", """
+        fd                      | std
+        be 10 04 00 30          | mov esi, 0x30000410
+        bf 10 04 00 30          | mov edi, 0x30000410
+        ad                      | lodsd eax, dword ptr [esi]
+        af                      | scasd eax, dword ptr es:[edi]
+        a7                      | cmpsd dword ptr [esi], dword ptr es:[edi]
+        fc                      | cld
+        ab                      | stosd dword ptr es:[edi], eax
+        c3                      | ret
+    """)
+    s.expect(f, kind=T_LEAVE, a=SENTINEL, steps=9, df=0,
+             regs={"eax": fill_dword(seed, 0x30000410), "esi": 0x30000408, "edi": 0x3000040C},
+             mem={0x30000408: le32(fill_dword(seed, 0x30000410))})
 
     f = s.fn("rep_stos_down", """
         fd                | std
@@ -1202,6 +1309,17 @@ def build_core_suite() -> Suite:
                       STACK_TOP - 8: le32(0x1111), STACK_TOP - 12: le32(f.at("@r1"))},
                  fx={"ftw": 0, "fsw": 0})
 
+    # call [esp + n] takes its target from the stack as it was before the return address went on.
+    f = s.fn("call_esp_slot", """
+        68 {abs32:callee_stdcall_fp}    | push {callee_stdcall_fp}
+        6a 07                           | push 7
+        ff 54 24 04                     | call dword ptr [esp + 4]
+        @r: 83 c4 08                    | add esp, 8
+        c3                              | ret
+    """)
+    s.expect(f, kind=T_LEAVE, a=SENTINEL, steps=5, regs={"esp": STACK_TOP + 4},
+             calls=[{"target": callee.addr, "site": f.at("@r"), "stack": [7, callee.addr, SENTINEL]}])
+
     f = s.fn("tail_jmp", "e9 {rel32:callee_stdcall_fp} | jmp {callee_stdcall_fp}")
     s.expect(f, kind=T_LEAVE, a=callee.addr, steps=1, calls=[], regs={"esp": STACK_TOP})
 
@@ -1215,6 +1333,29 @@ def build_core_suite() -> Suite:
     """)
     s.synth.table("JT", [f.at("@c0"), f.at("@c1")])
     s.expect(f, kind=T_LEAVE, a=SENTINEL, steps=4, regs={"ebx": 0xB}, covered=[0, 1, 4, 5])
+
+    # A body in two ranges. The jump at the end of the first range is not taken,
+    # so control runs off that range: the trial ends at the address behind it
+    # and the second range, which follows in the generated C, does not run.
+    f = s.fn("split_body", """
+        b8 01 00 00 00              | mov eax, 1
+        85 c0                       | test eax, eax
+        74 {rel8:split_body_tail}   | je {split_body_tail}
+    """)
+    s.fn("split_body_tail", """
+        b8 02 00 00 00              | mov eax, 2
+        c3                          | ret
+    """, chunk_of=f)
+    s.expect(f, kind=T_LEAVE, a=f.addr + f.size, b=0, steps=3, regs={"eax": 1, "esp": STACK_TOP}, covered=[0, 1, 2])
+    f = s.fn("split_body_taken", """
+        31 c0                           | xor eax, eax
+        74 {rel8:split_body_taken_tail} | je {split_body_taken_tail}
+    """)
+    s.fn("split_body_taken_tail", """
+        b8 02 00 00 00              | mov eax, 2
+        c3                          | ret
+    """, chunk_of=f)
+    s.expect(f, kind=T_LEAVE, a=SENTINEL, steps=4, regs={"eax": 2, "esp": STACK_TOP + 4})
 
     f = s.fn("stubbed_insns", """
         0f a2             | cpuid
@@ -1384,6 +1525,13 @@ def build_fp_suite() -> Suite:
     """)
     s.expect(f, kind=T_FAULT, a=f.at("@f"), b=0x60000000, steps=1, mem={}, fx={"ftw": 0x80, "fsw": 0x3800})
 
+    # Only the first half of the operand is readable.
+    f = s.fn("x87_load_fault", """
+        @f: dd 05 fc ff ff 5f   | fld qword ptr [0x5ffffffc]
+        c3                      | ret
+    """)
+    s.expect(f, kind=T_FAULT, a=f.at("@f"), b=0x60000000, steps=0, fx={"ftw": 0, "fsw": 0})
+
     f = s.fn("x87_compare", """
         31 c0             | xor eax, eax
         d9 e8             | fld1
@@ -1552,6 +1700,13 @@ def build_fp_suite() -> Suite:
         c3                | ret
     """)
     s.expect(f, kind=T_FAULT, a=f.at("@f"), b=0xFFFFFFFF, steps=1, mem={})
+
+    # Misaligned and unmapped: the alignment fault comes first.
+    f = s.fn("sse_misaligned_unmapped", """
+        @f: 0f 28 05 01 00 00 70    | movaps xmm0, xmmword ptr [0x70000001]
+        c3                          | ret
+    """)
+    s.expect(f, kind=T_FAULT, a=f.at("@f"), b=0xFFFFFFFF, steps=0)
 
     f = s.fn("sse_page_fault", """
         @f: 0f 10 05 f8 ff ff 5f    | movups xmm0, xmmword ptr [0x5ffffff8]
@@ -2744,7 +2899,7 @@ def main() -> int:
     ap.add_argument("--only", choices=sorted(STAGES), action="append", help="run only this stage (repeatable)")
     ap.add_argument("--no-real", action="store_true", help="skip the stage that needs the game image")
     ap.add_argument("--flag-iters", type=int, default=20000, help="random operand sets per flag-helper family")
-    ap.add_argument("--vectors", type=int, default=6000, help="instruction vectors against the host")
+    ap.add_argument("--vectors", type=int, default=6000, help="random instruction vectors against the host")
     ap.add_argument("--functions", type=int, default=2000, help="functions of the game image in the real stage")
     ap.add_argument("--seeds", type=int, default=4, help="trials per function in the real stage")
     args = ap.parse_args()
