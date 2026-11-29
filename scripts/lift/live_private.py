@@ -68,12 +68,16 @@ def snapshot(root: Path, work: Path) -> None:
 
 
 def use_modules(text: str) -> str:
-    """The edit port/lifted_live/shim_modules.h asks of live_main.c, made to the copy."""
+    """The edit port/lifted_live/shim_modules.h asks of a live_main.c that includes the bridges itself, made to
+    the copy. A live_main.c that includes shim_modules.h already is left as it is."""
     old = '#define D3D11_BRIDGE_LIVE\n#include "d3d11_bridge.c"\n'
+    audio = ('#define AUDIO_BRIDGE_LIVE\n#include "audio_bridge.c"\n', "    AUDIO_BRIDGE_SHIMS\n")
     if "LIVE_SHIM_MODULE_ROWS" in text:
         return text
     if text.count(old) != 1 or text.count("D3D11_BRIDGE_SHIMS") != 1:
         raise toolchain.BuildError("live_main.c does not include d3d11_bridge.c the way shim_modules.h replaces")
+    if all(text.count(part) == 1 for part in audio):  # shim_modules.h includes the audio bridge as well
+        text = text.replace(audio[0], "").replace(audio[1], "")
     return text.replace(old, '#include "shim_modules.h"\n').replace("D3D11_BRIDGE_SHIMS", "LIVE_SHIM_MODULE_ROWS")
 
 
