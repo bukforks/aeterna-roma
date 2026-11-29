@@ -1,8 +1,12 @@
 /*
  * live_main.c - live runner for the lifted engine code.
  *
- *   live.exe --image <image.bin> [--game-dir <dir>] [--max-insns <n>] [--trace <n>]
- *            [--input <events>]  (scripted keyboard and mouse: live_input.c, INP_USAGE)
+ *   live.exe --image <image.bin> [--game-dir <dir>] [--max-insns <n>] [--max-frames <n>] [--max-seconds <s>]
+ *            [--trace <n>] [--input <events>]  (scripted keyboard and mouse: live_input.c, INP_USAGE)
+ *
+ * --max-frames and --max-seconds end the run cleanly at that many presented frames, or seconds after the DLL entry
+ * call: every guest thread leaves at its next import call, the report (counts, imports called, probe hits) is printed
+ * and the exit code is 0. The instruction budget (--max-insns, 0 for none) ends it with a STOP line and exit code 1.
  *
  * Loads the mapped game image into a flat 4 GiB guest address space, binds
  * every import slot to a host implementation (shim) where one exists, and
@@ -113,6 +117,8 @@ static int g_log_d3d_fail = 0;
 static uint32_t g_profile_top = 0u;
 static volatile LONG64 g_present_count = 0;
 static volatile LONG g_frame_limit_hit = 0;
+static uint64_t g_max_seconds = 0ull;    /* --max-seconds: wall-clock limit from the DLL entry call, 0 none */
+static volatile LONG g_time_limit_hit = 0;
 static volatile LONG g_d3d_fail_logged = 0;
 
 static HWND g_main_hwnd = NULL;
@@ -5093,6 +5099,18 @@ static void probes_init(void) {
     }
 }
 
+/* --max-seconds: a host thread (no guest context) that ends the run the way --max-frames does once the limit has
+ * passed: every guest thread leaves at its next import call and report() still runs, so the log keeps its counts. */
+static DWORD WINAPI time_limit_thread(LPVOID unused) {
+    (void)unused;
+    if (WaitForSingleObject(g_stop_event, (DWORD)(g_max_seconds * 1000ull)) == WAIT_TIMEOUT) {
+        _InterlockedExchange(&g_time_limit_hit, 1);
+        _InterlockedExchange(&g_stopping, 1);
+        SetEvent(g_stop_event);
+    }
+    return 0u;
+}
+
 static void report(int stopped) {
     uint32_t i, fns = 0u, shimmed = 0u;
     uint64_t insns = 0u, total = g_cov_off[g_core->n_fns];
@@ -5110,6 +5128,9 @@ static void report(int stopped) {
     if (g_frame_limit_hit != 0 && g_stop[0] == '\0') {
         printf("REACHED: rendered %llu frames (stopped at --max-frames %llu)\n",
                (unsigned long long)g_present_count, (unsigned long long)g_max_frames);
+    } else if (g_time_limit_hit != 0 && g_stop[0] == '\0') {
+        printf("REACHED: ran %llu s, %llu frames presented (stopped at --max-seconds %llu)\n",
+               (unsigned long long)g_max_seconds, (unsigned long long)g_present_count, (unsigned long long)g_max_seconds);
     } else if (stopped || g_stopping != 0) {
         const uint32_t *rr = g_stopping != 0 ? g_stop_r : g_c->r;
         uint32_t reip = g_stopping != 0 ? g_stop_eip : g_c->eip;
@@ -5264,6 +5285,9 @@ int main(int argc, char **argv) {
             g_max_insns = strtoull(argv[i + 1], NULL, 0);
         } else if (strcmp(argv[i], "--max-frames") == 0) {
             g_max_frames = strtoull(argv[i + 1], NULL, 0);
+        } else if (strcmp(argv[i], "--max-seconds") == 0) {
+            g_max_seconds = strtoull(argv[i + 1], NULL, 0);
+            if (g_max_seconds > 86400ull) die("--max-seconds: at most 86400");
         } else if (strcmp(argv[i], "--screenshot") == 0) {
             GetFullPathNameA(argv[i + 1], sizeof g_screenshot_path, g_screenshot_path, NULL);
         } else if (strcmp(argv[i], "--screenshot-frame") == 0) {
@@ -5325,7 +5349,8 @@ int main(int argc, char **argv) {
         }
     }
     if (image == NULL) {
-        die("usage: live --image <image.bin> [--game-dir <dir>] [--max-insns <n>] [--trace <n>] [--input <events>]\n"
+        die("usage: live --image <image.bin> [--game-dir <dir>] [--max-insns <n>] [--max-frames <n>] [--max-seconds <s>]\n"
+            "            [--trace <n>] [--input <events>]\n"
             INP_USAGE);
     }
     if (GetFullPathNameA(g_game_dir, sizeof path, path, NULL) != 0u) {
@@ -5394,6 +5419,11 @@ int main(int argc, char **argv) {
         strcpy(g_record_path, record);
     }
     QueryPerformanceCounter(&g_started);
+    if (g_max_seconds != 0ull) {
+        HANDLE timer = CreateThread(NULL, 0u, time_limit_thread, NULL, 0u, NULL);
+        if (timer == NULL) die("cannot start the --max-seconds thread");
+        CloseHandle(timer);
+    }
     stopped = guest_call(g_dll_entry, 3u, args);
     if (g_rec != NULL && record_stop == 0u) {
         /* A recording covers the DLL entry only, which is what orig32 observes. */
@@ -5415,5 +5445,5 @@ int main(int argc, char **argv) {
         record_end(0xffffffffu); /* --record-stop not reached */
     }
     report(stopped);
-    return (stopped || g_stopping != 0) && !(g_frame_limit_hit != 0 && g_stop[0] == '\0');
+    return (stopped || g_stopping != 0) && !((g_frame_limit_hit != 0 || g_time_limit_hit != 0) && g_stop[0] == '\0');
 }
