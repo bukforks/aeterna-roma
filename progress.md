@@ -380,6 +380,23 @@ evidence: `port/lifted_live/milestones.json`.
     the live build runs beyond the ledger has differential ledgers of its own
     (`live_verify.py`). Also: the module map (`work/module_map/`) and the
     libcurl binding audit (`docs/libcurl_binding_audit.md`).
+- [x] Battle rung reached (2026-11-29, `c/integ`): one scripted run of
+  `build_live.py --run` reached the prologue battle's conflict phase; the
+  ladder is recorded from it (still 2 of 9 compared; battle reached, not
+  compared).
+  - Input: `on:TIME TO FIRST FRAME`, then a click on Start Prologue at
+    `1920,2118` of the 3840x2160 client (frame 282). A click at `1920,2096`,
+    the scaled `1280,1397` of earlier runs, left the front end in place.
+  - The deployment probe `0x101857d0` was hit at 358.5 s and the conflict
+    probe `0x1018583f` at 359.8 s, on the same worker thread, with no input
+    after the Start Prologue click.
+  - The run ended at `--max-seconds 2580` (new: a clean wall-clock limit
+    that keeps the report). It presented 5,960 frames and executed
+    779,479,730,303 instructions; TIME TO FIRST FRAME was 147 s.
+  - Runner: the `[input]` lines name the guest call that took each message
+    and say when a message was dropped by a drain loop. Before the first
+    scripted message, the window is sent WM_ACTIVATEAPP and WM_ACTIVATE
+    when another window holds the foreground.
 
 ## Type-recovery layers
 

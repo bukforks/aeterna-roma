@@ -38,7 +38,7 @@ These are separate completion axes and must not be blended into one percentage:
 | Whole-binary ABI & type contracts | 81,280 / 81,280 (100.0%) | PE-verified static contract pinning across all 81,280 canonical functions (+31 curated non-index slots), 9,639 vtables, 181 MSVC RTTI descriptors (`15` COLs), `95,747` member/ctor field entries across `6,281` vtables, and `11,299` static globals (`port/recovered_types/contracts.json` stays separate for handwritten C17 native semantics; see the next row). See `work/binary_contracts/summary.md`. |
 | Handwritten type recovery | Layer 86 · Partition 13 in progress | Bounded C17 reconstruction in `port/recovered_types/` pins 2,210 functions, 1,250 globals, 90 vtables and 1,747 instruction witnesses against the original image, across eleven sealed partitions, Layers 84-85 of Partition 12 and Layer 86 of Partition 13 (`3,219` cumulative REA records) and 143 native CTest suites. Layer 86 adds 51 libcurl handle-duplication, getinfo, recv, cookie-jar, share-option, multi-init, formpost-chain and connection-cache routines with the OpenSSL close thunks and the CRT `fgets`, `fread`, `_strtoi64` and `_ltod3` helpers behind them (6 DLL exports; `0x10f10380..0x116c7fcf`), keeping 0 open direct CALL edges and 1 remaining non-proc CRT tail jump edge (`0x11695e3c`). All of it is test-only with injected effects. See [progress.md](progress.md) and `docs/vfs_recovery.md`. |
 | Lifted C differential tests | 5,576,151 / 6,570,415 instructions (84.9%) | Generated tier, counted apart from the handwritten one: 81,280 of 81,280 functions are translated instruction by instruction into C (`scripts/lift/`) and match the original machine code, run natively in a debugged child process, on every comparable deterministic trial (1,278,904 trials, at least 8 per function). The axis counts the instructions those matching trials reach; 67,121 functions are reached in full and the rest are pinned only on the paths taken. Callees are stubbed, so each function is checked in isolation, at raw offsets with no named types. See `docs/lifted_tier.md` and `port/lifted/manifest.json`. |
-| Live x64 run milestones | 2 / 9 rungs (22.2%) | The lifted tier run as a real x64 process (`port/lifted_live/`), on a ladder of its own: DLL init → entry_point → VFS → adapter enumeration → device → window → first Present → menu → battle. A rung counts when the run reaches it and a comparison with the original 32-bit game passes there. Compared: DLL init, entry_point. Reached by the last run without a comparison yet: VFS, adapter enumeration, device, window, first Present, menu. Next rung: battle. See `port/lifted_live/milestones.json` and `scripts/lift/milestones.py`. |
+| Live x64 run milestones | 2 / 9 rungs (22.2%) | The lifted tier run as a real x64 process (`port/lifted_live/`), on a ladder of its own: DLL init → entry_point → VFS → adapter enumeration → device → window → first Present → menu → battle. A rung counts when the run reaches it and a comparison with the original 32-bit game passes there. Compared: DLL init, entry_point. Reached by the last run without a comparison yet: VFS, adapter enumeration, device, window, first Present, menu, battle. See `port/lifted_live/milestones.json` and `scripts/lift/milestones.py`. |
 | Latest admitted x64 milestone | 150 / 150 decision-and-caller bytes (100%) | The `entry_point` entry decision: the frozen selector, conditional registration-data interval, and two caller/continuation windows compose the admitted 400-byte nonempty ordinary-domain parent in a standalone test-only route. |
 | Playable/game-equivalent reconstruction | <1% (planning estimate) | No recovered launcher-facing startup, main loop, renderer, campaign, battle, UI, audio, networking, or save system is integrated. |
 
@@ -57,17 +57,17 @@ x64 port milestones, and the type-recovery layers.
   its own threads); 379 of 615 static imports have a shim. It renders the main
   menu (the game's own "TIME TO FIRST FRAME" line, about 135-190 s, with the
   400 hottest functions of `hot_functions.tsv` compiled `/O2`), and with scripted clicks (`--input`)
-  it starts the prologue, loads "The Siege of Capua" and plays the battle's
-  opening cutscene. `entry_point` is compared from inside
+  it starts the prologue, loads "The Siege of Capua", plays the battle's
+  opening cutscene and starts its conflict phase (the battle rung: the probe
+  at `0x1018583f` of `port/lifted_live/probes.tsv`, hit 359.8 s into the
+  recorded run, between frames 300 and 350, after the click on Start Prologue
+  at `1920,2118` of the 3840x2160 client at frame 282 and before any further
+  scripted input). `entry_point` is compared from inside
   (`compare_orig.py --entry`: both runs to the call of `0x100ed3c0`, 61,263
   import calls identical, 0 dwords unexplained; `port/lifted_live/verify_entry.json`),
   and the game's window has its title ("Total War: ROME 2" in a
-  `watch_rungs.py --windows` record of the run). Open: the battle rung, which
-  counts when the conflict phase starts (the probe at `0x1018583f` of
-  `port/lifted_live/probes.tsv`; the deployment probe `0x101857d0` is only
-  informative) and which no recorded run has reached (`milestones.py` reads
-  only `last_run.txt`, so a battle started by `battle_ticks.py` does not move
-  it); comparisons with the original game for rungs 3-8 (the three Direct3D
+  `watch_rungs.py --windows` record of the run). Open: comparisons with the
+  original game for rungs 3-9 (none yet for the battle rung; the three Direct3D
   rungs and the VFS rung wait on records of the original from
   `scripts/lift/watch_game.py`, the VFS, window and menu rungs on records from
   `scripts/lift/watch_rungs.py`; `scripts/lift/compare_rungs.py` says what each

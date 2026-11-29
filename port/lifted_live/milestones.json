@@ -1,7 +1,7 @@
 {
   "run": {
-    "instructions_executed": 296045704916,
-    "stopped_at": "instruction budget reached at 1168305c"
+    "instructions_executed": 779479730303,
+    "stopped_at": null
   },
   "rungs": [
     {
@@ -30,7 +30,7 @@
       "means": "the game logs \"Finished VFS load_release\" (its own wording)",
       "rule": "see scripts/lift/milestones.py",
       "reached": true,
-      "evidence": "guest: PRE_DB_APP_INIT: Done Finished VFS load_release (30026ms delta, 30496ms total, 0MB allocated total, 0 bytes delta allocated, total UniStrings:0)",
+      "evidence": "guest: PRE_DB_APP_INIT: Done Finished VFS load_release (29514ms delta, 29575ms total, 0MB allocated total, 0 bytes delta allocated, total UniStrings:0)",
       "compared": false,
       "comparison": "not compared: no copy of the mods.log.txt of the original game (original_mods.log.txt); to make one, after a run: python scripts/lift/watch_rungs.py vfs-log; no copy of the mods.log.txt of the lifted run (lifted_mods.log.txt); to make one, after a run: python scripts/lift/watch_rungs.py vfs-log --exe live.exe; no record of the files opened by the original game (original_files.txt); to make one, python scripts/lift/watch_game.py wait; no record of the files opened by the lifted run (lifted_files.txt); to make one, python scripts/lift/watch_game.py wait --exe live.exe"
     },
@@ -50,7 +50,7 @@
       "means": "the game calls methods of a Direct3D 11 device",
       "rule": "see scripts/lift/milestones.py",
       "reached": true,
-      "evidence": "ID3D11Device#10 called 16 times, ID3D11Device#11 called 328 times, ID3D11Device#12 called 328 times, ID3D11Device#13 called 3 times",
+      "evidence": "ID3D11Device#10 called 40 times, ID3D11Device#11 called 328 times, ID3D11Device#12 called 328 times, ID3D11Device#13 called 3 times",
       "compared": false,
       "comparison": "not compared: no watched record of the original game (original.txt) or of the lifted run (lifted.txt); to record one: python scripts/lift/watch_game.py"
     },
@@ -70,7 +70,7 @@
       "means": "the game presents a frame (IDXGISwapChain::Present, slot 8)",
       "rule": "see scripts/lift/milestones.py",
       "reached": true,
-      "evidence": "IDXGISwapChain#8 called 103,040 times",
+      "evidence": "IDXGISwapChain#8 called 5,960 times",
       "compared": false,
       "comparison": "not compared: no watched record of the original game (original.txt) or of the lifted run (lifted.txt); to record one: python scripts/lift/watch_game.py"
     },
@@ -80,7 +80,7 @@
       "means": "the front end is up",
       "rule": "see scripts/lift/milestones.py",
       "reached": true,
-      "evidence": "***  TIME TO FIRST FRAME: 149seconds",
+      "evidence": "***  TIME TO FIRST FRAME: 147seconds",
       "compared": false,
       "comparison": "not compared: no record of the original game's log (original_log.txt); to record one: python scripts/lift/watch_rungs.py watch --log"
     },
@@ -89,8 +89,8 @@
       "title": "battle",
       "means": "the battle's conflict phase starts: 0x10185780 passes the game's BattleConflictPhaseCommenced event on (the call at 0x1018583f)",
       "rule": "see scripts/lift/milestones.py",
-      "reached": false,
-      "evidence": null,
+      "reached": true,
+      "evidence": "REACHED: guest address 1018583f, first at 359.830 s, thread 44576",
       "compared": false,
       "comparison": "none yet"
     }
