@@ -4,7 +4,7 @@
  *
  *   runner.exe --image <flat image> --jobs <job file> [--env <env file>]
  *              --out <result file> [--cov <coverage file>]
- *              [--trace <entry hex> <seed hex>]
+ *              [--explore <record file>] [--trace <entry hex> <seed hex>]
  *
  * File formats are in docs/lifted_tier.md. Without --env the model has no TEB
  * page (fs_base 0) and no foreign ranges. With --trace only the named trial
@@ -24,6 +24,21 @@
  * bit k % 8) is the function's k-th instruction in ascending address order
  * (a function without instructions has the bitmap "-"); F is the union over
  * its trials.
+ *
+ * Exploration records (--explore), for the directed input search: one block
+ * per trial, in job order. The trial runs as it does without the option; the
+ * block says what it consumed and where it could have gone another way.
+ *   X <entry> <seed> <mode> <status_dec> <tkind_dec> <a> <b> <insns_dec> <events_dec> <pages_dec> <override id or 0>
+ *   I <eax> <ecx> <edx> <ebx> <esp> <ebp> <esi> <edi>     initial registers, overrides applied
+ *   E <eax> ... <edi>                                     registers when the trial ended
+ *   M <cells lost_dec> <addr>:<size>:<value> ...          memory read before it was written, in order
+ *   S <stubs lost_dec> <n>:<kind>:<where>:<v0>:<v1>:<v2>:<v3>:<cells before> ...
+ *   B <addr> <type_dec> <cc> <taken_dec> <not_taken_dec> <first_dec> <flag eip> <flag kind> <a> <b> <a2> <b2>
+ *     <cells before_dec> <stubs before_dec> <eax> ... <edi>
+ *                                                         one per conditional instruction or table jump, with the
+ *                                                         registers of its first execution
+ *   L <records lost_dec>                                  only when the B table overflowed
+ * Fields are those of lift_rt.h ("exploration records", LIFT_XF_*, LIFT_XB_*).
  *
  * Exit status: 0 when every job was processed, 2 on a usage, file or format
  * error.
@@ -57,14 +72,14 @@ typedef struct job {
 } job;
 
 typedef struct options {
-    const char *image, *jobs, *env, *out, *cov;
+    const char *image, *jobs, *env, *out, *cov, *explore;
     int trace;
     uint32_t trace_entry, trace_seed;
 } options;
 
 static options g_opt;
 static lift_ctx *g_ctx;
-static FILE *g_out, *g_cov;
+static FILE *g_out, *g_cov, *g_explore;
 static uint8_t *g_cov_trial, *g_cov_fn; /* one byte per instruction */
 static uint32_t g_cov_cap;
 static uint64_t g_by_status[LM_S_HARNESS + 1u];
@@ -279,6 +294,12 @@ static void run_job(job *j) {
                 }
                 fputc('\n', g_cov);
             }
+            if (g_explore != NULL) {
+                fprintf(g_explore, "X %x %x %u %u %u %x %x %llu %u %u %llx\n", j->entry, tr->seed, tr->mode, res.status,
+                        res.tkind, res.a, res.b, (unsigned long long)res.insns, res.events, res.pages,
+                        (unsigned long long)ovr_id);
+                lift_explore_write(g_ctx, g_explore);
+            }
             g_insns += res.insns;
         }
         g_by_status[res.status <= LM_S_HARNESS ? res.status : LM_S_HARNESS]++;
@@ -417,7 +438,7 @@ static void run_jobs(void) {
 
 static void usage(void) {
     fprintf(stderr, "usage: runner --image <flat image> --jobs <job file> [--env <env file>] --out <result file>\n"
-                    "              [--cov <coverage file>] [--trace <entry hex> <seed hex>]\n");
+                    "              [--cov <coverage file>] [--explore <record file>] [--trace <entry hex> <seed hex>]\n");
     exit(2);
 }
 
@@ -448,6 +469,8 @@ int main(int argc, char **argv) {
             g_opt.out = argv[++i];
         } else if (strcmp(arg, "--cov") == 0) {
             g_opt.cov = argv[++i];
+        } else if (strcmp(arg, "--explore") == 0) {
+            g_opt.explore = argv[++i];
         } else {
             usage();
         }
@@ -492,10 +515,18 @@ int main(int argc, char **argv) {
         }
         setvbuf(g_cov, NULL, _IOFBF, 1u << 16);
     }
+    if (g_opt.explore != NULL) {
+        g_explore = fopen(g_opt.explore, "wb");
+        if (g_explore == NULL) {
+            die("cannot create", g_opt.explore);
+        }
+        setvbuf(g_explore, NULL, _IOFBF, 1u << 16);
+        lift_explore_enable(g_ctx);
+    }
 
     run_jobs();
 
-    if (fclose(g_out) != 0 || (g_cov != NULL && fclose(g_cov) != 0)) {
+    if (fclose(g_out) != 0 || (g_cov != NULL && fclose(g_cov) != 0) || (g_explore != NULL && fclose(g_explore) != 0)) {
         die("cannot write results", NULL);
     }
     QueryPerformanceCounter(&t1);

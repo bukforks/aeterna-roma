@@ -50,6 +50,7 @@ import build_batch  # noqa: E402
 import image as image_mod  # noqa: E402
 import lifter as lifter_mod  # noqa: E402
 import meta as meta_mod  # noqa: E402
+import search as search_mod  # noqa: E402
 import toolchain  # noqa: E402
 from image import GENERATED, Function  # noqa: E402
 
@@ -2453,6 +2454,176 @@ def stage_synthetic(c: Checker, args, report: dict) -> None:
     report["synthetic_trials"] = n_cases
 
 
+# ---- stage: explore --------------------------------------------------------------------------------
+
+
+def run_explored(c: Checker, label: str, runner: Path, image: Path, jobs: Path, env: Path, out_dir: Path) -> list:
+    """Runs a job file without and with exploration records (runner --explore) and returns
+    the records, after checking that asking for them changes neither a result line nor a
+    coverage line and that every record is headed by its trial's result."""
+    outputs = {}
+    for tag, more in (("plain", []), ("explored", ["--explore", out_dir / "explore.rec"])):
+        proc = run([runner, "--image", image, "--jobs", jobs, "--env", env, "--out", out_dir / f"{tag}.out",
+                    "--cov", out_dir / f"{tag}.cov", *more])
+        if not c.eq(f"{label}: {tag} run, exit status", proc.returncode, 0):
+            print(proc.stderr[-2000:])
+            return []
+        outputs[tag] = ((out_dir / f"{tag}.out").read_bytes(), (out_dir / f"{tag}.cov").read_bytes())
+    c.ok(f"{label}: exploration records leave the result file as it is", outputs["plain"][0] == outputs["explored"][0])
+    c.ok(f"{label}: exploration records leave the coverage file as it is",
+         outputs["plain"][1] == outputs["explored"][1])
+    records = search_mod.read_records(out_dir / "explore.rec")
+    rows = [line.split() for line in outputs["plain"][0].decode("ascii").splitlines()]
+    c.eq(f"{label}: one exploration record per trial", len(records), len(rows))
+    for rec, row in zip(records, rows):
+        c.eq(f"{label} {row[0]}/{row[1]}/{row[2]}: record header",
+             (rec.entry, rec.seed, rec.mode, rec.status, rec.tkind, rec.ta, rec.tb, rec.ovr_id),
+             (int(row[0], 16), int(row[1], 16), int(row[2]), int(row[3]), int(row[4]), int(row[5], 16),
+              int(row[6], 16), int(row[9], 16) if len(row) > 9 else 0))
+    return records
+
+
+def stage_explore(c: Checker, args, report: dict) -> None:
+    """Exploration records against what hand-encoded functions must consume and compare."""
+    synth = Synth("explore")
+    callee = synth.fn("x_callee", "c3 | ret")
+    cells = synth.fn("x_cells", """
+        b9 00 00 00 30          | mov ecx, 0x30000000
+        8b 41 08                | mov eax, dword ptr [ecx + 8]
+        89 41 0c                | mov dword ptr [ecx + 0xc], eax
+        8b 51 0c                | mov edx, dword ptr [ecx + 0xc]
+        0f b6 59 10             | movzx ebx, byte ptr [ecx + 0x10]
+        8b 59 10                | mov ebx, dword ptr [ecx + 0x10]
+        8b 41 08                | mov eax, dword ptr [ecx + 8]
+        @cmp: 3d 00 01 00 00    | cmp eax, 0x100
+        @jb: 72 {rel8:@out}     | jb {@out}
+        40                      | inc eax
+        @out: c3                | ret
+    """)
+    stubs = synth.fn("x_stub", """
+        e8 {rel32:x_callee}     | call {x_callee}
+        @r: 85 c0               | test eax, eax
+        @set: 0f 94 c1          | sete cl
+        @cmov: 0f 45 d0         | cmovne edx, eax
+        @loop: e2 {rel8:@jecxz} | loop {@jecxz}
+        @jecxz: e3 {rel8:@out}  | jecxz {@out}
+        @out: c3                | ret
+    """)
+    fault = synth.fn("x_fault", """
+        b8 00 00 00 70          | mov eax, 0x70000000
+        @f: 8b 58 04            | mov ebx, dword ptr [eax + 4]
+        c3                      | ret
+    """)
+    switch = synth.fn("x_switch", """
+        b8 01 00 00 00              | mov eax, 1
+        @j: ff 24 85 {abs32:XT}     | jmp dword ptr [eax*4 + {XT}]
+        @c0: c3                     | ret
+        @c1: c3                     | ret
+    """)
+    table = synth.table("XT", [switch.at("@c0"), switch.at("@c1")])
+    floats = synth.fn("x_float", """
+        b9 00 00 00 30          | mov ecx, 0x30000000
+        d9 41 08                | fld dword ptr [ecx + 8]
+        dd 41 10                | fld qword ptr [ecx + 0x10]
+        de c1                   | faddp st(1)
+        dd d8                   | fstp st(0)
+        c3                      | ret
+    """)
+    synth.finish(c)
+
+    seed = 1
+    moved = (("m", 0x30000008, 0, 0x50),)
+    tested = (cells, stubs, fault, switch, floats)
+    trials: dict[int, list] = {f.addr: [(seed, FAST, 0), (seed, STEP, 100)] for f in tested}
+    trials[cells.addr].append((seed, FAST, 0, moved))
+    out_dir = WORK / "explore"
+    with synth.installed() as meta_for:
+        batch = build_batch.build_batch(sorted(trials), out_dir, trials, meta_for=meta_for)
+    env = WORK / "explore.env"
+    write_env(env, len(synth.buf))
+    records = run_explored(c, "explore", batch.runner, synth.path, batch.job_file, env, out_dir)
+    report["explore_records"] = len(records)
+    if len(records) != sum(len(t) for t in trials.values()):
+        return
+    by = {(r.entry, r.mode, r.ovr_id): r for r in records}
+    gpr = init_gpr(seed)
+    v8, v10, v14 = (fill_dword(seed, a) for a in (0x30000008, 0x30000010, 0x30000014))
+    xf = search_mod
+
+    def cell_list(rec) -> list:
+        return [(x.a, x.size, x.value, x.thunk) for x in rec.cells]
+
+    def branch_list(rec) -> list:
+        return [(b.addr, b.type, b.cc, b.n_taken, b.n_not, b.first, b.f_eip, b.f_kind, b.f_bits, b.a, b.b,
+                 b.n_cells, b.n_stubs) for b in rec.branches]
+
+    def regs(**changed) -> list[int]:
+        return [changed.get(name, gpr[n]) for n, name in enumerate(REGS)]
+
+    for mode in (FAST, STEP):
+        what = f"explore mode {mode}"
+        # x_cells: a location is a cell when the trial reads it before writing it, once; a
+        # wider read of a location read in part is one more cell.
+        for value, ovr in ((v8, 0), (0x50, meta_mod.override_id(moved))):
+            if ovr and mode == STEP:
+                continue
+            rec = by[(cells.addr, mode, ovr)]
+            below = value < 0x100
+            c.eq(f"{what} x_cells {value:x}: initial registers", list(rec.init), gpr)
+            c.eq(f"{what} x_cells {value:x}: cells", cell_list(rec),
+                 [(0x30000008, 4, value, False), (0x30000010, 1, v10 & 0xFF, False), (0x30000010, 4, v10, False),
+                  (STACK_TOP, 4, SENTINEL, False)])
+            c.eq(f"{what} x_cells {value:x}: stubs and lost entries", (rec.stubs, rec.lost), ([], 0))
+            c.eq(f"{what} x_cells {value:x}: conditional instructions", branch_list(rec),
+                 [(cells.at("@jb"), xf.XB_JCC, 2, int(below), int(not below), int(below), cells.at("@cmp"), xf.XF_SUB,
+                   32, value, 0x100, 3, 0)])
+            if rec.branches:
+                c.eq(f"{what} x_cells {value:x}: registers at the branch", list(rec.branches[0].regs),
+                     regs(eax=value, ecx=0x30000000, edx=value, ebx=v10))
+            c.eq(f"{what} x_cells {value:x}: registers at the end", list(rec.end),
+                 regs(eax=value + (not below), ecx=0x30000000, edx=value, ebx=v10, esp=STACK_TOP + 4))
+
+        # x_stub: the stub's result is a cell of its own; SETcc, CMOVcc, LOOP and JECXZ are noted.
+        rec = by[(stubs.addr, mode, 0)]
+        got = stub_call_regs(seed, 0)
+        ecx = (got[1] & ~0xFF) | (got[0] == 0)
+        less = (ecx - 1) & M32
+        want = [(stubs.at("@set"), xf.XB_SETCC, 4, int(got[0] == 0), int(got[0] != 0), int(got[0] == 0), stubs.at("@r"),
+                 xf.XF_LOGIC, 32, got[0], 0, 0, 1),
+                (stubs.at("@cmov"), xf.XB_CMOV, 5, int(got[0] != 0), int(got[0] == 0), int(got[0] != 0), stubs.at("@r"),
+                 xf.XF_LOGIC, 32, got[0], 0, 0, 1),
+                (stubs.at("@loop"), xf.XB_LOOP, 2, int(less != 0), int(less == 0), int(less != 0), stubs.at("@loop"),
+                 xf.XF_ECX, 32, ecx, 0, 0, 1),
+                (stubs.at("@jecxz"), xf.XB_JECXZ, 3, int(less == 0), int(less != 0), int(less == 0), stubs.at("@jecxz"),
+                 xf.XF_ECX, 32, less, 0, 0, 1)]
+        c.eq(f"{what} x_stub: stub results", [[(x.kind, x.a, x.b, x.value, x.site) for x in group] for group in rec.stubs],
+             [[("c", 0, part, got[part], stubs.at("@r")) for part in range(3)]])
+        c.ok(f"{what} x_stub: the stub comes before the cell read after it",
+             rec.stubs and rec.cells and rec.stubs[0][0].order < rec.cells[0].order)
+        c.eq(f"{what} x_stub: cells", cell_list(rec), [(STACK_TOP, 4, SENTINEL, False)])
+        c.eq(f"{what} x_stub: conditional instructions", branch_list(rec), want)
+
+        # x_fault: the registers of the faulting instruction.
+        rec = by[(fault.addr, mode, 0)]
+        c.eq(f"{what} x_fault: terminal", (rec.tkind, rec.ta, rec.tb), (T_FAULT, fault.at("@f"), 0x70000004))
+        c.eq(f"{what} x_fault: registers at the fault", list(rec.end), regs(eax=0x70000000))
+        c.eq(f"{what} x_fault: cells and conditional instructions", (cell_list(rec), branch_list(rec)), ([], []))
+
+        # x_switch: the table jump with its selector; the table entry it read is a cell.
+        rec = by[(switch.addr, mode, 0)]
+        c.eq(f"{what} x_switch: table jump", branch_list(rec),
+             [(switch.at("@j"), xf.XB_SWITCH, 0, 1, 0, 1, switch.at("@j"), xf.XF_NONE, 0, 1, 0, 0, 0)])
+        c.eq(f"{what} x_switch: cells", cell_list(rec),
+             [(table + 4, 4, switch.at("@c1"), False), (STACK_TOP, 4, SENTINEL, False)])
+
+        # x_float: the memory operands of x87 thunks, dword by dword.
+        rec = by[(floats.addr, mode, 0)]
+        c.eq(f"{what} x_float: cells", cell_list(rec),
+             [(0x30000008, 4, v8, True), (0x30000010, 4, v10, True), (0x30000014, 4, v14, True),
+              (STACK_TOP, 4, SENTINEL, False)])
+    print(f"  explore: {len(tested)} functions, {len(records)} records")
+
+
 # ---- stage: real image -----------------------------------------------------------------------------
 
 
@@ -2492,6 +2663,23 @@ def stage_real(c: Checker, args, report: dict) -> None:
         print(f"  run {n}: {proc.stderr.strip().splitlines()[-1]}")
         report["real"][f"run{n}_seconds"] = round(seconds, 2)
     c.ok("real: two runs give identical result files", outputs[0] == outputs[1])
+    # The same job once more with exploration records: nothing a trial produces may change,
+    # and what a record says a trial was given is what the model gives it.
+    records = run_explored(c, "real", batch.runner, image, batch.job_file, env, out_dir)
+    c.ok("real: the explored run gives the result file of the plain runs",
+         (out_dir / "explored.out").read_bytes() == outputs[0])
+    n_cells = n_stub_results = 0
+    for rec in records:
+        what = f"real {rec.entry:x}/{rec.seed:x}"
+        c.eq(f"{what}: initial registers", list(rec.init), init_gpr(rec.seed))
+        for group in rec.stubs:
+            first = group[0]
+            want = stub_call_regs(rec.seed, first.a) if first.kind == "c" else stub_insn_regs(rec.seed, first.a)
+            c.eq(f"{what}: result of stub {first.a}", [x.value for x in group], list(want))
+            n_stub_results += 1
+        n_cells += len(rec.cells)
+    report["real"].update(explore_records=len(records), explore_cells=n_cells, explore_stub_results=n_stub_results)
+    print(f"  exploration records: {len(records)}, with {n_cells} memory cells and {n_stub_results} stub results")
     c.ok("real: two runs give identical coverage files",
          (out_dir / "cov1.txt").read_bytes() == (out_dir / "cov2.txt").read_bytes())
     rows = [line.split() for line in outputs[0].decode().splitlines()]
@@ -2547,7 +2735,8 @@ def stage_real(c: Checker, args, report: dict) -> None:
           f"{in_image <= in_suites}")
 
 
-STAGES = {"flags": stage_flags, "vectors": stage_vectors, "synthetic": stage_synthetic, "real": stage_real}
+STAGES = {"flags": stage_flags, "vectors": stage_vectors, "synthetic": stage_synthetic, "explore": stage_explore,
+          "real": stage_real}
 
 
 def main() -> int:

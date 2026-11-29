@@ -45,9 +45,11 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import build_batch
+import search
 import toolchain
-from image import ROOT, flat_image_path
-from meta import override_id, seed_for, trial_lines, trial_token
+from flow import Flow, static_reach
+from image import ROOT, flat_image_path, function_index
+from meta import build_meta, override_id, seed_for, trial_lines, trial_token
 
 FAST, STEP = 0, 1
 S_OK, S_TIMEOUT, S_FOREIGN, S_BUDGET, S_UNSUPPORTED, S_HARNESS = range(6)
@@ -65,6 +67,8 @@ MIN_COMPARABLE = 8
 RESULT_NAME = "result.json"
 EXTRA_ROUNDS = 3        # choose-and-confirm rounds of extra trials per batch
 EXTRA_COST_MAX = 4000   # call events + stubbed instructions + pages of an extra trial at most
+SEARCH_ROUND_TRIALS = 256  # trials the directed search proposes per function in one round
+SEARCH_WINNERS = 8      # proposals of one round a function keeps and searches on from
 
 REF_DIR = ROOT / "generated" / "lifted" / "ref"
 REF_DBG = REF_DIR / "ref_dbg.exe"
@@ -80,6 +84,8 @@ TOOL_SOURCES = (
     "tests/lift_ref/ref_child.c",
     "scripts/lift/image.py",
     "scripts/lift/meta.py",
+    "scripts/lift/flow.py",
+    "scripts/lift/search.py",
     "scripts/lift/lifter.py",
     "scripts/lift/build_batch.py",
     "scripts/lift/build_ref.py",
@@ -106,6 +112,9 @@ class Params:
     explore_budget: int = 20000  # step budget of such a lifted-only trial
     extra_max: int = 64         # extra trials run on the reference at most, per function
     extra_timeout_ms: int = 2000  # reference wall-clock limit per extra trial
+    search_rounds: int = 32     # rounds of the directed search (0: no directed search)
+    search_trials: int = 4096   # trials the directed search runs on the lifted side at most, per function
+    search_max: int = 64        # trials of the directed search run on the reference at most, per function
 
 
 def _file_digest(path: Path) -> str:
@@ -282,14 +291,16 @@ def _run(cmd: list, what: str) -> tuple[str, float]:
 
 
 def run_lifted(out_dir: Path, tag: str, runner: Path, heads: dict[int, list[str]], trials: dict[int, list[tuple]],
-               timings: dict[str, float] | None = None) -> tuple[Path, Path]:
+               timings: dict[str, float] | None = None, records: bool = False) -> tuple[Path, Path]:
     """Runs the trials on the lifted side only. out_dir/env.txt must exist: the reference
     writes it (run_pair, or ref_dbg with a job file without functions). Returns the result
-    file and the coverage file, which have one line per trial in job order."""
+    file and the coverage file, which have one line per trial in job order. With `records`
+    the runner also writes an exploration record per trial to out_dir/lift_<tag>.rec."""
     jobs, out, cov = out_dir / f"jobs_{tag}_lift.txt", out_dir / f"lift_{tag}.out", out_dir / f"lift_{tag}.cov"
     _write(jobs, job_text(heads, trials))
+    more = ["--explore", out_dir / f"lift_{tag}.rec"] if records else []
     _, seconds = _run([runner, "--image", flat_image_path(), "--jobs", jobs, "--env", out_dir / "env.txt", "--out", out,
-                       "--cov", cov], "runner")
+                       "--cov", cov, *more], "runner")
     if timings is not None:
         timings[f"lift_{tag}"] = timings.get(f"lift_{tag}", 0.0) + seconds
     return out, cov
@@ -338,18 +349,13 @@ def choose_trials(candidates: dict[int, tuple[int, tuple]], covered: int, limit:
     return chosen
 
 
-def explore(out_dir: Path, runner: Path, heads: dict[int, list[str]], params: Params,
-            wanted: dict[int, list[tuple]], timings: dict[str, float], keep: bool) -> dict[int, dict[int, tuple]]:
-    """Runs the wanted tokens of every entry on the lifted side only, in step mode.
-
-    Returns per entry {bitmap: (cost, token)}: for every distinct coverage, the cheapest
-    trial that ended at a real terminal within the step budget and the cost limit. A trial
-    that ran into the budget is left out: the reference would run it in fast mode, without
-    a budget.
-    """
+def sweep(out_dir: Path, tag: str, runner: Path, heads: dict[int, list[str]], params: Params,
+          wanted: dict[int, list[tuple]], timings: dict[str, float], keep: bool, records: bool = False):
+    """Runs the wanted tokens of every entry on the lifted side only, in step mode, and
+    yields (entry, token, result line, coverage) of each, entries ascending and tokens in
+    the order given. The output files are removed when the generator is exhausted."""
     trials = {e: [(seed_for(e, i), STEP, params.explore_budget, ov) for i, ov in tokens] for e, tokens in wanted.items()}
-    out, cov = run_lifted(out_dir, "explore", runner, heads, trials, timings)
-    found: dict[int, dict[int, tuple]] = {e: {} for e in wanted}
+    out, cov = run_lifted(out_dir, tag, runner, heads, trials, timings, records)
     # Both files have one line per trial in job order; they are read side by side, not kept.
     order = ((e, token, trial_key(e, trial)) for e in sorted(wanted) for token, trial in zip(wanted[e], trials[e]))
     with open(out, encoding="ascii") as f_out, open(cov, encoding="ascii") as f_cov:
@@ -359,27 +365,122 @@ def explore(out_dir: Path, runner: Path, heads: dict[int, list[str]], params: Pa
             cov_key, row = parse_coverage(cov_text)
             if res_key != key or cov_key != key:
                 raise ToolError(f"exploration output is out of step at {e:x} {trial_token(*token)}")
-            if line.status == S_OK and line.tkind != T_STEP and row.cost <= EXTRA_COST_MAX:
-                best = found[e].get(row.bitmap)
-                if best is None or (row.cost, token) < best:
-                    found[e][row.bitmap] = (row.cost, token)
+            yield e, token, line, row
     if not keep:  # one line per explored trial: by far the largest files of a batch
-        for path in (out, cov, out_dir / "jobs_explore_lift.txt"):
+        for path in (out, cov, out_dir / f"jobs_{tag}_lift.txt"):
             path.unlink(missing_ok=True)
+
+
+def usable(line: Line, row: Coverage) -> bool:
+    """A lifted-only trial the reference can be asked to confirm: it ended at a real terminal,
+    not at the step budget (the reference would run it in fast mode, without a budget), and
+    within the cost limit."""
+    return line.status == S_OK and line.tkind != T_STEP and row.cost <= EXTRA_COST_MAX
+
+
+def explore(out_dir: Path, runner: Path, heads: dict[int, list[str]], params: Params,
+            wanted: dict[int, list[tuple]], timings: dict[str, float], keep: bool) -> dict[int, dict[int, tuple]]:
+    """Runs the wanted tokens of every entry on the lifted side only, in step mode.
+
+    Returns per entry {bitmap: (cost, token)}: for every distinct coverage, the cheapest
+    usable trial.
+    """
+    found: dict[int, dict[int, tuple]] = {e: {} for e in wanted}
+    for e, token, line, row in sweep(out_dir, "explore", runner, heads, params, wanted, timings, keep):
+        if usable(line, row):
+            best = found[e].get(row.bitmap)
+            if best is None or (row.cost, token) < best:
+                found[e][row.bitmap] = (row.cost, token)
     return found
+
+
+def directed_search(out_dir: Path, runner: Path, heads: dict[int, list[str]], params: Params, base: dict[int, int],
+                    parents: dict[int, list[tuple]], flows: dict[int, Flow], timings: dict[str, float],
+                    counts: dict[str, int], keep: bool) -> tuple[dict[int, dict[int, tuple]], dict[int, int]]:
+    """Directed input search (search.py) for the entries of `base`, on the lifted side only.
+
+    base maps an entry to the coverage bitmap of its trials so far, parents to those trials
+    as tokens. Each round the trials found last are run again with exploration records, the
+    planner proposes trials that differ from them by one more override, the proposals are
+    run, and of those that reach an instruction nothing reached before the best
+    SEARCH_WINNERS per function are kept and searched on from. Returns per entry
+    {bitmap: (cost, token)} of the kept trials the reference can confirm, and per entry the
+    number of proposals run.
+    """
+    planners = {e: search.Planner(flows[e]) for e in base}
+    seen = dict(base)
+    beyond = dict(base)  # ... and what trials reached that the reference cannot be asked to confirm
+    found: dict[int, dict[int, tuple]] = {e: {} for e in base}
+    spent: collections.Counter = collections.Counter()
+    fresh = {e: list(parents.get(e, ())) for e in base}
+    for _ in range(params.search_rounds):
+        fresh = {e: tokens for e, tokens in fresh.items() if tokens and spent[e] < params.search_trials}
+        if not fresh:
+            break
+        # The new trials once more, with records of what they consumed and compared.
+        ran = list(sweep(out_dir, "search_parents", runner, heads, params, fresh, timings, keep, records=True))
+        rec_path = out_dir / "lift_search_parents.rec"
+        targets: dict[int, list] = {e: [] for e in fresh}
+        for (e, token, _, _), rec in zip(ran, search.read_records(rec_path), strict=True):
+            if rec.entry != e or rec.seed != seed_for(e, token[0]):
+                raise ToolError(f"exploration records are out of step at {e:x} {trial_token(*token)}")
+            try:
+                targets[e] += planners[e].plan(rec, token, seen[e])
+            except (ArithmeticError, AttributeError, LookupError, TypeError, ValueError):
+                # Planning only proposes trials: a record it cannot read costs proposals, no result.
+                counts["search_plan_errors"] += 1
+        if not keep:
+            rec_path.unlink(missing_ok=True)
+        counts["lift_search_parents"] += len(ran)
+        wanted = {e: search.interleave(found_targets, min(SEARCH_ROUND_TRIALS, params.search_trials - spent[e]))
+                  for e, found_targets in targets.items()}
+        wanted = {e: tokens for e, tokens in wanted.items() if tokens}
+        if not wanted:
+            break
+        gains: dict[int, dict[int, tuple]] = {e: {} for e in wanted}
+        stones: dict[int, dict[int, tuple]] = {e: {} for e in wanted}
+        for e, token, line, row in sweep(out_dir, "search", runner, heads, params, wanted, timings, keep):
+            if line.status not in (S_OK, S_FOREIGN) or not row.bitmap & ~seen[e]:
+                continue
+            # A trial the reference cannot confirm can still be searched on from.
+            pool = gains if usable(line, row) else stones
+            best = pool[e].get(row.bitmap)
+            if best is None or (row.cost, token) < best:
+                pool[e][row.bitmap] = (row.cost, token)
+        fresh = {}
+        for e, tokens in wanted.items():
+            spent[e] += len(tokens)
+            counts["lift_search"] += len(tokens)
+            by_token = {ct[1]: (bitmap, ct) for bitmap, ct in gains[e].items()}
+            fresh[e] = choose_trials(gains[e], seen[e], SEARCH_WINNERS)
+            for token in fresh[e]:
+                bitmap, ct = by_token[token]
+                seen[e] |= bitmap
+                found[e][bitmap] = ct
+            beyond[e] |= seen[e]
+            left = {b: ct for b, ct in stones[e].items() if b & ~beyond[e]}
+            by_token = {ct[1]: bitmap for bitmap, ct in left.items()}
+            for token in choose_trials(left, beyond[e], 2):
+                beyond[e] |= by_token[token]
+                fresh[e].append(token)
+    return found, dict(spent)
 
 
 def extra_stage(out_dir: Path, runner: Path, heads: dict[int, list[str]], params: Params, base: dict[int, int],
                 candidates: dict[int, dict[int, tuple]] | None, recorded: dict[int, list[tuple]] | None,
-                timings: dict[str, float], counts: dict[str, int]) -> dict[int, dict]:
+                timings: dict[str, float], counts: dict[str, int], kind: str = "extra",
+                limit: int | None = None) -> dict[int, dict]:
     """Chooses extra trials, runs them on both sides and keeps the ones that match.
 
-    base maps an entry to the coverage its first trials gave it. With `recorded` the tokens
+    base maps an entry to the coverage its trials gave it so far. With `recorded` the tokens
     listed there are run, in one round; otherwise up to EXTRA_ROUNDS rounds choose among
-    `candidates`, a later round making up for trials the reference excluded. Returns per
-    entry: covered (bitmap), used (matching tokens that added coverage, in the order they
-    were run), tried, matched, resolved, excluded (reason -> count) and mismatches.
+    `candidates`, at most `limit` (default params.extra_max) per function, a later round
+    making up for trials the reference excluded. `kind` names the stage in file names,
+    timings and counts. Returns per entry: covered (bitmap), used (matching tokens that
+    added coverage, in the order they were run), tried, matched, resolved, excluded
+    (reason -> count) and mismatches.
     """
+    limit = params.extra_max if limit is None else limit
     state = {e: {"covered": covered, "used": [], "tried": [], "matched": 0, "resolved": 0,
                  "excluded": collections.Counter(), "mismatches": []} for e, covered in base.items()}
     for round_no in range(1, (1 if recorded is not None else EXTRA_ROUNDS) + 1):
@@ -389,13 +490,13 @@ def extra_stage(out_dir: Path, runner: Path, heads: dict[int, list[str]], params
                 picks[e] = list(recorded.get(e, ()))
             else:
                 left = {b: ct for b, ct in candidates.get(e, {}).items() if ct[1] not in st["tried"]}
-                picks[e] = choose_trials(left, st["covered"], params.extra_max - len(st["tried"]))
+                picks[e] = choose_trials(left, st["covered"], limit - len(st["tried"]))
         picks = {e: tokens for e, tokens in picks.items() if tokens}
         if not picks:
             break
         trials = {e: [(seed_for(e, i), FAST, 0, ov) for i, ov in tokens] for e, tokens in picks.items()}
         seconds: dict[str, float] = {}
-        tag = f"extra{round_no}"
+        tag = f"{kind}{round_no}"
         ref, lift, cov = run_pair(out_dir, tag, runner, heads, trials, params.extra_timeout_ms, seconds)
         outcome = {(e, token): compare(ref.get(k := trial_key(e, trial)), lift.get(k))
                    for e, tokens in picks.items() for token, trial in zip(tokens, trials[e])}
@@ -406,16 +507,16 @@ def extra_stage(out_dir: Path, runner: Path, heads: dict[int, list[str]], params
         lift_s: dict = {}
         cov_s: dict = {}
         if again:
-            ref_s, lift_s, cov_s = run_pair(out_dir, f"extra_step{round_no}", runner, heads, again,
+            ref_s, lift_s, cov_s = run_pair(out_dir, f"{kind}_step{round_no}", runner, heads, again,
                                             params.extra_timeout_ms, seconds)
         for name, value in seconds.items():
             name = name.replace(str(round_no), "")
             timings[name] = timings.get(name, 0.0) + value
-        counts["ref_extra"] += len(ref)
-        counts["lift_extra"] += len(lift)
-        counts["ref_extra_step"] += len(ref_s)
-        counts["lift_extra_step"] += len(lift_s)
-        counts["ref_extra_timeouts"] += sum(1 for v in ref.values() if v.status == S_TIMEOUT)
+        counts[f"ref_{kind}"] += len(ref)
+        counts[f"lift_{kind}"] += len(lift)
+        counts[f"ref_{kind}_step"] += len(ref_s)
+        counts[f"lift_{kind}_step"] += len(lift_s)
+        counts[f"ref_{kind}_timeouts"] += sum(1 for v in ref.values() if v.status == S_TIMEOUT)
         for e, tokens in picks.items():
             st = state[e]
             for token, trial in zip(tokens, trials[e]):
@@ -526,7 +627,9 @@ def verify_batch(name: str, entries: list[int], out_dir: Path, params: Params, k
     """Runs the whole pipeline for one batch and writes out_dir/result.json. Returns the result.
 
     recorded, when given, maps an entry to the extra trials to run for it, as tokens
-    (seed index, overrides); nothing is explored then.
+    (seed index, overrides); nothing is explored or searched then. The tokens without
+    overrides are the further seeds, the tokens with overrides the directed trials: the two
+    stages run them in that order, as the run that found them did.
     """
     out_dir = Path(out_dir)
     t_start = time.perf_counter()
@@ -536,7 +639,15 @@ def verify_batch(name: str, entries: list[int], out_dir: Path, params: Params, k
     try:
         seeds = {e: [seed_for(e, i) for i in range(params.seeds)] for e in entries}
         fast_trials = {e: [(s, FAST, 0) for s in seeds[e]] for e in entries}
-        batch = build_batch.build_batch(entries, out_dir, fast_trials, jobs=1)
+        index = function_index()
+        metas: dict = {}
+
+        def meta_for(e: int):
+            if e not in metas:
+                metas[e] = build_meta(index[e])
+            return metas[e]
+
+        batch = build_batch.build_batch(entries, out_dir, fast_trials, jobs=1, meta_for=meta_for)
         timings.update(batch.timings)
         heads = split_jobs(batch.job_file.read_text(encoding="ascii"))
 
@@ -595,8 +706,10 @@ def verify_batch(name: str, entries: list[int], out_dir: Path, params: Params, k
         # verified stays what it is.
         counts = collections.Counter()
         candidates = None
+        named = None
         if recorded is not None:
-            todo = {e: base[e] for e in entries if rows[e]["status"] == "verified" and recorded.get(e)}
+            named = {e: [t for t in recorded.get(e, ()) if not t[1]] for e in entries}
+            todo = {e: base[e] for e in entries if rows[e]["status"] == "verified" and named[e]}
         else:
             todo = {e: base[e] for e in entries if params.explore_seeds > 0 and rows[e]["status"] == "verified"
                     and rows[e]["insn_covered"] < rows[e]["insn_total"]}
@@ -607,33 +720,75 @@ def verify_batch(name: str, entries: list[int], out_dir: Path, params: Params, k
             if wanted:
                 candidates = explore(out_dir, batch.runner, heads, params, wanted, timings, keep)
                 counts["lift_explore"] = sum(len(tokens) for tokens in wanted.values())
-        extra = extra_stage(out_dir, batch.runner, heads, params, todo, candidates, recorded, timings, counts)
+        extra = extra_stage(out_dir, batch.runner, heads, params, todo, candidates, named, timings, counts)
+        final = {e: extra[e]["covered"] if e in extra else base[e] for e in entries}
+        flows = {e: Flow(meta_for(e)) for e in entries}
+
+        # Directed search, for verified functions the seeds leave short of full coverage: what
+        # it finds is confirmed like any extra trial.
+        found: dict[int, dict[int, tuple]] = {}
+        spent: dict[int, int] = {}
+        directed: dict[int, dict] = {}
+        clean = [e for e in entries if rows[e]["status"] == "verified" and not (e in extra and extra[e]["mismatches"])]
+        if recorded is not None:
+            named = {e: [t for t in recorded.get(e, ()) if t[1]] for e in clean}
+            short = {e: final[e] for e in clean if named[e]}
+            directed = extra_stage(out_dir, batch.runner, heads, params, short, None, named, timings, counts,
+                                   kind="directed")
+            for e, got in directed.items():
+                final[e] = got["covered"]
+        elif params.search_rounds > 0:
+            short = {e: final[e] for e in clean if final[e].bit_count() < rows[e]["insn_total"]}
+            if short:
+                parents = {e: [(i, ()) for i in range(params.seeds)] + (extra[e]["used"] if e in extra else [])
+                           for e in short}
+                found, spent = directed_search(out_dir, batch.runner, heads, params, short, parents, flows, timings,
+                                               counts, keep)
+                directed = extra_stage(out_dir, batch.runner, heads, params, short, found, None, timings, counts,
+                                       kind="directed", limit=params.search_max)
+                for e, got in directed.items():
+                    final[e] = got["covered"]
+
         for e in entries:
             row = rows[e]
-            got = extra.get(e)
             row["insn_covered_base"] = row["insn_covered"]
             row["extra"] = {"used": [], "mismatched": [], "tried": 0, "matched": 0, "resolved_in_step": 0,
                             "excluded": {}, "candidates": len(candidates.get(e, ())) if candidates else 0}
-            if got is not None:
-                row["insn_covered"] = got["covered"].bit_count()
-                row["extra"].update(used=[trial_token(*t) for t in got["used"]], tried=len(got["tried"]),
-                                    matched=got["matched"], resolved_in_step=got["resolved"],
-                                    excluded=dict(sorted(got["excluded"].items())))
+            row["search"] = {"used": [], "mismatched": [], "tried": 0, "matched": 0, "resolved_in_step": 0,
+                             "excluded": {}, "candidates": len(found.get(e, ())), "lift_trials": spent.get(e, 0)}
+            for kind, got in (("extra", extra.get(e)), ("search", directed.get(e))):
+                if got is None:
+                    continue
+                row[kind].update(used=[trial_token(*t) for t in got["used"]], tried=len(got["tried"]),
+                                 matched=got["matched"], resolved_in_step=got["resolved"],
+                                 excluded=dict(sorted(got["excluded"].items())))
+                if kind == "extra":
+                    row["insn_covered_extra"] = got["covered"].bit_count()
                 if got["mismatches"]:
                     first = got["mismatches"][0]
+                    name = "extra trial" if kind == "extra" else "directed trial"
                     row["status"] = "mismatch"
                     row["mismatches"] += got["mismatches"]
-                    row["extra"]["mismatched"] = [m["trial"] for m in got["mismatches"]]
+                    row[kind]["mismatched"] = [m["trial"] for m in got["mismatches"]]
                     row["note"] = "; ".join(filter(None, [
-                        f"extra trial {first['trial']} (seed {first['seed']}) fast: {first['what']}", row["note"],
-                        f"mismatching extra trials: {len(got['mismatches'])}"]))
+                        f"{name} {first['trial']} (seed {first['seed']}) fast: {first['what']}", row["note"],
+                        f"mismatching {name}s: {len(got['mismatches'])}"]))
+            row.setdefault("insn_covered_extra", row["insn_covered"])
+            row["insn_covered"] = final[e].bit_count()
+            # The second denominator: what a static path from the entry leads to.
+            reach, outside = static_reach(flows[e])
+            row["insn_static"] = reach.bit_count()
+            row["insn_covered_static"] = (final[e] & reach).bit_count()
+            row["outside"] = {name: n for name, n in outside.items() if n}
             result["functions"].append(row)
         result["trials"] = {"ref_fast": len(ref), "lift_fast": len(lift), "ref_step": len(ref_s),
                             "lift_step": len(lift_s),
                             "ref_fast_timeouts": sum(1 for v in ref.values() if v.status == S_TIMEOUT),
-                            **{name: counts[name] for name in ("lift_explore", "ref_extra", "lift_extra",
-                                                               "ref_extra_step", "lift_extra_step",
-                                                               "ref_extra_timeouts")}}
+                            **{name: counts[name] for name in (
+                                "lift_explore", "ref_extra", "lift_extra", "ref_extra_step", "lift_extra_step",
+                                "ref_extra_timeouts", "lift_search_parents", "lift_search", "search_plan_errors",
+                                "ref_directed",
+                                "lift_directed", "ref_directed_step", "lift_directed_step", "ref_directed_timeouts")}}
     except (toolchain.BuildError, ToolError, OSError, ValueError, KeyError) as error:
         result["error"] = f"{type(error).__name__}: {str(error)[:2000]}"
     timings["total"] = time.perf_counter() - t_start

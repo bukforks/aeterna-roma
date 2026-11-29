@@ -133,6 +133,12 @@ struct lift_ctx {
     const lm_override *ovr;
     uint32_t n_ovr;
 
+    /* ---- exploration (lift_explore_enable); xf_* are always kept ---- */
+    uint32_t xf_eip;  /* instruction that last set the status flags */
+    uint32_t xf_kind; /* LIFT_XF_* of that instruction, operand size in bits in bits 8..15 */
+    uint32_t xf_a, xf_b; /* its operands, truncated to the operand size (see LIFT_XF_*) */
+    struct lift_xplore *xp; /* NULL unless the runner asked for exploration records */
+
     /* ---- trial outcome ---- */
     lm_hash hash;
     uint32_t status; /* LM_S_* */
@@ -194,6 +200,51 @@ void lift_set_overrides(lift_ctx *c, const lm_override *ovr, uint32_t n);
 /* Runs one trial. cov points at n_insn bytes (cleared by the caller). */
 void lift_run_trial(lift_ctx *c, lift_fn fn, uint32_t entry, uint32_t seed, uint32_t mode, uint64_t budget,
                     uint8_t *cov, lift_result *out);
+
+/* ---- exploration records -------------------------------------------------------
+ * For the directed input search (docs/lifted_tier.md, "Directed search"). With
+ * exploration enabled a trial runs exactly as it does without (same result
+ * line, digest and coverage) and the runtime also notes
+ *   - the input cells the trial consumed: every memory location it read before
+ *     writing it (address, size, value read), in the order of the first read,
+ *     and the result of every stub;
+ *   - for every conditional instruction it executed (Jcc, JECXZ, LOOPcc,
+ *     SETcc, CMOVcc) and every jump through a table: how often it went each
+ *     way, and for its first execution the operands of the instruction that
+ *     had set the flags, with the number of cells and stubs consumed before;
+ *   - the general registers when the trial ended (for a fault or exception:
+ *     before the faulting instruction).
+ * lift_explore_write prints the record of the trial that just ran. */
+
+/* What set the status flags (xf_kind & 0xff); a and b are its operands. */
+enum {
+    LIFT_XF_NONE = 0,
+    LIFT_XF_ADD = 1,   /* a + b (ADD, XADD) */
+    LIFT_XF_ADC = 2,   /* a + b + CF */
+    LIFT_XF_SUB = 3,   /* a - b (SUB, CMP, CMPXCHG, SCAS, CMPS; NEG as 0 - b) */
+    LIFT_XF_SBB = 4,   /* a - b - CF */
+    LIFT_XF_LOGIC = 5, /* a = the result of AND, OR, XOR or TEST; b = 0 */
+    LIFT_XF_INC = 6,   /* a + 1 */
+    LIFT_XF_DEC = 7,   /* a - 1 */
+    LIFT_XF_SHIFT = 8, /* a shifted or rotated by b (any shift, rotate or double shift) */
+    LIFT_XF_MUL = 9,   /* a = low half of the product */
+    LIFT_XF_BIT = 10,  /* a = the bit BT/BTS/BTR/BTC selected */
+    LIFT_XF_SCAN = 11, /* a = source of BSF/BSR */
+    LIFT_XF_LOAD = 12, /* flags loaded as a whole: SAHF, POPF, a thunk (COMISS, FCOMI, ...) */
+    LIFT_XF_ECX = 13,  /* not a flag: a = ECX as JECXZ/LOOPcc saw it */
+};
+
+/* Kinds of conditional instructions in an exploration record. */
+enum { LIFT_XB_JCC = 1, LIFT_XB_JECXZ = 2, LIFT_XB_LOOP = 3, LIFT_XB_SETCC = 4, LIFT_XB_CMOV = 5, LIFT_XB_SWITCH = 6 };
+
+#define LIFT_X_CELLS 1024u    /* cells noted per trial; further ones are counted only */
+#define LIFT_X_STUBS 256u     /* stub results noted per trial */
+#define LIFT_X_BRANCHES 1024u /* distinct conditional instructions noted per trial */
+#define LIFT_X_THUNK 0x100u   /* added to a cell's size: operand of an x87/SIMD thunk (read or written) */
+
+void lift_explore_enable(lift_ctx *c);
+/* Lines I, E, M, S, B of the exploration record (the runner writes the X line before). */
+void lift_explore_write(const lift_ctx *c, FILE *f);
 
 /* ---- instruction prologue --------------------------------------------------- */
 

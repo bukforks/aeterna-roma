@@ -210,6 +210,8 @@ class FilesTest(unittest.TestCase):
         self.assertNotEqual(base, bv.batch_key("t", [1, 3], bv.Params()))
         self.assertNotEqual(base, bv.batch_key("t", [1, 2], bv.Params(seeds=8)))
         self.assertNotEqual(base, bv.batch_key("t", [1, 2], bv.Params(explore_seeds=8)))
+        for changed in ({"search_rounds": 0}, {"search_trials": 8}, {"search_max": 8}):
+            self.assertNotEqual(base, bv.batch_key("t", [1, 2], bv.Params(**changed)), changed)
         # A replay is another batch than an exploring run, and so is one of other trials.
         replay = bv.batch_key("t", [1, 2], bv.Params(), {})
         named = bv.batch_key("t", [1, 2], bv.Params(), {1: [(16, ())]})
@@ -239,6 +241,20 @@ class ChooseTest(unittest.TestCase):
     def test_a_chosen_trial_is_not_chosen_again(self) -> None:
         self.assertEqual(bv.choose_trials({0b1: (1, (7, ()))}, 0, 5), [(7, ())])
 
+    def test_only_a_trial_the_reference_can_confirm_is_a_candidate(self) -> None:
+        cheap = bv.Coverage(0b1, 10, 3, 2)
+        self.assertTrue(bv.usable(line(), cheap))
+        self.assertTrue(bv.usable(line(tkind=bv.T_FAULT), cheap))
+        # Ended by the step budget: the reference would run it without one.
+        self.assertFalse(bv.usable(line(tkind=bv.T_STEP), cheap))
+        self.assertFalse(bv.usable(line(status=bv.S_FOREIGN), cheap))
+        self.assertTrue(bv.usable(line(), bv.Coverage(0b1, 10, bv.EXTRA_COST_MAX - 2, 2)))
+        self.assertFalse(bv.usable(line(), bv.Coverage(0b1, 10, bv.EXTRA_COST_MAX - 1, 2)))
+
+    def test_the_search_and_the_static_set_are_parts_of_the_tool_hash(self) -> None:
+        for name in ("scripts/lift/search.py", "scripts/lift/flow.py", "port/lifted_runtime/lift_rt.c"):
+            self.assertIn(name, bv.TOOL_SOURCES)
+
 
 @unittest.skipIf(driver is None, f"lifted-tier modules unavailable: {IMPORT_ERROR}")
 class MergeTest(unittest.TestCase):
@@ -265,6 +281,59 @@ class MergeTest(unittest.TestCase):
         self.assertEqual(driver.retry_params(bv.Params(), 64), bv.Params(seeds=64))
         self.assertIsNone(driver.retry_params(bv.Params(), 0))
         self.assertIsNone(driver.retry_params(bv.Params(seeds=64), 64))
+
+
+@unittest.skipIf(driver is None, f"lifted-tier modules unavailable: {IMPORT_ERROR}")
+class SummaryTest(unittest.TestCase):
+    """Coverage is counted three ways (first trials, seeds, with the directed search) and
+    against two denominators (every instruction, the statically reachable ones)."""
+
+    def row(self, address: str, status: str = "verified", **fields) -> dict:
+        row = {"address": address, "status": status, "mode": "fast", "unsupported": [], "excluded_fast": {},
+               "resolved_in_step": 0, "insn_total": 10, "insn_covered": 10, "insn_covered_base": 4,
+               "insn_covered_extra": 7, "insn_static": 10, "insn_covered_static": 10, "outside": {},
+               "extra": {"used": ["16", "40"], "mismatched": [], "tried": 3, "matched": 3, "excluded": {}},
+               "search": {"used": ["0/m5ff00004=1"], "mismatched": [], "tried": 2, "matched": 1,
+                          "excluded": {"ref_timeout": 1}, "lift_trials": 30}}
+        row.update(fields)
+        return row
+
+    def summary(self, *rows: dict) -> dict:
+        return driver.summarize([{"params": {"seeds": 16}, "finished": 1.0, "functions": list(rows)}])
+
+    def test_instructions_by_stage_and_by_denominator(self) -> None:
+        partial = self.row("10002000", insn_total=20, insn_covered=12, insn_covered_base=5, insn_covered_extra=5,
+                           insn_static=16, insn_covered_static=12, outside={"padding": 3, "no static path": 1},
+                           extra={}, search={})
+        got = self.summary(self.row("10001000"), partial)
+        insn = got["instructions"]
+        self.assertEqual((insn["total"], insn["static"], insn["static_in_verified"]), (30, 26, 26))
+        self.assertEqual((insn["covered_by_first_trials"], insn["covered_by_seeds"], insn["covered"]), (9, 12, 22))
+        self.assertEqual(insn["covered_static"], 22)
+        self.assertEqual((insn["fully_covered_by_first_trials"], insn["fully_covered_by_seeds"],
+                          insn["verified_functions_fully_covered"]), (0, 0, 1))
+        self.assertEqual(insn["verified_functions_static_fully_covered"], 1)
+        self.assertEqual(got["instructions_outside_static"], {"padding": 3, "table data": 0, "no static path": 1})
+
+    def test_extra_and_directed_trials_are_counted_apart(self) -> None:
+        got = self.summary(self.row("10001000"))
+        self.assertEqual({k: got["extra_trials"][k] for k in ("tried", "matched", "mismatched", "used", "functions")},
+                         {"tried": 3, "matched": 3, "mismatched": 0, "used": 2, "functions": 1})
+        directed = got["directed_trials"]
+        self.assertEqual({k: directed[k] for k in ("tried", "matched", "mismatched", "used", "functions", "lift_trials")},
+                         {"tried": 2, "matched": 1, "mismatched": 0, "used": 1, "functions": 1, "lift_trials": 30})
+        self.assertEqual(directed["excluded"], {"ref_timeout": 1})
+
+    def test_a_function_that_is_not_verified_adds_to_the_totals_only(self) -> None:
+        got = self.summary(self.row("10001000", status="mismatch",
+                                    search={"used": [], "mismatched": ["0/c1=5"], "tried": 1, "matched": 0}))
+        insn = got["instructions"]
+        self.assertEqual((insn["total"], insn["static"], insn.get("covered", 0), insn.get("static_in_verified", 0)),
+                         (10, 10, 0, 0))
+        self.assertEqual((got["directed_trials"]["mismatched"], got["directed_trials"].get("used", 0)), (1, 0))
+
+    def test_ledger_columns(self) -> None:
+        self.assertEqual(driver.LEDGER_COLUMNS[-4:], ("extra", "insn_static", "insn_covered_static", "note"))
 
 
 @unittest.skipIf(driver is None, f"lifted-tier modules unavailable: {IMPORT_ERROR}")

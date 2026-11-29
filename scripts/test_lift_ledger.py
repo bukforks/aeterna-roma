@@ -20,7 +20,8 @@ ROOT = Path(__file__).resolve().parents[1]
 LEDGER = ROOT / "port" / "lifted"
 CONTRACTS = ROOT / "work" / "binary_contracts"
 COLUMNS = ["address", "bytes_sha256", "lift_sha256", "status", "mode", "trials", "matched", "insn_total",
-           "insn_covered", "extra", "note"]
+           "insn_covered", "extra", "insn_static", "insn_covered_static", "note"]
+OUTSIDE = ("padding", "table data", "no static path")
 TRIAL = r"\d+(/[rmcixsf][0-9a-f]+(\.[0-9a-f]+)?=[0-9a-f]+(,[rmcixsf][0-9a-f]+(\.[0-9a-f]+)?=[0-9a-f]+)*)?"
 STATUSES = {"verified", "mismatch", "unsupported", "uncomparable", "untested"}
 MIN_COMPARABLE = 8
@@ -61,6 +62,9 @@ class LedgerTests(unittest.TestCase):
             self.assertIn(row["status"], STATUSES, row["address"])
             self.assertLessEqual(matched, trials, row["address"])
             self.assertLessEqual(covered, total, row["address"])
+            static, in_static = int(row["insn_static"]), int(row["insn_covered_static"])
+            self.assertLessEqual(static, total, row["address"])
+            self.assertLessEqual(in_static, min(static, covered), row["address"])
             if row["status"] == "verified":
                 self.assertGreaterEqual(trials, MIN_COMPARABLE, row["address"])
                 self.assertEqual(matched, trials, row["address"])
@@ -80,6 +84,23 @@ class LedgerTests(unittest.TestCase):
             "comparable": sum(int(r["trials"]) for r in verified),
             "matched": sum(int(r["matched"]) for r in verified),
         })
+
+    def test_static_reachability_matches_manifest(self) -> None:
+        """The second denominator: both coverage figures are those of the rows, and the
+        instructions outside the static set are all accounted for by class."""
+        static = self.manifest["static_reachability"]
+        verified = [r for r in self.rows if r["status"] == "verified"]
+        self.assertEqual({k: static[k] for k in ("reachable", "reachable_in_verified", "covered_in_verified",
+                                                 "verified_functions_fully_covered")}, {
+            "reachable": sum(int(r["insn_static"]) for r in self.rows),
+            "reachable_in_verified": sum(int(r["insn_static"]) for r in verified),
+            "covered_in_verified": sum(int(r["insn_covered_static"]) for r in verified),
+            "verified_functions_fully_covered": sum(1 for r in verified if r["insn_covered_static"] == r["insn_static"]),
+        })
+        self.assertEqual(list(static["outside"]), list(OUTSIDE))
+        self.assertEqual(sum(static["outside"].values()), self.manifest["instructions"]["total"] - static["reachable"])
+        self.assertEqual(sum(static["coverage_histogram_of_verified"].values()), len(verified))
+        self.assertEqual(sum(self.manifest["coverage_histogram_of_verified"].values()), len(verified))
 
     def test_extra_trials_are_the_ones_the_ledger_counts(self) -> None:
         """Every function's `extra` count is the number of trials listed for it in the trials files."""
@@ -102,10 +123,20 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual({r["address"]: int(r["extra"]) for r in self.rows if r["extra"] != "0"},
                          {address: len(trials) for address, trials in listed.items()})
         self.assertEqual((extra["functions"], extra["trials"]), (len(listed), sum(map(len, listed.values()))))
+        # A trial with overrides is one the directed search found.
+        directed = {address: sum("/" in trial for trial in trials) for address, trials in listed.items()}
+        self.assertEqual((extra["functions_with_overrides"], extra["with_overrides"]),
+                         (sum(1 for n in directed.values() if n), sum(directed.values())))
+        for trials in listed.values():
+            # The further seeds first, then the directed trials: `run --replay` runs them in two stages.
+            kinds = ["/" in trial for trial in trials]
+            self.assertEqual(kinds, sorted(kinds))
         by_status = {r["address"]: r["status"] for r in self.rows}
         self.assertLessEqual({by_status[address] for address in listed}, {"verified", "mismatch"})
         first = self.manifest["instructions_covered_by_first_trials"]
-        self.assertLessEqual(first, self.manifest["instructions"]["covered_in_verified"])
+        seeds = self.manifest["instructions_covered_without_directed_search"]
+        self.assertLessEqual(first, seeds)
+        self.assertLessEqual(seeds, self.manifest["instructions"]["covered_in_verified"])
 
     def test_ledger_was_made_by_these_sources(self) -> None:
         for name, digest in self.manifest["tool_sources"].items():

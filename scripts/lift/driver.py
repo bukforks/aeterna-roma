@@ -56,13 +56,14 @@ import batch_verify as bv  # noqa: E402
 import build_batch  # noqa: E402
 import build_ref  # noqa: E402
 import toolchain  # noqa: E402
+from flow import OUTSIDE_CLASSES  # noqa: E402
 from image import CONTRACTS, GENERATED, IMAGE_BASE, ROOT, flat_image_path, function_index, load_functions, load_image  # noqa: E402
 from meta import parse_trial_token, seed_for, trial_token  # noqa: E402
 
 BATCHES = GENERATED / "batches"
 LEDGER_DIR = ROOT / "port" / "lifted"
 LEDGER_COLUMNS = ("address", "bytes_sha256", "lift_sha256", "status", "mode", "trials", "matched", "insn_total",
-                  "insn_covered", "extra", "note")
+                  "insn_covered", "extra", "insn_static", "insn_covered_static", "note")
 TRIALS_COLUMNS = ("address", "trials")
 TRIALS_PARTS = ("trials_part1.tsv", "trials_part2.tsv")
 STATUSES = ("verified", "mismatch", "unsupported", "uncomparable", "untested")
@@ -141,13 +142,23 @@ def add_params(ap: argparse.ArgumentParser) -> None:
                    help=f"extra trials run on the reference at most, per function (default {d.extra_max})")
     g.add_argument("--extra-timeout-ms", type=int, default=d.extra_timeout_ms,
                    help=f"reference wall-clock limit per extra trial (default {d.extra_timeout_ms})")
+    g.add_argument("--search-rounds", type=int, default=d.search_rounds,
+                   help="rounds of the directed search a verified function gets that the seeds do not reach in "
+                        f"full (default {d.search_rounds}; 0 for no directed search)")
+    g.add_argument("--search-trials", type=int, default=d.search_trials,
+                   help="trials the directed search runs on the lifted side at most, per function "
+                        f"(default {d.search_trials})")
+    g.add_argument("--search-max", type=int, default=d.search_max,
+                   help="trials of the directed search run on the reference at most, per function "
+                        f"(default {d.search_max})")
 
 
 def params_of(args) -> bv.Params:
     return bv.Params(seeds=args.seeds, step_budget=args.step_budget, confirm_budget=args.confirm_budget,
                      timeout_ms=args.timeout_ms, explore_seeds=args.explore_seeds,
                      explore_budget=args.explore_budget, extra_max=args.extra_max,
-                     extra_timeout_ms=args.extra_timeout_ms)
+                     extra_timeout_ms=args.extra_timeout_ms, search_rounds=args.search_rounds,
+                     search_trials=args.search_trials, search_max=args.search_max)
 
 
 def image_sha256() -> str:
@@ -327,24 +338,41 @@ def summarize(results: list[dict]) -> dict:
         for k, v in row["excluded_fast"].items():
             excluded[k] += v
         resolved += row["resolved_in_step"]
-    # Extra trials and what they add, over verified functions.
+    # Extra trials (further seeds), directed trials (the search) and what they add, over
+    # verified functions.
     extra = collections.Counter()
     extra_excluded = collections.Counter()
+    directed = collections.Counter()
+    directed_excluded = collections.Counter()
     insn = collections.Counter()
+    outside = collections.Counter()
     for row in rows.values():
         insn["total"] += row["insn_total"]
-        got = row.get("extra", {})
-        extra["tried"] += got.get("tried", 0)
-        extra["matched"] += got.get("matched", 0)
-        extra["mismatched"] += len(got.get("mismatched", ()))
-        extra_excluded.update(got.get("excluded", {}))
+        insn["static"] += row.get("insn_static", row["insn_total"])
+        outside.update(row.get("outside", {}))
+        for kind, total, excluded_by in (("extra", extra, extra_excluded), ("search", directed, directed_excluded)):
+            got = row.get(kind, {})
+            total["tried"] += got.get("tried", 0)
+            total["matched"] += got.get("matched", 0)
+            total["mismatched"] += len(got.get("mismatched", ()))
+            total["lift_trials"] += got.get("lift_trials", 0)
+            excluded_by.update(got.get("excluded", {}))
+            if row["status"] == "verified":
+                total["used"] += len(got.get("used", ()))
+                total["functions"] += bool(got.get("used"))
         if row["status"] == "verified":
+            first = row.get("insn_covered_base", row["insn_covered"])
+            seeds_only = row.get("insn_covered_extra", row["insn_covered"])
+            static = row.get("insn_static", row["insn_total"])
             insn["covered"] += row["insn_covered"]
-            insn["covered_by_first_trials"] += row.get("insn_covered_base", row["insn_covered"])
+            insn["covered_by_first_trials"] += first
+            insn["covered_by_seeds"] += seeds_only
+            insn["covered_static"] += row.get("insn_covered_static", row["insn_covered"])
+            insn["static_in_verified"] += static
             insn["verified_functions_fully_covered"] += row["insn_covered"] == row["insn_total"]
-            insn["fully_covered_by_first_trials"] += row.get("insn_covered_base", row["insn_covered"]) == row["insn_total"]
-            extra["used"] += len(got.get("used", ()))
-            extra["functions_with_extra_trials"] += bool(got.get("used"))
+            insn["fully_covered_by_first_trials"] += first == row["insn_total"]
+            insn["fully_covered_by_seeds"] += seeds_only == row["insn_total"]
+            insn["verified_functions_static_fully_covered"] += row.get("insn_covered_static", -1) == static
 
     def rate(trials: str, seconds: str) -> float:
         return round(trials_by[trials] / time_by[seconds], 1) if time_by[seconds] > 0 else 0.0
@@ -362,7 +390,9 @@ def summarize(results: list[dict]) -> dict:
         "excluded_fast_trials": dict(sorted(excluded.items())),
         "fast_trials_resolved_in_step": resolved,
         "instructions": dict(insn),
+        "instructions_outside_static": {name: outside[name] for name in OUTSIDE_CLASSES},
         "extra_trials": {**dict(extra), "excluded": dict(sorted(extra_excluded.items()))},
+        "directed_trials": {**dict(directed), "excluded": dict(sorted(directed_excluded.items()))},
         "unsupported_mnemonics_by_functions": dict(blocked.most_common()),
         "coverage_of_verified": {b: coverage[b] for b in COVERAGE_BUCKETS if coverage[b]},
     }
@@ -390,18 +420,28 @@ def print_summary(summary: dict) -> None:
     print("untranslated mnemonics (functions blocked): "
           + (", ".join(f"{k} {v}" for k, v in summary["unsupported_mnemonics_by_functions"].items()) or "none"))
     print("coverage of verified functions: " + ", ".join(f"{k} {v}" for k, v in summary["coverage_of_verified"].items()))
-    insn, extra = summary["instructions"], summary["extra_trials"]
+    insn, extra, directed = summary["instructions"], summary["extra_trials"], summary["directed_trials"]
     if insn.get("total"):
         print(f"instructions: {insn.get('covered', 0)} of {insn['total']} "
               f"({100 * insn.get('covered', 0) / insn['total']:.1f}%) reached by matching trials of verified functions, "
               f"{insn.get('verified_functions_fully_covered', 0)} functions in full; by the first trials alone "
               f"{insn.get('covered_by_first_trials', 0)} "
               f"({100 * insn.get('covered_by_first_trials', 0) / insn['total']:.1f}%), "
-              f"{insn.get('fully_covered_by_first_trials', 0)} functions in full")
-    print(f"extra trials: {extra.get('tried', 0)} run on the reference, {extra.get('matched', 0)} matched, "
-          f"{extra.get('mismatched', 0)} mismatched, {extra.get('used', 0)} add coverage to "
-          f"{extra.get('functions_with_extra_trials', 0)} verified functions; excluded: "
-          + (", ".join(f"{k} {v}" for k, v in extra["excluded"].items()) or "none"))
+              f"{insn.get('fully_covered_by_first_trials', 0)} functions in full; by the seeds without the directed "
+              f"search {insn.get('covered_by_seeds', 0)} ({100 * insn.get('covered_by_seeds', 0) / insn['total']:.1f}%), "
+              f"{insn.get('fully_covered_by_seeds', 0)} functions in full")
+    if insn.get("static"):
+        outside = summary["instructions_outside_static"]
+        print(f"statically reachable instructions: {insn['static']} of {insn['total']}; reached by matching trials of "
+              f"verified functions {insn.get('covered_static', 0)} "
+              f"({100 * insn.get('covered_static', 0) / insn['static']:.1f}%), "
+              f"{insn.get('verified_functions_static_fully_covered', 0)} functions in full; outside the static set: "
+              + ", ".join(f"{k} {v}" for k, v in outside.items()))
+    for name, got in (("extra", extra), ("directed", directed)):
+        print(f"{name} trials: {got.get('tried', 0)} run on the reference, {got.get('matched', 0)} matched, "
+              f"{got.get('mismatched', 0)} mismatched, {got.get('used', 0)} add coverage to "
+              f"{got.get('functions', 0)} verified functions; excluded: "
+              + (", ".join(f"{k} {v}" for k, v in got["excluded"].items()) or "none"))
     run = summary.get("run")
     if run:
         print(f"run: {run['functions_run']} functions in {run['batches_run']} batches, {run['wall_seconds']} s wall, "
@@ -624,43 +664,61 @@ def cmd_ledger(args) -> int:
 
     parts: dict[str, list[str]] = {"ledger_part1.tsv": [], "ledger_part2.tsv": []}
     named: dict[str, list[str]] = {name: [] for name in TRIALS_PARTS}
-    extra_trials = extra_functions = covered_base = 0
+    extra_trials = extra_functions = directed_trials = directed_functions = 0
+    covered_base = covered_seeds = 0
     status = collections.Counter()
     modes = collections.Counter()
     seeds = collections.Counter()
     coverage = collections.Counter()
+    coverage_static = collections.Counter()
+    outside = collections.Counter()
     trials = matched = insn_total = insn_covered = full = 0
+    insn_static = static_in_verified = covered_static = full_static = 0
     for fn in functions:
         row = rows.get(fn.addr)
         if row is None:
-            fields = [f"{fn.addr:08x}", fn.sha256, "", "untested", "", "0", "0", "0", "0", "0", ""]
+            fields = [f"{fn.addr:08x}", fn.sha256, "", "untested", "", "0", "0", "0", "0", "0", "0", "0", ""]
             status["untested"] += 1
         else:
-            # The extra trials behind the row: the ones that add coverage and, for a
-            # mismatch, the ones that differ. `run --replay` runs exactly these.
-            got = row.get("extra", {})
-            tokens = list(got.get("used", ())) + list(got.get("mismatched", ()))
+            # The trials behind the row besides the first ones: the extra and directed trials
+            # that add coverage and, for a mismatch, the ones that differ. `run --replay` runs
+            # exactly these, in this order.
+            tokens = [token for kind in ("extra", "search") for token in row.get(kind, {}).get("used", ())]
+            tokens += [token for kind in ("extra", "search") for token in row.get(kind, {}).get("mismatched", ())]
             if tokens:
                 named[TRIALS_PARTS[0] if fn.addr < boundary else TRIALS_PARTS[1]].append(
                     f"{fn.addr:08x}\t" + " ".join(tokens))
+                with_overrides = sum("/" in token for token in tokens)
                 extra_trials += len(tokens)
                 extra_functions += 1
+                directed_trials += with_overrides
+                directed_functions += bool(with_overrides)
             note = " ".join(row["note"].split())
             if row["seeds"] != params.seeds:
                 note = "; ".join(filter(None, [f"{row['seeds']} seeds", note]))
             seeds[str(row["seeds"])] += 1
+            static = row.get("insn_static", row["insn_total"])
+            in_static = row.get("insn_covered_static", row["insn_covered"])
             fields = [row["address"], fn.sha256, row["lift_sha256"], row["status"], row["mode"], str(row["trials"]),
-                      str(row["matched"]), str(row["insn_total"]), str(row["insn_covered"]), str(len(tokens)), note]
+                      str(row["matched"]), str(row["insn_total"]), str(row["insn_covered"]), str(len(tokens)),
+                      str(static), str(in_static), note]
             status[row["status"]] += 1
             if row["status"] == "verified":
                 covered_base += row.get("insn_covered_base", row["insn_covered"])
+                covered_seeds += row.get("insn_covered_extra", row["insn_covered"])
                 modes[row["mode"]] += 1
                 coverage[coverage_bucket(row["insn_covered"], row["insn_total"])] += 1
+                coverage_static[coverage_bucket(in_static, static)] += 1
                 trials += row["trials"]
                 matched += row["matched"]
                 insn_covered += row["insn_covered"]
                 full += row["insn_covered"] == row["insn_total"]
+                static_in_verified += static
+                covered_static += in_static
+                full_static += in_static == static
             insn_total += row["insn_total"]
+            insn_static += static
+            outside.update(row.get("outside", {}))
         # An empty field is written as "-" so no line ends in a tab.
         parts["ledger_part1.tsv" if fn.addr < boundary else "ledger_part2.tsv"].append(
             "\t".join(f or "-" for f in fields))
@@ -685,7 +743,15 @@ def cmd_ledger(args) -> int:
         "instructions": {"total": insn_total, "covered_in_verified": insn_covered,
                          "verified_functions_fully_covered": full},
         "instructions_covered_by_first_trials": covered_base,
-        "extra_trials": {"functions": extra_functions, "trials": extra_trials, "files": trials_parts},
+        "instructions_covered_without_directed_search": covered_seeds,
+        # The second denominator: instructions a static path from the entry leads to.
+        "static_reachability": {
+            "reachable": insn_static, "reachable_in_verified": static_in_verified,
+            "covered_in_verified": covered_static, "verified_functions_fully_covered": full_static,
+            "outside": {name: outside[name] for name in OUTSIDE_CLASSES},
+            "coverage_histogram_of_verified": {b: coverage_static[b] for b in COVERAGE_BUCKETS}},
+        "extra_trials": {"functions": extra_functions, "trials": extra_trials, "with_overrides": directed_trials,
+                         "functions_with_overrides": directed_functions, "files": trials_parts},
         "trial_parameters": {"seeds_per_function": params.seeds, "second_round_seeds": args.retry_seeds,
                              "functions_by_seeds": dict(sorted(seeds.items())),
                              "min_comparable_trials": bv.MIN_COMPARABLE,
@@ -694,7 +760,10 @@ def cmd_ledger(args) -> int:
                              "explore_seeds": params.explore_seeds, "explore_budget": params.explore_budget,
                              "extra_trials_max": params.extra_max, "extra_rounds": bv.EXTRA_ROUNDS,
                              "extra_cost_max": bv.EXTRA_COST_MAX,
-                             "extra_reference_timeout_ms": params.extra_timeout_ms},
+                             "extra_reference_timeout_ms": params.extra_timeout_ms,
+                             "search_rounds": params.search_rounds, "search_trials_max": params.search_trials,
+                             "search_round_trials": bv.SEARCH_ROUND_TRIALS, "search_winners": bv.SEARCH_WINNERS,
+                             "search_reference_trials_max": params.search_max},
         "reference_cpu": cpu_brand(),
         "tools": {"python": platform.python_version(), "capstone": capstone.__version__, "msvc": msvc_version()},
         "tool_hash": tools,
@@ -704,7 +773,8 @@ def cmd_ledger(args) -> int:
     }
     (LEDGER_DIR / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="ascii", newline="\n")
     print(f"{LEDGER_DIR}: " + ", ".join(f"{s} {status[s]}" for s in STATUSES)
-          + f"; {extra_trials} extra trials of {extra_functions} functions")
+          + f"; {extra_trials} recorded trials of {extra_functions} functions, {directed_trials} of them with "
+          f"overrides")
     return 0
 
 

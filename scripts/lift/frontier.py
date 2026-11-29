@@ -57,28 +57,16 @@ from capstone import x86_const as X  # noqa: E402
 import batch_verify as bv  # noqa: E402
 import build_batch  # noqa: E402
 import driver  # noqa: E402
-from image import IMAGE_BASE, flat_image_path, function_index, load_image  # noqa: E402
+from flow import ECX_COND_IDS, PADDING_IDS, REG32, Flow, is_filler, mnemonic  # noqa: E402
+from image import IMAGE_BASE, flat_image_path, function_index  # noqa: E402
 from meta import STUB_KINDS, build_meta  # noqa: E402
 
 PROBE_BUDGET = 2_000_000  # steps a probed trial may run on the lifted side
 SCAN_LIMIT = 96           # instructions a backward scan looks at
 TRACE_DEPTH = 8
 
-COND_IDS = frozenset(getattr(X, "X86_INS_" + n) for n in (
-    "JAE", "JA", "JBE", "JB", "JCXZ", "JECXZ", "JE", "JGE", "JG", "JLE", "JL", "JNE", "JNO", "JNP", "JNS", "JO", "JP",
-    "JS", "LOOP", "LOOPE", "LOOPNE"))
-ECX_COND_IDS = frozenset(getattr(X, "X86_INS_" + n) for n in ("JCXZ", "JECXZ", "LOOP", "LOOPE", "LOOPNE"))
-END_IDS = frozenset(getattr(X, "X86_INS_" + n) for n in (
-    "RET", "RETF", "RETFQ", "IRET", "IRETD", "INT3", "UD2", "HLT", "INT", "INT1", "INTO", "SYSCALL", "SYSENTER"))
-PADDING_IDS = frozenset(getattr(X, "X86_INS_" + n) for n in ("INT3", "NOP"))
 FP_COMPARE = frozenset({"comiss", "ucomiss", "comisd", "ucomisd", "fcomi", "fcomip", "fucomi", "fucomip", "fcompi",
                         "fucompi", "sahf", "fnstsw", "ptest"})
-REG32 = {}
-for _full, _names in (("eax", ("EAX", "AX", "AL", "AH")), ("ecx", ("ECX", "CX", "CL", "CH")),
-                      ("edx", ("EDX", "DX", "DL", "DH")), ("ebx", ("EBX", "BX", "BL", "BH")), ("esp", ("ESP", "SP")),
-                      ("ebp", ("EBP", "BP")), ("esi", ("ESI", "SI")), ("edi", ("EDI", "DI"))):
-    for _name in _names:
-        REG32[getattr(X, "X86_REG_" + _name)] = _full
 STUB_REGS = ("eax", "ecx", "edx")
 COPIES = frozenset({"mov", "movzx", "movsx", "cmove", "cmovne", "cmova", "cmovae", "cmovb", "cmovbe", "cmovg",
                     "cmovge", "cmovl", "cmovle", "cmovs", "cmovns", "cmovo", "cmovno", "cmovp", "cmovnp", "xchg"})
@@ -95,212 +83,6 @@ EXCLUSION_RANK = ("ref_timeout", "lift_budget", "lift_foreign", "lift_unsupporte
 EXC_NAMES = {1: "divide error", 2: "breakpoint", 3: "illegal instruction", 4: "privileged instruction",
              5: "fp exception", 6: "trap instruction", 7: "other exception"}
 FIRST_TAGS = ("fast", "step")  # the result files of a function's first trials; extra trials are extra*
-
-
-def mnemonic(ins) -> str:
-    m = ins.mnemonic
-    return m.rsplit(" ", 1)[1] if " " in m else m
-
-
-# ---- static control flow ------------------------------------------------------------
-
-
-class Flow:
-    """Instructions of one function with their static successors."""
-
-    def __init__(self, meta) -> None:
-        self.meta = meta
-        self.insns = meta.insns
-        self.addrs = [ins.address for ins in self.insns]
-        self.index = {a: k for k, a in enumerate(self.addrs)}
-        self.n = len(self.insns)
-        image = load_image()
-        tables = sorted({op.mem.disp & 0xFFFFFFFF for ins in self.insns if ins.id == X.X86_INS_JMP
-                         for op in ins.operands if op.type == X.X86_OP_MEM and op.mem.scale == 4 and op.mem.index})
-        self.table_targets: dict[int, list[int]] = {}
-        self.table_bytes: set[int] = set()
-        for t, disp in enumerate(tables):
-            end = tables[t + 1] if t + 1 < len(tables) else disp + 4 * 4096
-            targets = []
-            for a in range(disp, end, 4):
-                off = a - IMAGE_BASE
-                if off < 0 or off + 4 > len(image):
-                    break
-                v = int.from_bytes(image[off:off + 4], "little")
-                if v not in self.index:
-                    break
-                targets.append(self.index[v])
-                self.table_bytes.update(range(a, a + 4))
-            self.table_targets[disp] = targets
-        for lo, hi in meta.windows:
-            self.table_bytes.update(range(lo, hi))
-        self.succ: list[tuple[int, ...]] = []
-        self.kind: list[str] = []  # "cond", "switch", "jmp", "call", "end", "flow"
-        for k, ins in enumerate(self.insns):
-            nxt = self.index.get(ins.address + ins.size)
-            fall = (nxt,) if nxt is not None else ()
-            ops = ins.operands
-            if ins.id in COND_IDS:
-                target = self.index.get(ops[0].imm & 0xFFFFFFFF) if ops and ops[0].type == X.X86_OP_IMM else None
-                self.kind.append("cond")
-                self.succ.append(fall + ((target,) if target is not None and (target,) != fall else ()))
-            elif ins.id == X.X86_INS_JMP:
-                if ops[0].type == X.X86_OP_IMM:
-                    target = self.index.get(ops[0].imm & 0xFFFFFFFF)
-                    self.kind.append("jmp")
-                    self.succ.append((target,) if target is not None else ())
-                elif ops[0].type == X.X86_OP_MEM and (ops[0].mem.disp & 0xFFFFFFFF) in self.table_targets:
-                    self.kind.append("switch")
-                    self.succ.append(tuple(dict.fromkeys(self.table_targets[ops[0].mem.disp & 0xFFFFFFFF])))
-                else:
-                    self.kind.append("end")
-                    self.succ.append(())
-            elif ins.id == X.X86_INS_CALL:
-                # The stub returns to the next instruction; a call into the body runs for real.
-                inner = self.index.get(ops[0].imm & 0xFFFFFFFF) if ops[0].type == X.X86_OP_IMM else None
-                self.kind.append("call")
-                self.succ.append(fall + ((inner,) if inner is not None and (inner,) != fall else ()))
-            elif ins.id in END_IDS:
-                self.kind.append("end")
-                self.succ.append(())
-            else:
-                self.kind.append("flow")
-                self.succ.append(fall)
-        self.pred: list[list[int]] = [[] for _ in range(self.n)]
-        for k, ss in enumerate(self.succ):
-            for s in ss:
-                self.pred[s].append(k)
-        self.entry = self.index.get(meta.fn.addr)
-        self._acc: dict[int, tuple[frozenset, frozenset]] = {}
-        self.stack = self._stack_offsets()
-
-    def _stack_offsets(self) -> list[tuple[int | None, int | None] | None]:
-        """(ESP, EBP) before each instruction, relative to ESP at the entry; None where not
-        known. The model's call stubs decide what a call does to ESP, so this follows them."""
-        out: list = [None] * self.n
-        if self.entry is None:
-            return out
-        out[self.entry] = (0, None)
-        todo = [self.entry]
-        esp_id, ebp_id = X.X86_REG_ESP, X.X86_REG_EBP
-        while todo:
-            k = todo.pop()
-            esp, ebp = out[k]
-            ins = self.insns[k]
-            m = mnemonic(ins)
-            ops = ins.operands
-            first = ops[0] if ops else None
-            dst = first.reg if first is not None and first.type == X.X86_OP_REG else 0
-            if m == "push":
-                esp = esp - first.size if esp is not None else None
-            elif m == "pop":
-                esp = esp + first.size if esp is not None else None
-                if dst == ebp_id:
-                    ebp = None
-                elif dst == esp_id:
-                    esp = None
-            elif m in ("pushfd", "popfd"):
-                esp = None if esp is None else esp - 4 if m == "pushfd" else esp + 4
-            elif m == "call":
-                pop = self.meta.calls.get(ins.address + ins.size, (0, False))[0]
-                esp = esp + pop if esp is not None else None
-            elif m == "leave":
-                esp, ebp = (ebp + 4 if ebp is not None else None), None
-            elif dst == esp_id:
-                src = ops[1] if len(ops) > 1 else None
-                if m in ("add", "sub") and src is not None and src.type == X.X86_OP_IMM and esp is not None:
-                    esp = esp + src.imm if m == "add" else esp - src.imm
-                elif m == "mov" and src is not None and src.type == X.X86_OP_REG and src.reg == ebp_id:
-                    esp = ebp
-                elif m == "lea" and src is not None and src.mem.index == 0 and src.mem.base in (esp_id, ebp_id):
-                    base = esp if src.mem.base == esp_id else ebp
-                    esp = base + src.mem.disp if base is not None else None
-                else:
-                    esp = None
-            elif dst == ebp_id and m not in ("cmp", "test"):
-                src = ops[1] if len(ops) > 1 else None
-                ebp = esp if m == "mov" and src is not None and src.type == X.X86_OP_REG and src.reg == esp_id else None
-            for s in self.succ[k]:
-                if out[s] is None:
-                    out[s] = (esp, ebp)
-                    todo.append(s)
-        return out
-
-    def slot_offset(self, k: int, op) -> int | None:
-        """Offset from the entry ESP of an ESP- or EBP-relative memory operand without index."""
-        state = self.stack[k]
-        mem = op.mem
-        if state is None or mem.index != 0:
-            return None
-        base = state[0] if mem.base == X.X86_REG_ESP else state[1] if mem.base == X.X86_REG_EBP else None
-        return base + mem.disp if base is not None else None
-
-    def falls_into(self, k: int) -> bool:
-        """The instruction before k in address order runs on into k."""
-        return k > 0 and self.kind[k - 1] in ("flow", "cond", "call") and k in self.succ[k - 1]
-
-    def access(self, k: int) -> tuple[frozenset, frozenset]:
-        got = self._acc.get(k)
-        if got is None:
-            try:
-                read, written = self.insns[k].regs_access()
-            except Exception:  # capstone has no access data for a few instructions
-                read, written = (), ()
-            got = (frozenset(REG32.get(r, r) for r in read), frozenset(REG32.get(r, r) for r in written))
-            self._acc[k] = got
-        return got
-
-    def reachable(self, roots) -> set[int]:
-        seen = set(roots)
-        todo = list(roots)
-        while todo:
-            for s in self.succ[todo.pop()]:
-                if s not in seen:
-                    seen.add(s)
-                    todo.append(s)
-        return seen
-
-    def cyclic(self) -> set[int]:
-        """Instructions that lie on a static cycle."""
-        index: dict[int, int] = {}
-        low: dict[int, int] = {}
-        on: set[int] = set()
-        stack: list[int] = []
-        out: set[int] = set()
-        for root in range(self.n):
-            if root in index:
-                continue
-            work = [(root, 0)]
-            index[root] = low[root] = len(index)
-            stack.append(root)
-            on.add(root)
-            while work:
-                v, i = work[-1]
-                if i < len(self.succ[v]):
-                    work[-1] = (v, i + 1)
-                    w = self.succ[v][i]
-                    if w not in index:
-                        index[w] = low[w] = len(index)
-                        stack.append(w)
-                        on.add(w)
-                        work.append((w, 0))
-                    elif w in on:
-                        low[v] = min(low[v], index[w])
-                else:
-                    work.pop()
-                    if work:
-                        low[work[-1][0]] = min(low[work[-1][0]], low[v])
-                    if low[v] == index[v]:
-                        comp = []
-                        while True:
-                            w = stack.pop()
-                            on.discard(w)
-                            comp.append(w)
-                            if w == v:
-                                break
-                        if len(comp) > 1 or v in self.succ[v]:
-                            out.update(comp)
-        return out
 
 
 # ---- where a value comes from ----------------------------------------------------------
@@ -582,22 +364,11 @@ def classify_function(meta, covered: int, excluded: dict[str, int], terminals: d
             # Reachable from the entry, but only past instructions no trial reached and that
             # have no reached predecessor themselves (the entry itself was never matched).
             put(k, ("detached", "behind an unreached entry", ""))
-        elif ins.id in PADDING_IDS or (mnemonic(ins) in ("lea", "mov", "xchg") and len(ins.operands) == 2
-                                        and _is_filler(ins)):
+        elif ins.id in PADDING_IDS or is_filler(ins):
             put(k, ("detached", "padding", ""))
         else:
             put(k, ("detached", "no static path from the entry", ""))
     return {"classes": classes, "frontier": frontier_count, "examples": examples}
-
-
-def _is_filler(ins) -> bool:
-    a, b = ins.operands
-    if a.type != X.X86_OP_REG:
-        return False
-    if b.type == X.X86_OP_REG:
-        return a.reg == b.reg
-    return b.type == X.X86_OP_MEM and b.mem.base == a.reg and b.mem.index == 0 and b.mem.disp == 0 \
-        and mnemonic(ins) == "lea"
 
 
 # ---- batch results -----------------------------------------------------------------------

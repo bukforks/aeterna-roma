@@ -21,6 +21,11 @@ Every fast trial also runs in step mode. At the end the test requires that
 each kind was actually seen in a trial that matched, so a suite that silently
 stopped exercising something fails instead of passing vacuously.
 
+A last stage runs the directed search (search.py, batch_verify.directed_search)
+on snippets no seed reaches in full: the search has to find input overrides
+that reach every instruction, find the same ones when it runs again, and the
+reference has to confirm every trial it found.
+
 Everything is written under generated/lifted/selftest_e2e/.
 """
 from __future__ import annotations
@@ -32,11 +37,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import batch_verify as bv  # noqa: E402
 import build_batch  # noqa: E402
 import build_ref  # noqa: E402
+import flow as flow_mod  # noqa: E402
+import search as search_mod  # noqa: E402
 import selftest_lift as sl  # noqa: E402
 from image import GENERATED  # noqa: E402
-from meta import override_id  # noqa: E402
+from meta import override_id, seed_for, trial_token  # noqa: E402
 from selftest_lift import FAST, SENTINEL, STACK_TOP, STEP, T_EXC, T_FAULT, T_LEAVE, T_STEP, Checker, Suite, le32  # noqa: E402
 
 WORK = GENERATED / "selftest_e2e"
@@ -649,6 +657,145 @@ def run_suite(c: Checker, suite: Suite, ref_dbg: Path, seen: collections.Counter
     return dict(stats)
 
 
+def build_search_suite() -> Suite:
+    """Snippets with an instruction that no seed reaches: each needs the input the search is
+    meant to find."""
+    s = Suite("search")
+    s.fn("s_callee", "c3 | ret")
+    # A field compared with a constant no fill value equals.
+    s.fn("s_field", """
+        8b 41 08                | mov eax, dword ptr [ecx + 8]
+        3d 78 56 34 12          | cmp eax, 0x12345678
+        75 {rel8:@out}          | jne {@out}
+        40                      | inc eax
+        @out: c3                | ret
+    """)
+    # Three pointers in a row, then a field. No fill value plus the constant is a pointer, so
+    # every link faults (in the zone that is always foreign, for most values) until it is repaired.
+    s.fn("s_chain", """
+        8b 46 10                | mov eax, dword ptr [esi + 0x10]
+        05 00 00 00 60          | add eax, 0x60000000
+        8b 58 04                | mov ebx, dword ptr [eax + 4]
+        81 c3 00 00 00 60       | add ebx, 0x60000000
+        8b 0b                   | mov ecx, dword ptr [ebx]
+        81 f9 ef be 00 00       | cmp ecx, 0xbeef
+        75 {rel8:@out}          | jne {@out}
+        41                      | inc ecx
+        @out: c3                | ret
+    """)
+    # A pointer plus a constant, and two fields that have to agree up to a constant.
+    s.fn("s_offset", """
+        8b 01                   | mov eax, dword ptr [ecx]
+        05 00 00 00 30          | add eax, 0x30000000
+        8b 10                   | mov edx, dword ptr [eax]
+        81 c2 67 45 23 01       | add edx, 0x1234567
+        3b 50 04                | cmp edx, dword ptr [eax + 4]
+        75 {rel8:@out}          | jne {@out}
+        42                      | inc edx
+        @out: c3                | ret
+    """)
+    # A table jump behind a range check on an argument minus a constant.
+    f = s.fn("s_switch", """
+        8b 44 24 04                 | mov eax, dword ptr [esp + 4]
+        2d 00 10 00 00              | sub eax, 0x1000
+        83 f8 03                    | cmp eax, 3
+        77 {rel8:@def}              | ja {@def}
+        ff 24 85 {abs32:ST}         | jmp dword ptr [eax*4 + {ST}]
+        @c0: b8 0a 00 00 00         | mov eax, 0xa
+        c3                          | ret
+        @c1: b8 0b 00 00 00         | mov eax, 0xb
+        c3                          | ret
+        @c2: b8 0c 00 00 00         | mov eax, 0xc
+        c3                          | ret
+        @c3: b8 0d 00 00 00         | mov eax, 0xd
+        c3                          | ret
+        @def: 31 c0                 | xor eax, eax
+        c3                          | ret
+    """)
+    s.synth.table("ST", [f.at("@c0"), f.at("@c1"), f.at("@c2"), f.at("@c3")])
+    # The result of the second of two calls.
+    s.fn("s_stub", """
+        e8 {rel32:s_callee}     | call {s_callee}
+        e8 {rel32:s_callee}     | call {s_callee}
+        3d 77 07 00 00          | cmp eax, 0x777
+        75 {rel8:@out}          | jne {@out}
+        40                      | inc eax
+        @out: c3                | ret
+    """)
+    return s
+
+
+def run_search(c: Checker, ref_dbg: Path) -> dict:
+    """The directed search end to end: seeds, search on the lifted side, confirmation on the reference."""
+    suite = build_search_suite()
+    synth = suite.synth
+    work = WORK / "search"
+    work.mkdir(parents=True, exist_ok=True)
+    synth.path = work / "image.bin"
+    synth.finish(c)
+    names = {f.addr: f.name for f in synth.fns.values() if f.name != "s_callee"}
+    entries = sorted(names)
+    params = bv.Params()
+    image = bytes(synth.buf)
+    stats: collections.Counter = collections.Counter()
+    saved = (bv.flat_image_path, bv.REF_DBG, flow_mod.load_image, search_mod.load_image)
+    bv.flat_image_path, bv.REF_DBG = (lambda: synth.path), ref_dbg
+    flow_mod.load_image = search_mod.load_image = lambda: image
+    try:
+        fast = {e: [(seed_for(e, i), FAST, 0) for i in range(params.seeds)] for e in entries}
+        with synth.installed() as meta_for:
+            batch = build_batch.build_batch(entries, work, fast, meta_for=meta_for)
+            flows = {e: flow_mod.Flow(meta_for(e)) for e in entries}
+        heads = bv.split_jobs(batch.job_file.read_text(encoding="ascii"))
+        timings: dict[str, float] = {}
+        # The limit of an extra trial for the first trials too: a busy machine must not fail the test.
+        ref, lift, cov = bv.run_pair(work, "fast", batch.runner, heads, fast, params.extra_timeout_ms, timings)
+        base = {}
+        for e in entries:
+            covered = 0
+            for trial in fast[e]:
+                key = bv.trial_key(e, trial)
+                c.eq(f"search {names[e]} seed {trial[0]:x}: the seed's trial", bv.compare(ref.get(key), lift.get(key)),
+                     "match")
+                covered |= cov.get(key, 0)
+            base[e] = covered
+            c.ok(f"search {names[e]}: the seeds leave an instruction unreached", covered.bit_count() < flows[e].n)
+        parents = {e: [(i, ()) for i in range(params.seeds)] for e in entries}
+        found = []
+        for _ in range(2):
+            counts: collections.Counter = collections.Counter()
+            got, spent = bv.directed_search(work, batch.runner, heads, params, base, parents, flows, timings, counts,
+                                            keep=False)
+            found.append(({e: sorted((bitmap, cost, trial_token(*token)) for bitmap, (cost, token) in got[e].items())
+                           for e in entries}, spent))
+            c.eq("search: records the planner could not read", counts["search_plan_errors"], 0)
+        c.ok("search: a second search finds the same trials after the same number of proposals", found[0] == found[1])
+        counts = collections.Counter()
+        state = bv.extra_stage(work, batch.runner, heads, params, base, got, None, timings, counts, kind="directed",
+                               limit=params.search_max)
+        for e in entries:
+            st = state[e]
+            what = f"search {names[e]}"
+            reach, outside = flow_mod.static_reach(flows[e])
+            c.eq(f"{what}: instructions on a static path from the entry", (reach.bit_count(), sum(outside.values())),
+                 (flows[e].n, 0))
+            c.eq(f"{what}: instructions reached by matching trials", st["covered"].bit_count(), flows[e].n)
+            c.eq(f"{what}: directed trials that differ on the reference", st["mismatches"], [])
+            c.eq(f"{what}: directed trials the reference excluded", dict(st["excluded"]), {})
+            c.ok(f"{what}: every directed trial has overrides", st["used"] and all(token[1] for token in st["used"]))
+            c.eq(f"{what}: directed trials that matched", st["matched"], len(st["tried"]))
+            stats["directed trials"] += len(st["used"])
+            stats["proposals"] += spent.get(e, 0)
+            print(f"    {names[e]}: " + " ".join(trial_token(*token) for token in st["used"]))
+            if names[e] == "s_chain":
+                c.ok(f"{what}: reached through two repaired pointers and a field",
+                     any(len(token[1]) >= 3 for token in st["used"]))
+        stats["functions"] = len(entries)
+    finally:
+        bv.flat_image_path, bv.REF_DBG, flow_mod.load_image, search_mod.load_image = saved
+    return dict(stats)
+
+
 def main() -> int:
     WORK.mkdir(parents=True, exist_ok=True)
     ref_dbg, _ = build_ref.build()
@@ -662,6 +809,10 @@ def main() -> int:
         print(f"  {suite.synth.name}: {len(suite.synth.fns)} functions; "
               + ", ".join(f"{k} {v}" for k, v in sorted(stats.items())))
         c.report(suite.synth.name, since)
+    since = len(c.failures)
+    stats = run_search(c, ref_dbg)
+    print("  search: " + ", ".join(f"{k} {v}" for k, v in sorted(stats.items())))
+    c.report("search", since)
     since = len(c.failures)
     for kind in REQUIRED:
         c.ok(f"kind {kind} seen in a matching trial", seen[kind] > 0)
