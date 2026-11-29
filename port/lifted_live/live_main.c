@@ -2904,7 +2904,7 @@ static struct {
     uint32_t user_data;
 } g_windows[64];
 
-static __declspec(thread) uint32_t g_creating_wndproc, g_creating_param;
+static __declspec(thread) uint32_t g_creating_wndproc, g_creating_param, g_creating_name, g_creating_class;
 
 static void win_set_class(const wchar_t *name, uint32_t proc) {
     size_t i, empty = 64u;
@@ -3037,8 +3037,8 @@ static LRESULT CALLBACK host_wndproc_trampoline(HWND hwnd, UINT msg, WPARAM wp, 
         wr32(cs32 + 24u, (uint32_t)cs->y);
         wr32(cs32 + 28u, (uint32_t)cs->x);
         wr32(cs32 + 32u, (uint32_t)cs->style);
-        wr32(cs32 + 36u, 0u);
-        wr32(cs32 + 40u, 0u);
+        wr32(cs32 + 36u, g_creating_name);  /* lpszName and lpszClass as the guest gave them to CreateWindowExW */
+        wr32(cs32 + 40u, g_creating_class);
         wr32(cs32 + 44u, (uint32_t)cs->dwExStyle);
         args[0] = (uint32_t)(uintptr_t)hwnd;
         args[1] = msg;
@@ -3140,10 +3140,13 @@ SHIM(CreateWindowExW) {
     LPCWSTR title = a[2] != 0u ? (LPCWSTR)GP(a[2]) : NULL;
     uint32_t proc = win_find_class(cls);
     uint32_t prev_proc = g_creating_wndproc, prev_param = g_creating_param;
+    uint32_t prev_name = g_creating_name, prev_class = g_creating_class;
     HWND hwnd;
     (void)c;
     g_creating_wndproc = proc;
     g_creating_param = a[11];
+    g_creating_name = a[2];
+    g_creating_class = a[1];
     hwnd = CreateWindowExW(
         a[0], cls, title, a[3],
         (int)(int32_t)a[4], (int)(int32_t)a[5], (int)(int32_t)a[6], (int)(int32_t)a[7],
@@ -3151,6 +3154,8 @@ SHIM(CreateWindowExW) {
     LAST_ERROR();
     g_creating_wndproc = prev_proc;
     g_creating_param = prev_param;
+    g_creating_name = prev_name;
+    g_creating_class = prev_class;
     if (hwnd != NULL && g_main_hwnd == NULL) {
         g_main_hwnd = hwnd;
     }
@@ -3173,11 +3178,37 @@ SHIM(DestroyWindow) {
     return (uint32_t)ok;
 }
 
+/* DefWindowProcW of a message from guest code, its lParam as Windows takes it. Guest pointers are host pointers,
+ * widened without sign (WM_SETTEXT, WM_GETTEXT). WM_NCCREATE and WM_CREATE carry the 32-bit CREATESTRUCTW that
+ * host_wndproc_trampoline gave the guest: Windows gets a host one made from it. WM_NCCREATE's DefWindowProcW sets
+ * the window text from its lpszName; answered without Windows, it left the game's window untitled. */
+static LRESULT def_window_proc32(uint32_t h, uint32_t msg, uint32_t wp, uint32_t lp) {
+    HWND hwnd = H32(HWND, h);
+    if ((msg == WM_NCCREATE || msg == WM_CREATE) && lp != 0u) {
+        CREATESTRUCTW cs;
+        cs.lpCreateParams = PTR(rd32(lp + 0u));
+        cs.hInstance = GetModuleHandleW(NULL); /* the guest saw FAKE_EXE; CreateWindowExW was given this */
+        cs.hMenu = H32(HMENU, rd32(lp + 8u));
+        cs.hwndParent = H32(HWND, rd32(lp + 12u));
+        cs.cy = (int)(int32_t)rd32(lp + 16u);
+        cs.cx = (int)(int32_t)rd32(lp + 20u);
+        cs.y = (int)(int32_t)rd32(lp + 24u);
+        cs.x = (int)(int32_t)rd32(lp + 28u);
+        cs.style = (LONG)rd32(lp + 32u);
+        cs.lpszName = (LPCWSTR)PTR(rd32(lp + 36u));
+        cs.lpszClass = RES_STR(rd32(lp + 40u));
+        cs.dwExStyle = rd32(lp + 44u);
+        return DefWindowProcW(hwnd, msg, (WPARAM)wp, (LPARAM)&cs);
+    }
+    if (msg == WM_SETTEXT || msg == WM_GETTEXT) {
+        return DefWindowProcW(hwnd, msg, (WPARAM)wp, (LPARAM)(uintptr_t)lp);
+    }
+    return DefWindowProcW(hwnd, msg, (WPARAM)wp, (LPARAM)(int32_t)lp);
+}
+
 SHIM(DefWindowProcW) {
     (void)c;
-    if (a[1] == WM_NCCREATE) return 1u;
-    if (a[1] == WM_CREATE) return 0u;
-    return (uint32_t)DefWindowProcW(H32(HWND, a[0]), a[1], (WPARAM)a[2], (LPARAM)(int32_t)a[3]);
+    return (uint32_t)def_window_proc32(a[0], a[1], a[2], a[3]);
 }
 
 SHIM(CallWindowProcW) {
@@ -3188,9 +3219,7 @@ SHIM(CallWindowProcW) {
         int stopped = guest_call(fn, 4u, args);
         return stopped ? 0u : g_c->r[LM_EAX];
     }
-    if (a[2] == WM_NCCREATE) return 1u;
-    if (a[2] == WM_CREATE) return 0u;
-    return (uint32_t)DefWindowProcW(H32(HWND, a[1]), a[2], (WPARAM)a[3], (LPARAM)(int32_t)a[4]);
+    return (uint32_t)def_window_proc32(a[1], a[2], a[3], a[4]);
 }
 
 SHIM(ShowWindow) { (void)c; return (uint32_t)ShowWindow(H32(HWND, a[0]), (int)(int32_t)a[1]); }
@@ -3513,7 +3542,9 @@ SHIM(DispatchMessageW) {
 
 SHIM(SendMessageW) {
     (void)c;
-    if (a[1] == WM_GETTEXT || a[1] == WM_SETTEXT) return 0u;
+    if (a[1] == WM_GETTEXT || a[1] == WM_SETTEXT) { /* the text: a guest pointer, which is a host one */
+        return (uint32_t)SendMessageW(H32(HWND, a[0]), a[1], (WPARAM)a[2], (LPARAM)(uintptr_t)a[3]);
+    }
     return (uint32_t)SendMessageW(H32(HWND, a[0]), a[1], (WPARAM)a[2], (LPARAM)(int32_t)a[3]);
 }
 SHIM(PostQuitMessage) { (void)c; PostQuitMessage((int)(int32_t)a[0]); return 0u; }
