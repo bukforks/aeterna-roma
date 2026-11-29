@@ -4758,6 +4758,18 @@ static int guest_call(uint32_t entry, uint32_t nargs, const uint32_t *args) {
 
 /* ---- loader ---------------------------------------------------------------------------------- */
 
+/* [lo, hi) reserved, the part of it in the heap with MEM_WRITE_WATCH: the Direct3D bridge asks GetWriteWatch
+ * which pages of a dynamic resource's shadow the guest wrote (d3d11_bridge.c, Map). */
+static int reserve_host_range(uint64_t lo, uint64_t hi) {
+    const uint64_t heap_lo = lo > HEAP_LO ? lo : HEAP_LO, heap_hi = hi < HEAP_HI ? hi : HEAP_HI;
+    if (heap_lo >= heap_hi) {
+        return VirtualAlloc((void *)(uintptr_t)lo, (SIZE_T)(hi - lo), MEM_RESERVE, PAGE_NOACCESS) != NULL;
+    }
+    return (lo == heap_lo || VirtualAlloc((void *)(uintptr_t)lo, (SIZE_T)(heap_lo - lo), MEM_RESERVE, PAGE_NOACCESS) != NULL) &&
+           VirtualAlloc((void *)(uintptr_t)heap_lo, (SIZE_T)(heap_hi - heap_lo), MEM_RESERVE | MEM_WRITE_WATCH, PAGE_NOACCESS) != NULL &&
+           (heap_hi == hi || VirtualAlloc((void *)(uintptr_t)heap_hi, (SIZE_T)(hi - heap_hi), MEM_RESERVE, PAGE_NOACCESS) != NULL);
+}
+
 /* Reserves every free range of the host's low 4 GiB, so guest address a can be host address a and nothing of the
  * host's lands there later. Pages the host already uses there (the shared-data pages at 0x7ffe0000 on Windows)
  * are marked reserved and never handed to the guest. */
@@ -4778,7 +4790,7 @@ static void reserve_guest_space(void) {
             continue;
         }
         lo = (lo + 0xffffu) & ~0xffffull; /* allocation granularity; the rest of that block is the host's */
-        if (lo < hi && VirtualAlloc((void *)(uintptr_t)lo, (SIZE_T)(hi - lo), MEM_RESERVE, PAGE_NOACCESS) == NULL) {
+        if (lo < hi && !reserve_host_range(lo, hi)) {
             fprintf(stderr, "live: cannot reserve guest addresses %08llx-%08llx (error %lu)\n", (unsigned long long)lo,
                     (unsigned long long)hi, GetLastError());
             exit(2);

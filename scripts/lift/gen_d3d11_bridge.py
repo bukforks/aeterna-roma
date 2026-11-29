@@ -29,6 +29,9 @@ with static assertions.
         this checkout's live_main.c compiled with the two lines that include the bridge, and linked
         when generated/lifted/live/lifted.lib is there.
     python scripts/lift/gen_d3d11_bridge.py --test --runner <checkout>   the last step on another checkout
+    python scripts/lift/gen_d3d11_bridge.py --bench [warp]   the two test builds run with --bench: what a
+        Map and Unmap of a dynamic resource cost through the bridge and natively, on the hardware adapter
+        (or WARP). Timings, printed and not checked; the results of the maps are checked.
 """
 from __future__ import annotations
 
@@ -323,14 +326,9 @@ def check_runner(root: Path, out: Path) -> None:
         print(f"{source} with the bridge included: compiles (that checkout has no lifted.lib to link against)", flush=True)
 
 
-def run_test(runner: Path) -> int:
-    """The x86 layout proof, the WARP end-to-end test in both configurations, and the real live_main.c."""
-    out = GENERATED / "d3d11_bridge"
-    out.mkdir(parents=True, exist_ok=True)
+def build_tests(out: Path):
+    """test_d3d11_bridge.c built twice: each executable as it is built."""
     test = TARGET.with_name("test_d3d11_bridge.c")
-    # The bridge's 32-bit structures are asserted field by field against the SDK's own under _M_IX86.
-    run_tool(["cl", "/nologo", "/std:c17", "/TC", "/W4", "/WX", "/Zs", "/D_CRT_SECURE_NO_WARNINGS", str(TARGET)], cwd=out, arch="x86")
-    print("d3d11_bridge.c: 32-bit structure layouts match the x86 SDK headers", flush=True)
     builds = (
         ("test_d3d11_bridge.exe", [str(test), str(TARGET)]),  # the bridge as a source of its own
         ("test_d3d11_bridge_live.exe", ["/DTEST_LIVE", str(test)]),  # the bridge included, as in live_main.c
@@ -340,6 +338,29 @@ def run_test(runner: Path) -> int:
         objs = out / exe.stem  # the two builds compile the same test source: keep their objects apart
         objs.mkdir(exist_ok=True)
         run_tool(["cl", *RUNTIME_CFLAGS, f"/Fo{objs}\\", f"/Fe{exe}", *sources, "/link", "/INCREMENTAL:NO"], cwd=out)
+        yield exe
+
+
+def run_bench(warp: bool) -> int:
+    out = GENERATED / "d3d11_bridge"
+    out.mkdir(parents=True, exist_ok=True)
+    for exe in build_tests(out):
+        code = subprocess.run([str(exe), "--bench", *(["warp"] if warp else [])], cwd=out).returncode
+        if code != 0:
+            print(f"{exe.name} --bench failed: exit code {code & 0xffffffff:#x}", file=sys.stderr)
+            return 1
+    return 0
+
+
+def run_test(runner: Path) -> int:
+    """The x86 layout proof, the WARP end-to-end test in both configurations, and the real live_main.c."""
+    out = GENERATED / "d3d11_bridge"
+    out.mkdir(parents=True, exist_ok=True)
+    # The bridge's 32-bit structures are asserted field by field against the SDK's own under _M_IX86.
+    run_tool(["cl", "/nologo", "/std:c17", "/TC", "/W4", "/WX", "/Zs", "/D_CRT_SECURE_NO_WARNINGS", str(TARGET)], cwd=out, arch="x86")
+    print("d3d11_bridge.c: 32-bit structure layouts match the x86 SDK headers", flush=True)
+    for exe in build_tests(out):
+        name = exe.name
         for args in ([], ["--debug-layer"]):
             code = subprocess.run([str(exe), *args], cwd=out).returncode
             if code != 0:
@@ -350,6 +371,8 @@ def run_test(runner: Path) -> int:
 
 
 def main(argv: list[str]) -> int:
+    if "--bench" in argv:
+        return run_bench("warp" in argv)
     headers, version = sdk_headers()
     types = Types(headers)
     block = render(parse_interfaces(headers, types), parse_exports(headers, types), version)

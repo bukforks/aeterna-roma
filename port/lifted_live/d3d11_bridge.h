@@ -81,7 +81,9 @@ struct lift_ctx;
 typedef uint32_t (*d3d11_bridge_fn)(struct lift_ctx *c, const uint32_t *a);
 
 typedef struct d3d11_bridge_host {
-    /* Guest heap. galloc returns a guest address, 0 when memory is exhausted. */
+    /* Guest heap. galloc returns a guest address, 0 when memory is exhausted. Where that memory is reserved
+     * with MEM_WRITE_WATCH (live_main.c's heap), Unmap of a large dynamic buffer mapped WRITE_NO_OVERWRITE
+     * copies back only the pages written; elsewhere it copies the whole shadow (d3d11_bridge.c, Map). */
     uint32_t (*galloc)(uint32_t size, int zero);
     void (*gfree)(uint32_t p);
     /* Makes fn callable by the guest as a stdcall function of nargs dwords and returns its guest address, 0
