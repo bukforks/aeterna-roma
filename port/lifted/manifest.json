@@ -1,50 +1,103 @@
 {
-  "model_version": 1,
+  "model_version": 2,
   "functions": 81280,
   "status_counts": {
-    "verified": 81271,
+    "verified": 81280,
     "mismatch": 0,
-    "unsupported": 9,
+    "unsupported": 0,
     "uncomparable": 0,
     "untested": 0
   },
   "verified_by_mode": {
-    "fast": 80299,
-    "step": 972
+    "fast": 80307,
+    "step": 973
   },
   "verified_trials": {
-    "comparable": 1279206,
-    "matched": 1279206
+    "comparable": 1278904,
+    "matched": 1278904
   },
   "coverage_histogram_of_verified": {
-    "0-9%": 1857,
-    "10-19%": 3760,
-    "20-29%": 5128,
-    "30-39%": 4067,
-    "40-49%": 3835,
-    "50-59%": 4035,
-    "60-69%": 3830,
-    "70-79%": 3696,
-    "80-89%": 4037,
-    "90-99%": 3558,
-    "100%": 43468
+    "0-9%": 55,
+    "10-19%": 278,
+    "20-29%": 432,
+    "30-39%": 441,
+    "40-49%": 550,
+    "50-59%": 699,
+    "60-69%": 1121,
+    "70-79%": 1572,
+    "80-89%": 2183,
+    "90-99%": 6828,
+    "100%": 67121
   },
   "instructions": {
     "total": 6570415,
-    "covered_in_verified": 2960323,
-    "verified_functions_fully_covered": 43468
+    "covered_in_verified": 5576151,
+    "verified_functions_fully_covered": 67121
+  },
+  "instructions_covered_by_first_trials": 2965854,
+  "instructions_covered_without_directed_search": 4497854,
+  "static_reachability": {
+    "reachable": 6570284,
+    "reachable_in_verified": 6570284,
+    "covered_in_verified": 5576145,
+    "verified_functions_fully_covered": 67122,
+    "outside": {
+      "padding": 2,
+      "table data": 0,
+      "no static path": 129
+    },
+    "coverage_histogram_of_verified": {
+      "0-9%": 54,
+      "10-19%": 278,
+      "20-29%": 432,
+      "30-39%": 441,
+      "40-49%": 550,
+      "50-59%": 699,
+      "60-69%": 1121,
+      "70-79%": 1572,
+      "80-89%": 2183,
+      "90-99%": 6828,
+      "100%": 67122
+    }
+  },
+  "extra_trials": {
+    "functions": 36034,
+    "trials": 115636,
+    "with_overrides": 50854,
+    "functions_with_overrides": 19392,
+    "files": {
+      "trials_part1.tsv": {
+        "rows": 17460,
+        "sha256": "c0b499ef225202be9ee2a4466990e1913b9a34b94d0288882d611a425f86845e"
+      },
+      "trials_part2.tsv": {
+        "rows": 18574,
+        "sha256": "9685d57f3357ba0117b3f0288ddba1b101ad3bd9e9776460ff13d914b8aa4821"
+      }
+    }
   },
   "trial_parameters": {
     "seeds_per_function": 16,
     "second_round_seeds": 64,
     "functions_by_seeds": {
-      "16": 81255,
-      "64": 25
+      "16": 81256,
+      "64": 24
     },
     "min_comparable_trials": 8,
     "step_budget": 4000,
     "confirm_budget": 100000,
-    "reference_timeout_ms": 50
+    "reference_timeout_ms": 50,
+    "explore_seeds": 4096,
+    "explore_budget": 20000,
+    "extra_trials_max": 64,
+    "extra_rounds": 3,
+    "extra_cost_max": 4000,
+    "extra_reference_timeout_ms": 2000,
+    "search_rounds": 32,
+    "search_trials_max": 4096,
+    "search_round_trials": 256,
+    "search_winners": 8,
+    "search_reference_trials_max": 64
   },
   "reference_cpu": "Intel(R) Core(TM) i9-14900KS",
   "tools": {
@@ -52,42 +105,44 @@
     "capstone": "5.0.7",
     "msvc": "19.51.36260"
   },
-  "tool_hash": "b0114088b0b9eaae78e568f995894ee2382287c7191d845a408a6462333d46b0",
+  "tool_hash": "8101e851a8deffe5a43121e32c7c87a04b5a81484f26dc4fb1d6061a4f650a25",
   "image_sha256": "0015b87ddb9ac4dc6939401dd134cede6d69fda5d78ae1ca9c9cdfc6cb8fefec",
   "tool_sources": {
-    "port/lifted_runtime/lift_model.h": "4055dabd4b38a6a3af40db1bb54705d550903fc827a7a194899fdffde8843462",
-    "port/lifted_runtime/lift_rt.h": "0e8c03208f350d9c334554b9286cad34dcd1c081e803a3f544d0129cda118f7d",
-    "port/lifted_runtime/lift_rt.c": "c9892e04f19c43a82626276a625b544da3bf92d35485085455a4a33c509b2e9d",
-    "port/lifted_runtime/lift_main.c": "82c41f3b7d9603f035cdffb36e8d733f56cba1b17a07c4487b3d0b367fc02f60",
-    "tests/lift_ref/ref_dbg.c": "63523f59bdb1de8e410c251a89afbee65aab0edb7f95e158b51c3a51361c33bc",
+    "port/lifted_runtime/lift_model.h": "c13867fcbb2fa42abd6318b905b28275d07283672d5a0270c23c6d8a9e08fb71",
+    "port/lifted_runtime/lift_rt.h": "455efea80d97999060a29126d5239201fcf47e3b295639d7507bcbde48249629",
+    "port/lifted_runtime/lift_rt.c": "7133a968483be059f4934095c7be78b067d68c622e5103bcc9639714500eb3da",
+    "port/lifted_runtime/lift_main.c": "6b124059c836fdc97344663d2cbd472dc943b0c6db9ad1f8b78ce48e207a5279",
+    "tests/lift_ref/ref_dbg.c": "bd0c742c5a4c95642f6a360306414e2ca49fea4e5c1f937bb5dcefa58792c60d",
     "tests/lift_ref/ref_child.c": "5ae28e37861df87725b5a5074cb091bf8a750ebe0db4b61da89ccacc3c4178e2",
     "scripts/lift/image.py": "b28fcc0aa449db6c1807aa745105e4106a31a866d847819b508e4a987b65edb5",
-    "scripts/lift/meta.py": "99cb992432528062b993c983af69f7ff2fa154452fdcdafc9a64bec9b17dc92c",
-    "scripts/lift/lifter.py": "19a2b26a579a7ad9ceb0ec0ea987d70432a5747e6961e4fdc6f41f55718047ab",
+    "scripts/lift/meta.py": "f900f5848887a73d77482789de1e4939bb00fae97b18391aa4db9a9d5c68eaa4",
+    "scripts/lift/flow.py": "e069936c3263225399643da0778ed1e594e6281ba61c05e6e2bc53860870fc07",
+    "scripts/lift/search.py": "b651cf161b4026d117ffd3d5fa14783d9f327fe55f7bef30de115125af6370e9",
+    "scripts/lift/lifter.py": "f3e5cab8716101bc1d0ba9c0e18fcf315c001278db7c15aacae934b3f231bb0d",
     "scripts/lift/build_batch.py": "c8061d349ca997cac7a5c2e1309d6edc3d906180ac26159e9d509b10c8a186ee",
     "scripts/lift/build_ref.py": "255ecce72ec3cebf7def4cdc7988dbea4b571fc56bf6092ec645a6c0d52f1d12",
     "scripts/lift/toolchain.py": "f165b60480a6f49d8b51a476108cc4d530b20be15dba3cc0861739917d961118",
-    "scripts/lift/batch_verify.py": "637f906fe9ec485ca09822dc7d2f507dc91894743359dc04c419522e9d4f937f",
+    "scripts/lift/batch_verify.py": "d9243aa76141bde4659856b0eaf86fdd0321458ec4aa72fd9fd8a76d0d8dce4b",
     "scripts/lift/ops/__init__.py": "1efdd9cabab48d819c2b29b1244890b1c4687d041eb02a8637025a3c17e1779e",
     "scripts/lift/ops/arith.py": "006b0806cbce71937024c70761d017de6a465a14a7722a9bf53d16e1588ce560",
-    "scripts/lift/ops/base.py": "9478ae7786ba9305e04495e3b562f96f821f6de8ab96ba493a0657875fabb873",
+    "scripts/lift/ops/base.py": "336e964591879117d4fb5e3ca1f23cc048ddf6d4f0ed8b49c6d567a84370a09d",
     "scripts/lift/ops/control.py": "df57bfd2aefa625b1cf472a2433d04f803da0d12ac4d632ccd54e317dbec0661",
     "scripts/lift/ops/logic.py": "edd1b86bf22d57b3181e250cb305c5a0280ba81cc534d6fdd32d89bdb7ae1f86",
     "scripts/lift/ops/misc.py": "7f19b7fe9ca23f2d22088b5cbccd7f0f24118e414933bc04fa95a429f98d232b",
     "scripts/lift/ops/move.py": "1199796b34263e80be9bee3dc10291fd21897017806209309691bdbae7dc966f",
     "scripts/lift/ops/string.py": "4b07f7d59110f0698e342d679a6b6941d6a05ba4626b86f317962931cc099d2a",
-    "scripts/lift/ops/thunks.py": "1885aac691aa8a1160350200b8ba9f5b727b07e54a56c9569f9dc6067620d471",
+    "scripts/lift/ops/thunks.py": "77e0c0bb4a9ba05ee4b0e1b5c05b0f3af689f0b82a40c3849898d38ab03e9028",
     "work/binary_contracts/function_contracts_part1.tsv": "7067954b2ebdf30e7935f5ab5f4dc95670579496ebddc30ee02a74ced197425b",
     "work/binary_contracts/function_contracts_part2.tsv": "50e4a3a447fcb8b065cbd3015428b7e0d3f4e3bf57141c5be6508257e5c0994a"
   },
   "ledger": {
     "ledger_part1.tsv": {
       "rows": 40640,
-      "sha256": "d398cfb57068e38008353cc3258a0d584b84a1071456ed2e1bbb895b4165470e"
+      "sha256": "44e8e7f86c28f57c927eea2570226249079a95a5677d50e293647602ddcc2cbc"
     },
     "ledger_part2.tsv": {
       "rows": 40640,
-      "sha256": "b538822940ea9b99541560837ee74eec243bcc74b06cfc8f8de6f2b829dbd7c8"
+      "sha256": "a4ab755909144cc41cf75e0ac762e7bab2c21935ad9e637704772d51c01aa541"
     }
   }
 }

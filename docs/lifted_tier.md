@@ -803,7 +803,8 @@ The ledger's `extra` column is the number of trials listed for the function;
 `extra_trials` (functions, trials, and row count and hash of each trials
 file), `instructions_covered_by_first_trials` and the parameters above.
 
-Measured on the whole inventory (16 workers, 1850 s wall, of which the
+Measured on the whole inventory with the tools of `dc5a782`, before the
+directed search and the YMM / x87-environment model (16 workers, 1850 s wall, of which the
 exploration is 21,150 of 29,217 process-seconds): 154,850,857 lifted-only
 trials explored for the 37,800 verified functions their first trials do not
 reach in full; 64,784 trials chosen and run on the
@@ -867,6 +868,23 @@ with overrides and the functions that have one, and
 stage. A record the planner cannot read costs proposals, not a result
 (`search_plan_errors` in a batch's `trials` counts).
 
+Measured on the whole inventory, in the run behind the committed ledger
+(2026-11-28, 24 workers; 24 batches spread over the inventory first, 221 s
+wall, then the other 180 and the second round, 1,327 s wall; lifted-side
+exploration 23,422 of 33,774 batch-seconds): all 81,280 functions verified,
+0 mismatching. Instructions reached by matching trials of verified functions:
+2,965,854 (45.1%) by the first trials alone, 4,497,854 (68.5%) with the
+further seeds, 5,576,151 of 6,570,415 (84.9%) with the directed search;
+functions reached in full: 43,471, 56,536 and 67,121. Further seeds: 64,787
+run on the reference, 64,782 matched, 5 excluded (4 `ref_harness`, 1
+`ref_timeout`), none mismatched. Directed search: 526,496 parent trials run
+again with records, 1,096,826 proposals run on the lifted side, 0 planning
+errors; 50,875 found trials run on the reference, 50,854 matched, 21 excluded
+(18 `ref_harness`, 3 `lift_foreign`), none mismatched; they are used by
+19,392 functions. The trials files list 115,636 trials of 36,034 functions,
+50,854 of them with overrides. Of the 6,570,415 instructions 6,570,284 are
+statically reachable (outside: 2 padding, 129 without a static path).
+
 ### Static reachability
 
 `insn_total` counts every instruction of the body ranges, including padding
@@ -912,7 +930,8 @@ it is a classification for planning, not a proof. `--first-trials` leaves the
 extra trials out, which is the measurement before them. The tool feeds nothing
 into the ledger and is not part of the batch key.
 
-Measured on the run behind the ledger (`--probe`; unreached instructions of
+Measured on the run behind the ledger of `dc5a782`, before the directed
+search, and not run again since (`--probe`; unreached instructions of
 verified functions, frontier classes with what lies behind them):
 
 | Class | First trials alone | With extra trials |
