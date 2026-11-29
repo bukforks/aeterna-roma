@@ -36,16 +36,11 @@ add_library(rome2_public_ported STATIC
   "${ROME2_ROOT}/port/x64_ported/ported_100e2460_growth_branch.c"
   "${ROME2_ROOT}/port/x64_ported/ported_100e2460_preallocated_branch.c"
   "${ROME2_ROOT}/port/x64_ported/ported_100e2460_router.c"
-  "${ROME2_ROOT}/port/x64_ported/ported_100e3360_vfs.c"
-  "${ROME2_ROOT}/port/x64_ported/ported_100e39c0_battle.c"
-  "${ROME2_ROOT}/port/x64_ported/ported_100e6310_render.c"
   "${ROME2_ROOT}/port/x64_ported/ported_100e8240_fastpath.c"
-  "${ROME2_ROOT}/port/x64_ported/ported_100e8240_singleton.c"
   "${ROME2_ROOT}/port/x64_ported/ported_100e8580_handler_transcript.c"
   "${ROME2_ROOT}/port/x64_ported/ported_100e85d0_normal_adapter.c"
   "${ROME2_ROOT}/port/x64_ported/ported_100e87a0_handler_transcript.c"
   "${ROME2_ROOT}/port/x64_ported/ported_100e8d00_handler_transcript.c"
-  "${ROME2_ROOT}/port/x64_ported/ported_100e8e80_audio.c"
   "${ROME2_ROOT}/port/x64_ported/ported_100e92c0_handler_transcript.c"
   "${ROME2_ROOT}/port/x64_ported/ported_100e9340_handler_transcript.c"
   "${ROME2_ROOT}/port/x64_ported/ported_100ea060_injected.c"
@@ -67,8 +62,6 @@ add_library(rome2_public_ported STATIC
   "${ROME2_ROOT}/port/x64_ported/ported_100f1cc0_nonowning.c"
   "${ROME2_ROOT}/port/x64_ported/ported_100f2750_first_use_owned.c"
   "${ROME2_ROOT}/port/x64_ported/ported_100f2750_nonalloc.c"
-  "${ROME2_ROOT}/port/x64_ported/ported_106ba2e0_campaign.c"
-  "${ROME2_ROOT}/port/x64_ported/ported_1075da00_model.c"
   "${ROME2_ROOT}/port/x64_ported/ported_1093c450.c"
  )
 target_include_directories(rome2_public_ported PUBLIC
@@ -79,14 +72,8 @@ target_link_libraries(rome2_public_ported PUBLIC rome2_recovered_types ole32)
 configure_public_target(rome2_public_ported)
 
 set(ROME2_PUBLIC_TEST_SOURCES
-  test_audio_100e8e80.c
-  test_battle_100e39c0.c
-  test_campaign_106ba2e0.c
   test_entry_policy.c
   test_guest32.c
-  test_model_1075da00.c
-  test_render_100e6310.c
-  test_singleton_100e8240.c
   test_startup_100df270_headless.c
   test_startup_100df270_platform_prefix_transcript.c
   test_startup_100df270_suffix_transcript.c
@@ -120,7 +107,6 @@ set(ROME2_PUBLIC_TEST_SOURCES
   test_startup_100f2750_nonalloc.c
   test_startup_100f2750_sentinel_owned.c
   test_startup_safe_seams.c
-  test_vfs_100e3360.c
  )
 find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
 foreach(source IN LISTS ROME2_PUBLIC_TEST_SOURCES)
@@ -128,13 +114,7 @@ foreach(source IN LISTS ROME2_PUBLIC_TEST_SOURCES)
   add_executable(rome2_public_${stem} "${ROME2_ROOT}/port/x64_runtime/${source}")
   target_link_libraries(rome2_public_${stem} PRIVATE rome2_public_ported)
   configure_public_target(rome2_public_${stem})
-  if(stem STREQUAL "test_campaign_106ba2e0")
-    add_test(NAME public_${stem} COMMAND "${Python3_EXECUTABLE}"
-      "${CMAKE_CURRENT_SOURCE_DIR}/campaign_fixture.py"
-      "$<TARGET_FILE:rome2_public_${stem}>")
-  else()
-    add_test(NAME public_${stem} COMMAND rome2_public_${stem})
-  endif()
+  add_test(NAME public_${stem} COMMAND rome2_public_${stem})
 endforeach()
 
 add_executable(rome2_terminal_runner
