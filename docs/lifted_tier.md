@@ -1011,8 +1011,12 @@ Measured on the tools of commit `1175b42`, 2026-11-25, reference CPU as in
 before the audit. Four mutants (`pushfd_if_clear`, `stub_fp_push_not_loaded`,
 `simd_gpr_result_not_stored`, `x87_store_not_committed`) were re-anchored
 afterwards on the text that the YMM, x87-environment and input-override
-changes left around them; the change each makes is the same. The audit has
-not been run again on the merged tools.
+changes left around them; the change each makes is the same. On the merged
+tools (the ledger of 2026-11-28) the self-test layers were run again
+(`run --layers unit,lift,e2e`, 20 minutes): all 85 mutants fail at least one
+self-test (`selftest_lift.py` 80, `selftest_e2e.py` 52,
+`test_lift_driver.py` 2) and the gate trips for all 85. The driver layers
+(`sample`, `targeted`) and the tables below were not run again.
 
 | family | mutants | fail a self-test | with the added cases | noticed by a driver run | sample functions with the form that leave verified |
 | --- | --- | --- | --- | --- | --- |
