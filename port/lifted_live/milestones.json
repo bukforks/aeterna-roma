@@ -1,7 +1,7 @@
 {
   "run": {
-    "instructions_executed": 176458729581,
-    "stopped_at": "instruction budget reached at 11682d73"
+    "instructions_executed": 296045704916,
+    "stopped_at": "instruction budget reached at 1168305c"
   },
   "rungs": [
     {
@@ -12,7 +12,7 @@
       "reached": true,
       "evidence": "REACHED: DLL entry returned 1 for DLL_PROCESS_ATTACH (CRT start-up and static initializers ran)",
       "compared": true,
-      "comparison": "compare_orig.py: 10,916 import calls against the original's 10,916, identical; DLL entry result 1 against 1; 0 of 2,098,567 dwords of the writable sections differ unexplained"
+      "comparison": "compare_orig.py: 10,922 import calls against the original's 10,922, identical; DLL entry result 1 against 1; 0 of 2,098,567 dwords of the writable sections differ unexplained"
     },
     {
       "id": "entry_point",
@@ -21,8 +21,8 @@
       "rule": "see scripts/lift/milestones.py",
       "reached": true,
       "evidence": "launcher: blocks 12240000 (0x14a00000 bytes), 26c40000 (0x392c0000 bytes)",
-      "compared": false,
-      "comparison": "none: nothing seen of the original from outside tells where its DLL init ends and entry_point begins (scripts/lift/compare_rungs.py)"
+      "compared": true,
+      "comparison": "compare_orig.py --entry, to 0x100ed3c0 (called from 0x100edf2d) on both sides: 61,263 import calls against the original's 61,263, identical; 0 of 2,098,567 dwords of the writable sections and 0 of 966,656 of the VirtualAlloc regions differ unexplained; files written to the profile folder the same"
     },
     {
       "id": "vfs",
@@ -30,7 +30,7 @@
       "means": "the game logs \"Finished VFS load_release\" (its own wording)",
       "rule": "see scripts/lift/milestones.py",
       "reached": true,
-      "evidence": "guest: PRE_DB_APP_INIT: Done Finished VFS load_release (27520ms delta, 27556ms total, 0MB allocated total, 0 bytes delta allocated, total UniStrings:0)",
+      "evidence": "guest: PRE_DB_APP_INIT: Done Finished VFS load_release (30026ms delta, 30496ms total, 0MB allocated total, 0 bytes delta allocated, total UniStrings:0)",
       "compared": false,
       "comparison": "not compared: no copy of the mods.log.txt of the original game (original_mods.log.txt); to make one, after a run: python scripts/lift/watch_rungs.py vfs-log; no copy of the mods.log.txt of the lifted run (lifted_mods.log.txt); to make one, after a run: python scripts/lift/watch_rungs.py vfs-log --exe live.exe; no record of the files opened by the original game (original_files.txt); to make one, python scripts/lift/watch_game.py wait; no record of the files opened by the lifted run (lifted_files.txt); to make one, python scripts/lift/watch_game.py wait --exe live.exe"
     },
@@ -62,7 +62,7 @@
       "reached": true,
       "evidence": "CreateWindowExW called 1 times",
       "compared": false,
-      "comparison": "not compared: no record of the windows of the original game (original_windows.txt) or of the lifted run (lifted_windows.txt); to record one: python scripts/lift/watch_rungs.py watch --windows"
+      "comparison": "not compared: no record of the windows of the original game (original_windows.txt); to record one: python scripts/lift/watch_rungs.py watch --windows"
     },
     {
       "id": "present",
@@ -70,7 +70,7 @@
       "means": "the game presents a frame (IDXGISwapChain::Present, slot 8)",
       "rule": "see scripts/lift/milestones.py",
       "reached": true,
-      "evidence": "IDXGISwapChain#8 called 99,049 times",
+      "evidence": "IDXGISwapChain#8 called 103,040 times",
       "compared": false,
       "comparison": "not compared: no watched record of the original game (original.txt) or of the lifted run (lifted.txt); to record one: python scripts/lift/watch_game.py"
     },
@@ -80,15 +80,15 @@
       "means": "the front end is up",
       "rule": "see scripts/lift/milestones.py",
       "reached": true,
-      "evidence": "***  TIME TO FIRST FRAME: 135seconds",
+      "evidence": "***  TIME TO FIRST FRAME: 149seconds",
       "compared": false,
       "comparison": "not compared: no record of the original game's log (original_log.txt); to record one: python scripts/lift/watch_rungs.py watch --log"
     },
     {
       "id": "battle",
       "title": "battle",
-      "means": "a battle runs",
-      "rule": "none yet: what in a run shows this is not identified",
+      "means": "the battle's conflict phase starts: 0x10185780 passes the game's BattleConflictPhaseCommenced event on (the call at 0x1018583f)",
+      "rule": "see scripts/lift/milestones.py",
       "reached": false,
       "evidence": null,
       "compared": false,
