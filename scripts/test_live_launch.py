@@ -65,6 +65,12 @@ def alive(pid: int) -> bool:
     return live_lock.alive(pid)
 
 
+def child_pid(text: str) -> int:
+    """The pid CHILD prints first. While it runs, the log holds the lines as the two pipes' readers got them, so its
+    stderr line can come before the pid."""
+    return int(next(line for line in text.splitlines() if line.isdigit()))
+
+
 class RunLogTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -88,7 +94,7 @@ class RunLogTest(unittest.TestCase):
         thread = threading.Thread(target=lambda: result.update(r=run_log.run([*self.child, "60"], self.log)), daemon=True)
         thread.start()
         self.assertTrue(wait_for(self.streamed), f"lines not in the log while the child runs: {read(self.log)!r}")
-        pid = int(read(self.log).split("\n", 1)[0])
+        pid = child_pid(read(self.log))
         subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True)
         thread.join(30)
         self.assertFalse(thread.is_alive())
@@ -103,7 +109,7 @@ class RunLogTest(unittest.TestCase):
                                      "run_log.run(sys.argv[3:], sys.argv[2])", str(LIFT), str(self.log), *self.child, "60"])
         self.addCleanup(run_log.kill_tree, launcher)
         self.assertTrue(wait_for(self.streamed), f"lines not in the log while the child runs: {read(self.log)!r}")
-        pid = int(read(self.log).split("\n", 1)[0])
+        pid = child_pid(read(self.log))
         run_log.kill_tree(launcher)  # the launcher and the child with it
         self.assertTrue(wait_for(lambda: not alive(pid), 10))
         lines = read(self.log).splitlines()
