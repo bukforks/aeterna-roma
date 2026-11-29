@@ -360,6 +360,26 @@ evidence: `port/lifted_live/milestones.json`.
     used through 70 API entries at 9,701 call sites with no direct access to
     its internals, so upstream x64 Lua can replace it at those entries, given
     adapters and Lua memory kept below 4 GiB.
+- [x] Twelve lanes (2026-11-28/29), merged on `c/integ`; `gate.py --record`
+  passed on the merged build (full `build_live.py --relift` first):
+  - The ladder is at 2 of 9 rungs: `entry_point` is compared from inside
+    (`compare_orig.py --entry`, both runs to the call of `0x100ed3c0`: 61,263
+    import calls identical, 0 dwords unexplained). The battle rung's rule is
+    the conflict-phase probe at `0x1018583f` (`build_live.py --log-at`,
+    `port/lifted_live/probes.tsv`); no recorded run has reached it.
+  - The run reached the menu (TIME TO FIRST FRAME 149 s), 379 of 615 static
+    imports have a shim (the four OpenSSL exit ordinals of
+    `openssl_shims.c`), and the window has its title ("Total War: ROME 2").
+  - Runner: one live run at a time on the machine (`live_lock.py`), run logs
+    that survive a kill, header-aware core rebuilds, the sync shims in
+    `live_sync.c` (tested against Windows), scripted input in `live_input.c`,
+    guest SEH dispatched as Windows does with page protections, and a d3d11
+    bridge that copies back only the pages a map wrote.
+  - Lifted tier model version 2: 81,280 of 81,280 functions verified,
+    5,576,151 of 6,570,415 instructions reached by matching trials; the code
+    the live build runs beyond the ledger has differential ledgers of its own
+    (`live_verify.py`). Also: the module map (`work/module_map/`) and the
+    libcurl binding audit (`docs/libcurl_binding_audit.md`).
 
 ## Type-recovery layers
 

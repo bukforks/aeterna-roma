@@ -54,18 +54,24 @@ x64 port milestones, and the type-recovery layers.
   (`RaiseException`, `RtlUnwind`), real file mapping, Direct3D 11 through
   `d3d11_bridge.c` and DirectSound 8 through `audio_bridge.c` (the lifted
   Wwise plays sound; XAudio2 stays refused because it calls the guest back on
-  its own threads); 375 of 615 static imports have a shim. It renders the main
-  menu (the game's own "TIME TO FIRST FRAME" line, about 140-190 s, with the
+  its own threads); 379 of 615 static imports have a shim. It renders the main
+  menu (the game's own "TIME TO FIRST FRAME" line, about 135-190 s, with the
   400 hottest functions of `hot_functions.tsv` compiled `/O2`), and with scripted clicks (`--input`)
   it starts the prologue, loads "The Siege of Capua" and plays the battle's
-  opening cutscene. Open: a rule for the battle rung (`milestones.py` has
-  none, so the rung stays uncounted); comparisons with the original game for
-  rungs 2-8 (the three Direct3D rungs and the VFS rung wait on records of the
-  original from `scripts/lift/watch_game.py`, the VFS, window and menu rungs on
-  records from `scripts/lift/watch_rungs.py` (`scripts/lift/compare_rungs.py`
-  says what each compares); `entry_point` has no method seen from outside); the
-  window's empty title (probably the `DefWindowProcW` shim answering
-  `WM_NCCREATE` itself). Explained, not defects: the DLL-init comparison's 19
+  opening cutscene. `entry_point` is compared from inside
+  (`compare_orig.py --entry`: both runs to the call of `0x100ed3c0`, 61,263
+  import calls identical, 0 dwords unexplained; `port/lifted_live/verify_entry.json`),
+  and the game's window has its title ("Total War: ROME 2" in a
+  `watch_rungs.py --windows` record of the run). Open: the battle rung, which
+  counts when the conflict phase starts (the probe at `0x1018583f` of
+  `port/lifted_live/probes.tsv`; the deployment probe `0x101857d0` is only
+  informative) and which no recorded run has reached (`milestones.py` reads
+  only `last_run.txt`, so a battle started by `battle_ticks.py` does not move
+  it); comparisons with the original game for rungs 3-8 (the three Direct3D
+  rungs and the VFS rung wait on records of the original from
+  `scripts/lift/watch_game.py`, the VFS, window and menu rungs on records from
+  `scripts/lift/watch_rungs.py`; `scripts/lift/compare_rungs.py` says what each
+  compares). Explained, not defects: the DLL-init comparison's 19
   former differences (FLS slots, heap and handle values, clocks, the TLS index
   and encoded pointers, counted as `environment_answer` and
   `encoded_pointer_pair`; 0 unexplained), and the game's `E_INVALIDARG` lines
