@@ -50,6 +50,14 @@
  *   IUnknown's three slots have a row on every interface: the IDirectSound8 also goes to whoever calls the
  *   sink's slot 17 (0x1166bd30).
  *
+ * Focus. The secondary buffer's flags are DSBCAPS_GETCURRENTPOSITION2, and DSBCAPS_GLOBALFOCUS when the
+ * byte at 0x12124b30 is set (0x1166b8ed-0x1166b903). That byte is +0x38 of the 64-byte platform settings at
+ * 0x12124af8 (copied in at 0x11608ebf), which 0x11636620 sets to 1 (0x1163668e); the recorded runs ask for
+ * 0x00018000. CreateSoundBuffer passes the flags on as they are, so the host's buffer has
+ * DSBCAPS_GLOBALFOCUS exactly when the game asks for it, and then goes on playing while the window does not
+ * have the focus, as the original's DirectSound sink does with the same flags (test_audio_bridge.c checks
+ * both cases).
+ *
  * Structures. DSBUFFERDESC holds a pointer, so it is 36 bytes for the guest and 40 for the host and is
  * converted. WAVEFORMATEX(TENSIBLE) is byte-packed and holds none, and the DWORDs of GetCurrentPosition and
  * GetSpeakerConfig are DWORDs on both: the host reads and writes those in guest memory directly.
@@ -144,6 +152,15 @@ typedef struct g32_DSBUFFERDESC {
 } g32_DSBUFFERDESC;
 _Static_assert(sizeof(g32_DSBUFFERDESC) == 36u, "DSBUFFERDESC, x86");
 _Static_assert(offsetof(g32_DSBUFFERDESC, guid3DAlgorithm) == 20u, "DSBUFFERDESC1, x86");
+#ifdef _M_IX86 /* scripts/lift/check_audio_bridge.py compiles this file for x86 too: the SDK's own 32-bit layout */
+_Static_assert(sizeof(DSBUFFERDESC) == sizeof(g32_DSBUFFERDESC), "DSBUFFERDESC, x86 SDK");
+_Static_assert(sizeof(DSBUFFERDESC1) == offsetof(g32_DSBUFFERDESC, guid3DAlgorithm), "DSBUFFERDESC1, x86 SDK");
+_Static_assert(offsetof(DSBUFFERDESC, dwFlags) == offsetof(g32_DSBUFFERDESC, dwFlags), "DSBUFFERDESC.dwFlags, x86");
+_Static_assert(offsetof(DSBUFFERDESC, dwBufferBytes) == offsetof(g32_DSBUFFERDESC, dwBufferBytes), "dwBufferBytes, x86");
+_Static_assert(offsetof(DSBUFFERDESC, dwReserved) == offsetof(g32_DSBUFFERDESC, dwReserved), "dwReserved, x86");
+_Static_assert(offsetof(DSBUFFERDESC, lpwfxFormat) == offsetof(g32_DSBUFFERDESC, lpwfxFormat), "lpwfxFormat, x86");
+_Static_assert(offsetof(DSBUFFERDESC, guid3DAlgorithm) == offsetof(g32_DSBUFFERDESC, guid3DAlgorithm), "guid3DAlgorithm, x86");
+#endif
 _Static_assert(sizeof(WAVEFORMATEX) == 18u, "WAVEFORMATEX is byte-packed on both");
 _Static_assert(sizeof(DWORD) == 4u && sizeof(LONG) == 4u, "DWORD");
 
