@@ -2,13 +2,14 @@
 """Probes of the live build (scripts/lift/live_probes.py): where build_live.py puts live_probe_hit in the lifted C.
 
 The text tests need neither the game nor capstone nor a compiler. The lifter tests lift a few instructions written
-here (a test input, not code of the game) and are skipped without capstone; the image test lifts the functions
-that hold the default probes from the game's DLL and is skipped without it. Building and running are not tested here: the commit that
-added this file records a short functional run.
+here (a test input, not code of the game) and are skipped without capstone. The image tests, skipped without
+capstone or the game's DLL, lift the functions that hold the default probes and read the code of the battle
+probes. Building and running are not tested here: the commit that added this file records a short functional run.
 """
 from __future__ import annotations
 
 import re
+import struct
 import sys
 import unittest
 from pathlib import Path
@@ -21,7 +22,7 @@ try:
     import capstone
     import lifter
     import meta
-    from image import IMAGE_PATH, Function, load_functions
+    from image import IMAGE_BASE, IMAGE_PATH, Function, load_functions, load_image
 except ImportError as error:  # capstone is not installed everywhere
     capstone = None
     IMPORT_ERROR = str(error)
@@ -126,6 +127,23 @@ class ImageTests(unittest.TestCase):
             for addr in held:
                 found[addr] = found.get(addr, 0) + 1
         self.assertEqual(sorted(found), sorted(probes))
+
+    def test_the_battle_probes_are_the_calls_that_pass_the_phase_events_on(self) -> None:
+        """0x1018583f and 0x101857d0 (milestones.py's module text): both are call 0x1016d9f0 in 0x10185780."""
+        fn = next(f for f in load_functions() if f.addr == 0x10185780)
+        by_addr = {i.address: i for i in meta.build_meta(fn).insns}
+        for addr in (0x1018583F, 0x101857D0):
+            self.assertEqual((by_addr[addr].mnemonic, by_addr[addr].op_str), ("call", "0x1016d9f0"), f"{addr:08x}")
+        self.assertEqual(by_addr[0x1018582F].op_str, "dword ptr [esp + 4], 0x1174dae8")
+        self.assertEqual(by_addr[0x101857C0].op_str, "dword ptr [esp + 4], 0x1174da24")
+        image = load_image()
+        dword = lambda a: struct.unpack_from("<I", image, a - IMAGE_BASE)[0]  # noqa: E731
+        for vtable, name in ((0x1174DAE8, b"BattleConflictPhaseCommenced\0"), (0x1174DA24, b"BattleDeploymentPhaseCommenced\0")):
+            slot2 = dword(vtable + 8)
+            ins = next(meta._decoder().disasm(image[slot2 - IMAGE_BASE:slot2 - IMAGE_BASE + 5], slot2))
+            self.assertEqual(ins.mnemonic, "mov")
+            text = int(ins.op_str.split(", ")[1], 16)
+            self.assertEqual(image[text - IMAGE_BASE:text - IMAGE_BASE + len(name)], name, f"{vtable:08x} slot 2")
 
 
 if __name__ == "__main__":
