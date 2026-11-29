@@ -1,0 +1,104 @@
+{
+  "model_version": 2,
+  "tool_hash": "8101e851a8deffe5a43121e32c7c87a04b5a81484f26dc4fb1d6061a4f650a25",
+  "extra": {
+    "table": "port/lifted_live/extra_functions.tsv",
+    "table_sha256": "ab550daccb90e02a481bc783f40911e71c32c41d13493e03701acb6f79fe72f8",
+    "functions": 11827,
+    "status_counts": {
+      "verified": 11827,
+      "mismatch": 0,
+      "unsupported": 0,
+      "uncomparable": 0,
+      "untested": 0
+    },
+    "verified_trials": {
+      "comparable": 189005,
+      "matched": 189005
+    },
+    "instructions": {
+      "total": 269317,
+      "covered_in_verified": 250714,
+      "verified_functions_fully_covered": 11436
+    },
+    "live_form": {
+      "same": 11677,
+      "atomic": 148,
+      "hot": 2,
+      "-": 0
+    },
+    "functions_by_seeds": {
+      "16": 11824,
+      "64": 3
+    },
+    "trials": {
+      "functions": 3225,
+      "trials": 5904,
+      "with_overrides": 3906
+    }
+  },
+  "hot": {
+    "list": "port/lifted_live/hot_functions.tsv",
+    "list_sha256": "0ec557d5dd742fee0274e94000246c87ec37a1d317cfe8fa6df3fd3e02a2ba20",
+    "functions": 400,
+    "status_counts": {
+      "verified": 400,
+      "mismatch": 0,
+      "unsupported": 0,
+      "uncomparable": 0,
+      "untested": 0
+    },
+    "verified_trials": {
+      "comparable": 6225,
+      "matched": 6225
+    },
+    "instructions": {
+      "total": 85224,
+      "covered_in_verified": 65927,
+      "verified_functions_fully_covered": 204
+    },
+    "form": {
+      "exact": 350,
+      "no-atomic": 50,
+      "-": 0
+    },
+    "functions_by_seeds": {
+      "16": 400
+    },
+    "reach_what_their_od_row_reaches": 399,
+    "sources": {
+      "port/lifted_live/fast_inc/lift_rt.h": "9271ac8b67499a38c4ca9e31adc006f102a9d195656d75161de2e7f412ad7539",
+      "port/lifted_live/live_sse.h": "65f1796ca5889dcfead09b5ea3cbf1ce1892e2f55dcec3603074f86caa5704f9",
+      "scripts/lift/live_ops.py": "c98264b6e79fb412e88574d026c42c2e9e2362d42ccfc0dbfed607d6d0f49679",
+      "LIVE_GEN_CFLAGS": "/nologo /std:c17 /TC /W0 /O2 /guard:cf- /GS- /bigobj"
+    }
+  },
+  "trial_parameters": {
+    "seeds": 16,
+    "step_budget": 4000,
+    "confirm_budget": 100000,
+    "timeout_ms": 50,
+    "explore_seeds": 4096,
+    "explore_budget": 20000,
+    "extra_max": 64,
+    "extra_timeout_ms": 2000,
+    "search_rounds": 32,
+    "search_trials": 4096,
+    "search_max": 64,
+    "second_round_seeds": 64
+  },
+  "files": {
+    "live_extra_ledger.tsv": {
+      "rows": 11827,
+      "sha256": "3dc2e2739b6673d5d995b29d0abc7f8edec280b3e8bcef47f4f32191e3618abb"
+    },
+    "live_extra_trials.tsv": {
+      "rows": 3225,
+      "sha256": "c6638c89d2da636313895cb7b40b32942351f9ca8b52e0218e34358dcf16b73a"
+    },
+    "live_hot_ledger.tsv": {
+      "rows": 400,
+      "sha256": "08cab9cda25f05d6a6adc6bd6ea80a085e419376a0cb33eeaf6acd1b5d3555d8"
+    }
+  }
+}

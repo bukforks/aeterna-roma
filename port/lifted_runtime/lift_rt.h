@@ -29,6 +29,7 @@
 #define LIFT_OFF_XMM 0x40
 #define LIFT_OFF_SAVE_XMM 0xc0
 #define LIFT_OFF_SAVE_GPR 0xe0
+#define LIFT_OFF_YMM_HI 0x100
 
 /* Safety budgets; a trial that exceeds one ends with LM_S_BUDGET. The page and
  * event limits are far beyond what the reference can serve within its
@@ -55,6 +56,7 @@ typedef struct lift_callsite {
 #define LIFT_TF_RBP 0x04u
 #define LIFT_TF_RSI 0x08u
 #define LIFT_TF_RDI 0x10u
+#define LIFT_TF_YMM 0x20u /* VEX-encoded: the host needs AVX2 (nothing to restore: upper halves are volatile) */
 
 typedef struct lift_thunk_desc {
     const unsigned char *code;
@@ -80,7 +82,7 @@ extern const uint32_t lift_batch_thunk_count;
 #pragma warning(push)
 #pragma warning(disable : 4324) /* jmp_buf is 16-byte aligned; the padding before it is intended */
 struct lift_ctx {
-    /* ---- guest CPU state; the first 0x100 bytes are addressed by thunks ---- */
+    /* ---- guest CPU state; the first 0x180 bytes are addressed by thunks ---- */
     uint32_t r[LM_GPR_COUNT];           /* 0x00 general registers, x86 encoding order */
     uint32_t eip;                       /* 0x20 address of the instruction being executed */
     uint8_t cf, pf, af, zf, sf, of, df; /* 0x24 each flag is 0 or 1 */
@@ -93,9 +95,14 @@ struct lift_ctx {
     uint8_t xmm[8][16];                 /* 0x40 guest XMM0..7 (the context is 64-byte aligned) */
     uint8_t save_xmm[2][16];            /* 0xc0 host xmm6, xmm7 while a SIMD thunk runs */
     uint64_t save_gpr[4];               /* 0xe0 host rbx, rbp, rsi, rdi while a SIMD thunk runs */
+    uint8_t ymm_hi[8][16];              /* 0x100 upper halves of guest YMM0..7 (see lm_init_ymm_hi) */
+
+    /* ---- x87 last-instruction state (see the environment image in lift_model.h) ---- */
+    uint32_t x87_fip, x87_fdp, x87_fop;
+    uint32_t features; /* LM_F_* of the current function */
 
     /* ---- accounting ---- */
-    uint64_t steps;  /* 0x100 instructions started; a faulting instruction is un-counted on exit */
+    uint64_t steps;  /* instructions started; a faulting instruction is un-counted on exit */
     uint64_t budget; /* step count at which LIFT_I calls lift_step_limit */
     uint64_t limit;  /* step budget (step mode) or safety budget (fast mode) */
     uint8_t *cov;    /* one byte per instruction of the current function, set when reached */
@@ -122,6 +129,16 @@ struct lift_ctx {
     const lift_thunk_desc *thunks;
     uint32_t n_thunks;
 
+    /* ---- input overrides of the trials that follow (lift_set_overrides) ---- */
+    const lm_override *ovr;
+    uint32_t n_ovr;
+
+    /* ---- exploration (lift_explore_enable); xf_* are always kept ---- */
+    uint32_t xf_eip;  /* instruction that last set the status flags */
+    uint32_t xf_kind; /* LIFT_XF_* of that instruction, operand size in bits in bits 8..15 */
+    uint32_t xf_a, xf_b; /* its operands, truncated to the operand size (see LIFT_XF_*) */
+    struct lift_xplore *xp; /* NULL unless the runner asked for exploration records */
+
     /* ---- trial outcome ---- */
     lm_hash hash;
     uint32_t status; /* LM_S_* */
@@ -143,6 +160,7 @@ _Static_assert(offsetof(lift_ctx, r) == LIFT_OFF_R, "thunk offset: r");
 _Static_assert(offsetof(lift_ctx, xmm) == LIFT_OFF_XMM, "thunk offset: xmm");
 _Static_assert(offsetof(lift_ctx, save_xmm) == LIFT_OFF_SAVE_XMM, "thunk offset: save_xmm");
 _Static_assert(offsetof(lift_ctx, save_gpr) == LIFT_OFF_SAVE_GPR, "thunk offset: save_gpr");
+_Static_assert(offsetof(lift_ctx, ymm_hi) == LIFT_OFF_YMM_HI, "thunk offset: ymm_hi");
 
 /* ---- runner interface ------------------------------------------------------ */
 
@@ -151,6 +169,8 @@ typedef struct lift_result {
     uint64_t digest;
     uint64_t steps; /* result-line field: steps of a step-mode trial, 0 in fast mode */
     uint64_t insns; /* instructions completed in either mode (diagnostic only) */
+    uint32_t events; /* call events and stubbed instructions (diagnostic only) */
+    uint32_t pages;  /* guest pages materialised (diagnostic only) */
 } lift_result;
 
 /* Restricts the process to the performance cores of a hybrid CPU. Flags the
@@ -169,9 +189,62 @@ void lift_set_env(lift_ctx *c, uint32_t fs_base, const uint8_t *teb_page, const 
 void lift_set_thunks(lift_ctx *c, const lift_thunk_desc *thunks, uint32_t n);
 void lift_set_function(lift_ctx *c, const lift_range *ranges, uint32_t n_ranges, const lift_callsite *calls,
                        uint32_t n_calls);
+/* LM_F_* of the function set last (a job's M line; 0 without one). Ends the
+ * process when the host cannot run what a feature needs. */
+void lift_set_features(lift_ctx *c, uint32_t features);
+/* Input overrides (lift_model.h) of every trial run from now on; n = 0 for
+ * none. The list is borrowed. A list the model refuses for the current
+ * function (lm_ovr_mem_valid, or a memory override on a page of the body)
+ * makes those trials end with LM_S_HARNESS without running. */
+void lift_set_overrides(lift_ctx *c, const lm_override *ovr, uint32_t n);
 /* Runs one trial. cov points at n_insn bytes (cleared by the caller). */
 void lift_run_trial(lift_ctx *c, lift_fn fn, uint32_t entry, uint32_t seed, uint32_t mode, uint64_t budget,
                     uint8_t *cov, lift_result *out);
+
+/* ---- exploration records -------------------------------------------------------
+ * For the directed input search (docs/lifted_tier.md, "Directed search"). With
+ * exploration enabled a trial runs exactly as it does without (same result
+ * line, digest and coverage) and the runtime also notes
+ *   - the input cells the trial consumed: every memory location it read before
+ *     writing it (address, size, value read), in the order of the first read,
+ *     and the result of every stub;
+ *   - for every conditional instruction it executed (Jcc, JECXZ, LOOPcc,
+ *     SETcc, CMOVcc) and every jump through a table: how often it went each
+ *     way, and for its first execution the operands of the instruction that
+ *     had set the flags, with the number of cells and stubs consumed before;
+ *   - the general registers when the trial ended (for a fault or exception:
+ *     before the faulting instruction).
+ * lift_explore_write prints the record of the trial that just ran. */
+
+/* What set the status flags (xf_kind & 0xff); a and b are its operands. */
+enum {
+    LIFT_XF_NONE = 0,
+    LIFT_XF_ADD = 1,   /* a + b (ADD, XADD) */
+    LIFT_XF_ADC = 2,   /* a + b + CF */
+    LIFT_XF_SUB = 3,   /* a - b (SUB, CMP, CMPXCHG, SCAS, CMPS; NEG as 0 - b) */
+    LIFT_XF_SBB = 4,   /* a - b - CF */
+    LIFT_XF_LOGIC = 5, /* a = the result of AND, OR, XOR or TEST; b = 0 */
+    LIFT_XF_INC = 6,   /* a + 1 */
+    LIFT_XF_DEC = 7,   /* a - 1 */
+    LIFT_XF_SHIFT = 8, /* a shifted or rotated by b (any shift, rotate or double shift) */
+    LIFT_XF_MUL = 9,   /* a = low half of the product */
+    LIFT_XF_BIT = 10,  /* a = the bit BT/BTS/BTR/BTC selected */
+    LIFT_XF_SCAN = 11, /* a = source of BSF/BSR */
+    LIFT_XF_LOAD = 12, /* flags loaded as a whole: SAHF, POPF, a thunk (COMISS, FCOMI, ...) */
+    LIFT_XF_ECX = 13,  /* not a flag: a = ECX as JECXZ/LOOPcc saw it */
+};
+
+/* Kinds of conditional instructions in an exploration record. */
+enum { LIFT_XB_JCC = 1, LIFT_XB_JECXZ = 2, LIFT_XB_LOOP = 3, LIFT_XB_SETCC = 4, LIFT_XB_CMOV = 5, LIFT_XB_SWITCH = 6 };
+
+#define LIFT_X_CELLS 1024u    /* cells noted per trial; further ones are counted only */
+#define LIFT_X_STUBS 256u     /* stub results noted per trial */
+#define LIFT_X_BRANCHES 1024u /* distinct conditional instructions noted per trial */
+#define LIFT_X_THUNK 0x100u   /* added to a cell's size: operand of an x87/SIMD thunk (read or written) */
+
+void lift_explore_enable(lift_ctx *c);
+/* Lines I, E, M, S, B of the exploration record (the runner writes the X line before). */
+void lift_explore_write(const lift_ctx *c, FILE *f);
 
 /* ---- instruction prologue --------------------------------------------------- */
 
@@ -248,6 +321,8 @@ void lift_probe(lift_ctx *c, uint32_t addr, uint32_t len);
  * as the CPU orders it before the page check. */
 uint8_t *lift_mptr(lift_ctx *c, uint32_t addr, uint32_t len);
 uint8_t *lift_mptr_a16(lift_ctx *c, uint32_t addr, uint32_t len);
+/* x87 environment or state image: faults as lm_env_access_fault says. */
+uint8_t *lift_mptr_env(lift_ctx *c, uint32_t addr, uint32_t len);
 void lift_bounce_commit(lift_ctx *c);
 #define LIFT_MDONE() \
     if (c->bounce_len) lift_bounce_commit(c)
@@ -396,6 +471,20 @@ typedef uint32_t (*lift_ts_fn)(lift_ctx *c, uint32_t flags, void *mem);
 #define LIFT_TX(t) ((lift_tx_fn)(void *)(t))
 #define LIFT_TXR(t) ((lift_txr_fn)(void *)(t))
 #define LIFT_TS(t) ((lift_ts_fn)(void *)(t))
+
+/* x87 last-instruction state. Thunks run on the host, whose own pointers are
+ * host addresses, so the runtime keeps the guest's; the lifter emits these
+ * calls only in a function that stores an environment image (LM_F_X87_ENV).
+ * lift_x87_track follows every x87 instruction that is not a control
+ * instruction: fop is the 11-bit opcode, fdp the offset of its memory operand
+ * when has_mem. */
+void lift_x87_track(lift_ctx *c, uint32_t fop, uint32_t has_mem, uint32_t fdp);
+/* After the FNSTENV/FNSAVE thunk wrote the image at host address image:
+ * replaces the host's last-instruction fields with the guest's. reinit is set
+ * for FNSAVE, which also clears them. */
+void lift_x87_env_stored(lift_ctx *c, uint8_t *image, uint32_t reinit);
+/* After the FLDENV/FRSTOR thunk loaded the image. */
+void lift_x87_env_loaded(lift_ctx *c, const uint8_t *image);
 
 /* A batch defines each thunk once with LIFT_THUNK and declares it to its other
  * translation units with LIFT_THUNK_DECL. */

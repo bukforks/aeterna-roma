@@ -36,6 +36,13 @@ X87_NON_CONSUMERS = frozenset({
 })
 WINDOW_MAX = 1024
 SEED_BASE = 0x5EED0000
+# Model features of a function (LM_F_* in lift_model.h, the job's M line).
+F_YMM, F_X87_ENV = 1, 2
+LEGACY_PREFIXES = frozenset((0x26, 0x2E, 0x36, 0x3E, 0x64, 0x65, 0x66, 0x67, 0xF0, 0xF2, 0xF3))
+# Per-trial input overrides (lift_model.h, LM_OVR_*). An override is (kind letter, a, b, v);
+# the letter's position here is its LM_OVR_* number.
+OVERRIDE_LETTERS = "?rmcixsf"
+OVERRIDE_MAX = 1024
 
 
 def mix32(x: int) -> int:
@@ -52,6 +59,50 @@ def seed_for(addr: int, index: int) -> int:
     return mix32(addr ^ (SEED_BASE + index))
 
 
+def override_id(overrides) -> int:
+    """lm_ovr_id: what names a non-empty override list in result, coverage and trace lines."""
+    h = 0xCBF29CE484222325
+    words = [len(overrides)]
+    for kind, a, b, v in overrides:
+        words += [OVERRIDE_LETTERS.index(kind), a, b, v]
+    for word in words:
+        for byte in (word & 0xFFFFFFFF).to_bytes(4, "little"):
+            h = ((h ^ byte) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+    return h
+
+
+def check_overrides(overrides) -> None:
+    """Raises ValueError for a list the tools would refuse as malformed (lm_ovr_wellformed)."""
+    if len(overrides) > OVERRIDE_MAX:
+        raise ValueError(f"{len(overrides)} overrides in one trial")
+    for kind, a, b, v in overrides:
+        limits = {"r": (8, 1), "m": (1 << 32, 1), "c": (1 << 32, 6), "i": (1 << 32, 4), "x": (32, 1), "s": (8, 3),
+                  "f": (1, 1)}.get(kind)
+        if limits is None or not (0 <= a < limits[0] and 0 <= b < limits[1] and 0 <= v < 1 << 32):
+            raise ValueError(f"override {(kind, a, b, v)!r} is out of range")
+        if (kind, b) in (("c", 5), ("s", 2)) and v > 0xFFFF:
+            raise ValueError(f"override {(kind, a, b, v)!r}: sign and exponent are 16 bits")
+
+
+def trial_token(index: int, overrides=()) -> str:
+    """Text of one recorded trial: its seed index, then `/` and its overrides joined by `,`.
+    An override reads <letter><a>[.<b>]=<v>, numbers in hex."""
+    if not overrides:
+        return str(index)
+    return f"{index}/" + ",".join(f"{kind}{a:x}" + (f".{b:x}" if b else "") + f"={v:x}" for kind, a, b, v in overrides)
+
+
+def parse_trial_token(text: str) -> tuple[int, tuple]:
+    index, _, rest = text.partition("/")
+    overrides = []
+    for part in rest.split(",") if rest else []:
+        left, _, value = part[1:].partition("=")
+        a, _, b = left.partition(".")
+        overrides.append((part[0], int(a, 16), int(b, 16) if b else 0, int(value, 16)))
+    check_overrides(overrides)
+    return int(index), tuple(overrides)
+
+
 @dataclass
 class Meta:
     fn: Function
@@ -60,6 +111,7 @@ class Meta:
     stubs: dict[int, tuple[int, int]] = field(default_factory=dict)   # addr -> (length, kind)
     windows: list[tuple[int, int]] = field(default_factory=list)      # (lo, hi_exclusive)
     undecoded: int = 0  # bytes in the body ranges capstone could not decode
+    features: int = 0   # F_* mask
 
 
 @lru_cache(maxsize=1)
@@ -99,9 +151,31 @@ def decode(fn: Function) -> tuple[list, int]:
     return insns, undecoded
 
 
+def is_vex(ins) -> bool:
+    """The instruction has a VEX prefix (C4/C5 where it is not LES/LDS)."""
+    raw = ins.bytes
+    n = 0
+    while n < len(raw) and raw[n] in LEGACY_PREFIXES:
+        n += 1
+    return n < len(raw) and raw[n] in (0xC4, 0xC5) and ins.id not in (X.X86_INS_LES, X.X86_INS_LDS)
+
+
+def features_of(insns) -> int:
+    """F_YMM when the body has a VEX-encoded instruction (only those reach the
+    upper halves of the YMM registers), F_X87_ENV when it stores an x87
+    environment image."""
+    out = 0
+    for ins in insns:
+        if is_vex(ins):
+            out |= F_YMM
+        if ins.id in (X.X86_INS_FNSTENV, X.X86_INS_FNSAVE):
+            out |= F_X87_ENV
+    return out
+
+
 def build_meta(fn: Function) -> Meta:
     insns, undecoded = decode(fn)
-    meta = Meta(fn=fn, insns=insns, undecoded=undecoded)
+    meta = Meta(fn=fn, insns=insns, undecoded=undecoded, features=features_of(insns))
     index = function_index()
     by_addr = {ins.address: ins for ins in insns}
     pages = {a & ~(PAGE - 1) for lo, hi in fn.ranges for a in range(lo & ~(PAGE - 1), hi, PAGE)}
@@ -133,14 +207,25 @@ def build_meta(fn: Function) -> Meta:
     return meta
 
 
-def job_lines(meta: Meta, trials: list[tuple[int, int, int]]) -> list[str]:
-    """trials: (seed, mode, budget). mode 0 = fast, 1 = step."""
+def trial_lines(trial) -> list[str]:
+    """Job lines of one trial: (seed, mode, budget) or (seed, mode, budget, overrides)."""
+    seed, mode, budget = trial[:3]
+    overrides = trial[3] if len(trial) > 3 else ()
+    check_overrides(overrides)
+    return [f"T {seed:x} {mode} {budget}"] + [f"P {kind} {a:x} {b:x} {v:x}" for kind, a, b, v in overrides]
+
+
+def job_lines(meta: Meta, trials: list[tuple]) -> list[str]:
+    """trials: (seed, mode, budget[, overrides]). mode 0 = fast, 1 = step."""
     fn = meta.fn
     out = [f"F {fn.addr:x} {len(fn.ranges)} {len(meta.calls)} {len(meta.stubs)} {len(meta.windows)}"]
+    if meta.features:
+        out.append(f"M {meta.features:x}")
     out += [f"R {lo:x} {hi:x}" for lo, hi in fn.ranges]
     out += [f"C {site:x} {pop} {int(fp)}" for site, (pop, fp) in sorted(meta.calls.items())]
     out += [f"I {addr:x} {length} {kind}" for addr, (length, kind) in sorted(meta.stubs.items())]
     out += [f"W {lo:x} {hi:x}" for lo, hi in meta.windows]
-    out += [f"T {seed:x} {mode} {budget}" for seed, mode, budget in trials]
+    for trial in trials:
+        out += trial_lines(trial)
     out.append("E")
     return out

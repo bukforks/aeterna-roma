@@ -4,7 +4,7 @@
  *
  *   runner.exe --image <flat image> --jobs <job file> [--env <env file>]
  *              --out <result file> [--cov <coverage file>]
- *              [--trace <entry hex> <seed hex>]
+ *              [--explore <record file>] [--trace <entry hex> <seed hex>]
  *
  * File formats are in docs/lifted_tier.md. Without --env the model has no TEB
  * page (fs_base 0) and no foreign ranges. With --trace only the named trial
@@ -15,12 +15,30 @@
  * and b say where and why the trial stopped and are not for comparison.
  *
  * Coverage file (--cov), one line per trial and one per function:
- *   T <entry> <seed> <mode> <insns_dec> <n_covered_dec> <bitmap hex>
+ *   T <entry> <seed> <mode> <insns_dec> <n_covered_dec> <bitmap hex> <events_dec> <pages_dec> [<override id>]
  *   F <entry> <n_insn_dec> <n_covered_dec> <bitmap hex>
  * insns is the number of instructions the trial completed (the result line
- * has it only in step mode). Bit k of the bitmap (byte k / 8, bit k % 8) is
- * the function's k-th instruction in ascending address order; F is the union
- * over its trials.
+ * has it only in step mode), events the number of call events and stubbed
+ * instructions, pages the number of guest pages it materialised; the override
+ * id is the one of the trial's result line. Bit k of the bitmap (byte k / 8,
+ * bit k % 8) is the function's k-th instruction in ascending address order
+ * (a function without instructions has the bitmap "-"); F is the union over
+ * its trials.
+ *
+ * Exploration records (--explore), for the directed input search: one block
+ * per trial, in job order. The trial runs as it does without the option; the
+ * block says what it consumed and where it could have gone another way.
+ *   X <entry> <seed> <mode> <status_dec> <tkind_dec> <a> <b> <insns_dec> <events_dec> <pages_dec> <override id or 0>
+ *   I <eax> <ecx> <edx> <ebx> <esp> <ebp> <esi> <edi>     initial registers, overrides applied
+ *   E <eax> ... <edi>                                     registers when the trial ended
+ *   M <cells lost_dec> <addr>:<size>:<value> ...          memory read before it was written, in order
+ *   S <stubs lost_dec> <n>:<kind>:<where>:<v0>:<v1>:<v2>:<v3>:<cells before> ...
+ *   B <addr> <type_dec> <cc> <taken_dec> <not_taken_dec> <first_dec> <flag eip> <flag kind> <a> <b> <a2> <b2>
+ *     <cells before_dec> <stubs before_dec> <eax> ... <edi>
+ *                                                         one per conditional instruction or table jump, with the
+ *                                                         registers of its first execution
+ *   L <records lost_dec>                                  only when the B table overflowed
+ * Fields are those of lift_rt.h ("exploration records", LIFT_XF_*, LIFT_XB_*).
  *
  * Exit status: 0 when every job was processed, 2 on a usage, file or format
  * error.
@@ -36,28 +54,32 @@
 typedef struct trial {
     uint32_t seed, mode;
     uint64_t budget;
+    uint32_t ovr_first, n_ovr; /* its P lines: a slice of the job's overrides */
 } trial;
 
 typedef struct job {
     uint32_t entry;
     uint32_t want_ranges, want_calls; /* counts announced by the F line */
+    uint32_t features;                /* LM_F_* (M line) */
     lift_range *ranges;
     uint32_t n_ranges, cap_ranges;
     lift_callsite *calls;
     uint32_t n_calls, cap_calls;
     trial *trials;
     uint32_t n_trials, cap_trials;
+    lm_override *ovrs; /* overrides of all trials, in file order */
+    uint32_t n_ovrs, cap_ovrs;
 } job;
 
 typedef struct options {
-    const char *image, *jobs, *env, *out, *cov;
+    const char *image, *jobs, *env, *out, *cov, *explore;
     int trace;
     uint32_t trace_entry, trace_seed;
 } options;
 
 static options g_opt;
 static lift_ctx *g_ctx;
-static FILE *g_out, *g_cov;
+static FILE *g_out, *g_cov, *g_explore;
 static uint8_t *g_cov_trial, *g_cov_fn; /* one byte per instruction */
 static uint32_t g_cov_cap;
 static uint64_t g_by_status[LM_S_HARNESS + 1u];
@@ -228,7 +250,9 @@ static void write_bitmap(FILE *f, const uint8_t *cov, uint32_t n) {
         }
         fprintf(f, "%02x", byte);
     }
-    fputc('\n', f);
+    if (n == 0u) {
+        fputc('-', f);
+    }
 }
 
 static void run_job(job *j) {
@@ -238,6 +262,7 @@ static void run_job(job *j) {
 
     qsort(j->calls, j->n_calls, sizeof *j->calls, cmp_callsite);
     lift_set_function(g_ctx, j->ranges, j->n_ranges, j->calls, j->n_calls);
+    lift_set_features(g_ctx, j->features);
     if (n_insn + 1u > g_cov_cap) {
         g_cov_cap = n_insn + 1u;
         g_cov_trial = xrealloc(g_cov_trial, g_cov_cap);
@@ -247,13 +272,15 @@ static void run_job(job *j) {
 
     for (t = 0u; t < j->n_trials; ++t) {
         const trial *tr = &j->trials[t];
-        lift_result res = {LM_S_HARNESS, 0u, 0u, 0u, 0u, 0u, 0u};
+        lift_result res = {LM_S_HARNESS, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
+        uint64_t ovr_id = tr->n_ovr != 0u ? lm_ovr_id(j->ovrs + tr->ovr_first, tr->n_ovr) : 0u;
         if (g_opt.trace && g_opt.trace_entry != 0u &&
             (j->entry != g_opt.trace_entry || tr->seed != g_opt.trace_seed)) {
             continue;
         }
         if (fe != NULL) {
             memset(g_cov_trial, 0, n_insn);
+            lift_set_overrides(g_ctx, j->ovrs + tr->ovr_first, tr->n_ovr);
             lift_run_trial(g_ctx, fe->fn, j->entry, tr->seed, tr->mode, tr->budget, g_cov_trial, &res);
             for (k = 0u; k < n_insn; ++k) {
                 g_cov_fn[k] |= g_cov_trial[k];
@@ -261,16 +288,33 @@ static void run_job(job *j) {
             if (g_cov != NULL) {
                 fprintf(g_cov, "T %x %x %u %llu ", j->entry, tr->seed, tr->mode, (unsigned long long)res.insns);
                 write_bitmap(g_cov, g_cov_trial, n_insn);
+                fprintf(g_cov, " %u %u", res.events, res.pages);
+                if (tr->n_ovr != 0u) {
+                    fprintf(g_cov, " %016llx", (unsigned long long)ovr_id);
+                }
+                fputc('\n', g_cov);
+            }
+            if (g_explore != NULL) {
+                fprintf(g_explore, "X %x %x %u %u %u %x %x %llu %u %u %llx\n", j->entry, tr->seed, tr->mode, res.status,
+                        res.tkind, res.a, res.b, (unsigned long long)res.insns, res.events, res.pages,
+                        (unsigned long long)ovr_id);
+                lift_explore_write(g_ctx, g_explore);
             }
             g_insns += res.insns;
         }
         g_by_status[res.status <= LM_S_HARNESS ? res.status : LM_S_HARNESS]++;
-        fprintf(g_out, "%x %x %u %u %u %x %x %016llx %llu\n", j->entry, tr->seed, tr->mode, res.status, res.tkind, res.a,
+        fprintf(g_out, "%x %x %u %u %u %x %x %016llx %llu", j->entry, tr->seed, tr->mode, res.status, res.tkind, res.a,
                 res.b, (unsigned long long)res.digest, (unsigned long long)res.steps);
+        if (tr->n_ovr != 0u) {
+            fprintf(g_out, " %016llx", (unsigned long long)ovr_id);
+        }
+        fputc('\n', g_out);
     }
+    lift_set_overrides(g_ctx, NULL, 0u);
     if (g_cov != NULL && fe != NULL) {
         fprintf(g_cov, "F %x %u ", j->entry, n_insn);
         write_bitmap(g_cov, g_cov_fn, n_insn);
+        fputc('\n', g_cov);
     }
 }
 
@@ -302,8 +346,15 @@ static void run_jobs(void) {
             j.entry = a;
             j.want_ranges = b;
             j.want_calls = c;
-            j.n_ranges = j.n_calls = j.n_trials = 0u;
+            j.features = 0u;
+            j.n_ranges = j.n_calls = j.n_trials = j.n_ovrs = 0u;
             open = 1;
+            break;
+        case 'M': /* model features of the function */
+            if (!open || sscanf(line + 1, "%x", &a) != 1 || (a & ~(LM_F_YMM | LM_F_X87_ENV)) != 0u) {
+                bad_line(line_no);
+            }
+            j.features = a;
             break;
         case 'R':
             if (!open || sscanf(line + 1, "%x %x", &a, &b) != 2) {
@@ -338,8 +389,28 @@ static void run_jobs(void) {
             j.trials[j.n_trials].seed = a;
             j.trials[j.n_trials].mode = b;
             j.trials[j.n_trials].budget = budget;
+            j.trials[j.n_trials].ovr_first = j.n_ovrs;
+            j.trials[j.n_trials].n_ovr = 0u;
             ++j.n_trials;
             break;
+        case 'P': { /* input override of the trial above: P <kind letter> <a> <b> <v> */
+            lm_override o;
+            char letter;
+            if (!open || j.n_trials == 0u || sscanf(line + 1, " %c %x %x %x", &letter, &a, &b, &c) != 4) {
+                bad_line(line_no);
+            }
+            o.kind = lm_ovr_kind(letter);
+            o.a = a;
+            o.b = b;
+            o.v = c;
+            if (!lm_ovr_wellformed(&o) || j.trials[j.n_trials - 1u].n_ovr == LM_OVR_MAX) {
+                bad_line(line_no);
+            }
+            j.ovrs = grow(j.ovrs, j.n_ovrs, &j.cap_ovrs, sizeof *j.ovrs);
+            j.ovrs[j.n_ovrs++] = o;
+            ++j.trials[j.n_trials - 1u].n_ovr;
+            break;
+        }
         case 'E':
             if (!open || j.n_ranges != j.want_ranges || j.n_calls != j.want_calls) {
                 bad_line(line_no);
@@ -362,11 +433,12 @@ static void run_jobs(void) {
     free(j.ranges);
     free(j.calls);
     free(j.trials);
+    free(j.ovrs);
 }
 
 static void usage(void) {
     fprintf(stderr, "usage: runner --image <flat image> --jobs <job file> [--env <env file>] --out <result file>\n"
-                    "              [--cov <coverage file>] [--trace <entry hex> <seed hex>]\n");
+                    "              [--cov <coverage file>] [--explore <record file>] [--trace <entry hex> <seed hex>]\n");
     exit(2);
 }
 
@@ -397,6 +469,8 @@ int main(int argc, char **argv) {
             g_opt.out = argv[++i];
         } else if (strcmp(arg, "--cov") == 0) {
             g_opt.cov = argv[++i];
+        } else if (strcmp(arg, "--explore") == 0) {
+            g_opt.explore = argv[++i];
         } else {
             usage();
         }
@@ -441,10 +515,18 @@ int main(int argc, char **argv) {
         }
         setvbuf(g_cov, NULL, _IOFBF, 1u << 16);
     }
+    if (g_opt.explore != NULL) {
+        g_explore = fopen(g_opt.explore, "wb");
+        if (g_explore == NULL) {
+            die("cannot create", g_opt.explore);
+        }
+        setvbuf(g_explore, NULL, _IOFBF, 1u << 16);
+        lift_explore_enable(g_ctx);
+    }
 
     run_jobs();
 
-    if (fclose(g_out) != 0 || (g_cov != NULL && fclose(g_cov) != 0)) {
+    if (fclose(g_out) != 0 || (g_cov != NULL && fclose(g_cov) != 0) || (g_explore != NULL && fclose(g_explore) != 0)) {
         die("cannot write results", NULL);
     }
     QueryPerformanceCounter(&t1);

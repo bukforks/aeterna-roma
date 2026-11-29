@@ -24,6 +24,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 import ops
+from meta import F_X87_ENV
 from ops.thunks import lift_thunk
 
 
@@ -45,7 +46,7 @@ def lift_function(meta) -> Lifted:
     insns = meta.insns
     entry = meta.fn.addr
     starts = {ins.address for ins in insns}
-    e = ops.Emitter(starts)
+    e = ops.Emitter(starts, x87_env=bool(meta.features & F_X87_ENV))
     unsupported = []
     out = [f"void {function_name(entry)}(lift_ctx *c) {{", "dispatch:", "    switch (c->eip) {"]
     out += [f"    case 0x{ins.address:08x}u: goto L_{ins.address:08x};" for ins in insns]
