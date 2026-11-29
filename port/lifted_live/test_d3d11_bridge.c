@@ -1953,20 +1953,218 @@ static int test_debug_layer(void) {
     return 0;
 }
 
+/* ---- --bench: what a map costs, through the bridge and natively ------------------------------------ */
+
+/* Not a test: timings, printed (scripts/lift/gen_d3d11_bridge.py --bench). The device is the hardware
+ * adapter's, where a dynamic resource's mapping is write-combined memory as in the game (WARP's is ordinary
+ * memory); --bench warp takes WARP. Each case maps one resource n times the way a game does, writes into the
+ * mapping and unmaps it: through the bridge (guest vtables, guest memory), then on a host resource of the same
+ * description directly, which is what a native program pays. Both resources are then read back and compared
+ * with what the writes put there. */
+
+typedef struct bench_case {
+    const char *name;
+    uint32_t width, height; /* height 0: a buffer of width bytes; otherwise a texture, 4 bytes a texel */
+    uint32_t chunk;         /* buffer: bytes each map writes, at a cursor, WRITE_NO_OVERWRITE, and WRITE_DISCARD
+                               when the cursor wraps; 0: every map is WRITE_DISCARD and writes it all */
+    uint32_t n;
+    int alternate; /* maps alternate: WRITE_DISCARD writing it all, WRITE_NO_OVERWRITE writing chunk bytes at 0 */
+} bench_case;
+
+static double bench_now(void) {
+    LARGE_INTEGER t, f;
+    QueryPerformanceCounter(&t);
+    QueryPerformanceFrequency(&f);
+    return (double)t.QuadPart / (double)f.QuadPart;
+}
+
+/* Map i's type, and the bytes it writes: [*at, *at + *len) of a buffer, or every row of a texture. */
+static uint32_t bench_step(const bench_case *k, uint32_t i, uint32_t *cursor, uint32_t *at, uint32_t *len) {
+    uint32_t type = D3D11_MAP_WRITE_NO_OVERWRITE;
+    if (k->alternate) {
+        *at = 0u;
+        *len = i % 2u == 0u ? k->width : k->chunk;
+        return i % 2u == 0u ? D3D11_MAP_WRITE_DISCARD : D3D11_MAP_WRITE_NO_OVERWRITE;
+    }
+    if (k->height != 0u || k->chunk == 0u) {
+        *at = 0u;
+        *len = k->width;
+        return D3D11_MAP_WRITE_DISCARD;
+    }
+    if (*cursor == 0u || *cursor + k->chunk > k->width) {
+        *cursor = 0u;
+        type = D3D11_MAP_WRITE_DISCARD;
+    }
+    *at = *cursor;
+    *len = k->chunk;
+    *cursor += k->chunk;
+    return type;
+}
+
+/* What map i writes: bytes of the pattern, from an offset that moves with i. */
+static void bench_write(const bench_case *k, uint8_t *dst, uint32_t pitch, const uint8_t *pattern, uint32_t i, uint32_t at, uint32_t len) {
+    uint32_t y;
+    if (k->height == 0u) {
+        memcpy(dst + at, pattern + ((i * 61u) & 4095u), len);
+        return;
+    }
+    for (y = 0u; y < k->height; ++y) {
+        memcpy(dst + (size_t)y * pitch, pattern + ((i * 61u + y * 7u) & 4095u), 4u * k->width);
+    }
+}
+
+/* The resource's contents are what model holds: its first `bytes` bytes for a buffer, rows of 4 * width
+ * bytes for a texture. */
+static int bench_holds(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D11Resource *res, const bench_case *k, const uint8_t *model, uint32_t bytes) {
+    ID3D11Resource *staging = NULL;
+    D3D11_MAPPED_SUBRESOURCE m;
+    int same = 1;
+    uint32_t y;
+    if (k->height == 0u) {
+        D3D11_BUFFER_DESC d = {k->width, D3D11_USAGE_STAGING, 0u, D3D11_CPU_ACCESS_READ, 0u, 0u};
+        MUST(SUCCEEDED(ID3D11Device_CreateBuffer(dev, &d, NULL, (ID3D11Buffer **)&staging)));
+    } else {
+        D3D11_TEXTURE2D_DESC d = {k->width, k->height, 1u, 1u, DXGI_FORMAT_R8G8B8A8_UNORM, {1u, 0u}, D3D11_USAGE_STAGING, 0u, D3D11_CPU_ACCESS_READ, 0u};
+        MUST(SUCCEEDED(ID3D11Device_CreateTexture2D(dev, &d, NULL, (ID3D11Texture2D **)&staging)));
+    }
+    ID3D11DeviceContext_CopyResource(ctx, staging, res);
+    MUST(SUCCEEDED(ID3D11DeviceContext_Map(ctx, staging, 0u, D3D11_MAP_READ, 0u, &m)));
+    if (k->height == 0u) {
+        same = memcmp(m.pData, model, bytes) == 0;
+    }
+    for (y = 0u; y < k->height && same; ++y) {
+        same = memcmp((const uint8_t *)m.pData + (size_t)y * m.RowPitch, model + (size_t)y * 4u * k->width, 4u * k->width) == 0;
+    }
+    ID3D11DeviceContext_Unmap(ctx, staging, 0u);
+    ID3D11Resource_Release(staging);
+    return same;
+}
+
+static void bench_case_run(const bench_case *k, const uint8_t *pattern, uint8_t *model) {
+    ID3D11Device *dev = host_object(g_dev);
+    ID3D11DeviceContext *ctx = host_object(g_ctx);
+    ID3D11Resource *twin = NULL;
+    D3D11_MAPPED_SUBRESOURCE hm;
+    uint32_t *m = gmem(12u), res, i, cursor = 0u, at, len, type, pitch = 0u, maps[2] = {0u, 0u};
+    double t, bridge, native;
+    if (k->height == 0u) {
+        D3D11_BUFFER_DESC *d = gmem(sizeof *d);
+        *d = (D3D11_BUFFER_DESC){k->width, D3D11_USAGE_DYNAMIC, D3D11_BIND_VERTEX_BUFFER, D3D11_CPU_ACCESS_WRITE, 0u, 0u};
+        CHECK_HR(CALL(g_dev, ID3D11Device, CreateBuffer, G(d), 0u, G(g_out)));
+        MUST(SUCCEEDED(ID3D11Device_CreateBuffer(dev, d, NULL, (ID3D11Buffer **)&twin)));
+    } else {
+        D3D11_TEXTURE2D_DESC *d = gmem(sizeof *d);
+        *d = (D3D11_TEXTURE2D_DESC){k->width, k->height, 1u, 1u, DXGI_FORMAT_R8G8B8A8_UNORM, {1u, 0u}, D3D11_USAGE_DYNAMIC, D3D11_BIND_SHADER_RESOURCE,
+                                    D3D11_CPU_ACCESS_WRITE, 0u};
+        CHECK_HR(CALL(g_dev, ID3D11Device, CreateTexture2D, G(d), 0u, G(g_out)));
+        MUST(SUCCEEDED(ID3D11Device_CreateTexture2D(dev, d, NULL, (ID3D11Texture2D **)&twin)));
+    }
+    res = *g_out;
+    t = bench_now();
+    for (i = 0u; i < k->n; ++i) {
+        type = bench_step(k, i, &cursor, &at, &len);
+        ++maps[type == D3D11_MAP_WRITE_DISCARD];
+        CHECK_HR(CALL(g_ctx, ID3D11DeviceContext, Map, res, 0u, type, 0u, G(m)));
+        bench_write(k, GP(m[0]), m[1], pattern, i, at, len);
+        CALL(g_ctx, ID3D11DeviceContext, Unmap, res, 0u);
+    }
+    bridge = bench_now() - t;
+    pitch = m[1];
+    cursor = 0u;
+    t = bench_now();
+    for (i = 0u; i < k->n; ++i) {
+        type = bench_step(k, i, &cursor, &at, &len);
+        MUST(SUCCEEDED(ID3D11DeviceContext_Map(ctx, twin, 0u, (D3D11_MAP)type, 0u, &hm)));
+        bench_write(k, hm.pData, hm.RowPitch, pattern, i, at, len);
+        ID3D11DeviceContext_Unmap(ctx, twin, 0u);
+    }
+    native = bench_now() - t;
+    /* What the maps wrote, written again into the model: rows packed for a texture. */
+    cursor = 0u;
+    for (i = 0u; i < k->n; ++i) {
+        type = bench_step(k, i, &cursor, &at, &len);
+        bench_write(k, model, 4u * k->width, pattern, i, at, len);
+    }
+    /* The bridge's resource holds all of it (its shadow is the resource's for the resource's lifetime); the
+     * native one what was written since the last WRITE_DISCARD, as Direct3D defines it. */
+    CHECK(bench_holds(dev, ctx, host_object(res), k, model, k->width));
+    CHECK(bench_holds(dev, ctx, twin, k, model, k->chunk != 0u && !k->alternate ? cursor : k->width));
+    printf("bench %-13s %6u maps (%6u WRITE_DISCARD, %5u WRITE_NO_OVERWRITE): bridge %9.2f us, native %8.2f us a map\n", k->name, k->n,
+           maps[1], maps[0], bridge / k->n * 1e6, native / k->n * 1e6);
+    if (k->height != 0u) {
+        printf("      %-13s %u x %u texels, row pitch %u bytes\n", "", k->width, k->height, pitch);
+        CHECK(CALL(g_ctx, ID3D11DeviceContext, Map, res, 0u, D3D11_MAP_WRITE_NO_OVERWRITE, 0u, G(m)) != 0u); /* as on WARP */
+    }
+    ID3D11Resource_Release(twin);
+    CHECK(RELEASE(res) == 0u);
+    no_stop();
+}
+
+static int bench(int warp) {
+    static const bench_case cases[] = {
+        {"cb-256B", 256u, 0u, 0u, 200000u},
+        {"cb-4KiB", 4096u, 0u, 0u, 100000u},
+        {"tex-64", 64u, 64u, 0u, 50000u},
+        {"tex-256", 256u, 256u, 0u, 5000u},
+        {"tex-1000x200", 1000u, 200u, 0u, 2000u},
+        {"tex-1920x1080", 1920u, 1080u, 0u, 200u},
+        {"vb-64KiB-4K", 64u << 10, 0u, 4096u, 20000u},
+        {"vb-256KiB-4K", 256u << 10, 0u, 4096u, 20000u},
+        {"vb-1MiB-4K", 1u << 20, 0u, 4096u, 20000u},
+        {"vb-4MiB-16K", 4u << 20, 0u, 16384u, 10000u},
+        {"vb-30MiB-64K", 30u << 20, 0u, 65536u, 2000u},
+        {"vb-30MiB-all", 30u << 20, 0u, 0u, 50u},
+        {"vb-30MiB-alt", 30u << 20, 0u, 65536u, 50u, 1},
+    };
+    uint32_t *level = gmem(4u), *got = gmem(4u), *ctx = gmem(4u), i;
+    uint8_t *pattern = malloc((32u << 20) + 4096u), *model = calloc(1u, 32u << 20);
+    MUST(pattern != NULL && model != NULL);
+    for (i = 0u; i < (32u << 20) + 4096u; ++i) {
+        pattern[i] = (uint8_t)((i * 2654435761u) >> 24);
+    }
+    *level = D3D_FEATURE_LEVEL_11_0;
+    if (warp || ECALL(D3D11CreateDevice, 0u, D3D_DRIVER_TYPE_HARDWARE, 0u, 0u, G(level), 1u, D3D11_SDK_VERSION, G(g_out), G(got), G(ctx)) != 0u) {
+        CHECK_HR(ECALL(D3D11CreateDevice, 0u, D3D_DRIVER_TYPE_WARP, 0u, 0u, G(level), 1u, D3D11_SDK_VERSION, G(g_out), G(got), G(ctx)));
+        warp = 1;
+    }
+    g_dev = *g_out;
+    g_ctx = *ctx;
+    printf("bench: %s device, the bridge %s\n", warp ? "WARP" : "hardware",
+#ifdef TEST_LIVE
+           "included as in live_main.c"
+#else
+           "linked"
+#endif
+    );
+    for (i = 0u; i < sizeof cases / sizeof cases[0]; ++i) {
+        memset(model, 0, 32u << 20);
+        bench_case_run(&cases[i], pattern, model);
+    }
+    RELEASE(g_ctx);
+    CHECK(RELEASE(g_dev) == 0u);
+    free(pattern);
+    free(model);
+    printf("bench: %u checks passed\n", g_checks);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     static const uintptr_t bases[] = {0x20000000u, 0x30000000u, 0x40000000u, 0x50000000u, 0x60000000u};
-    const int debug_layer = argc > 1 && strcmp(argv[1], "--debug-layer") == 0;
+    const int debug_layer = argc > 1 && strcmp(argv[1], "--debug-layer") == 0, benching = argc > 1 && strcmp(argv[1], "--bench") == 0;
+    const uint32_t guest_size = benching ? 256u << 20 : GUEST_SIZE;
     void *mem = NULL;
     size_t i;
     setvbuf(stdout, NULL, _IONBF, 0);
     /* The bridge reads these when it is initialised. */
-    MUST(_putenv_s(debug_layer ? "ROME2_D3D11_DEBUG" : "ROME2_D3D11_TRACE", debug_layer ? "stop" : TRACE_FILE) == 0);
-    for (i = 0u; mem == NULL && i < sizeof bases / sizeof bases[0]; ++i) {
-        mem = VirtualAlloc((void *)bases[i], GUEST_SIZE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (!benching) {
+        MUST(_putenv_s(debug_layer ? "ROME2_D3D11_DEBUG" : "ROME2_D3D11_TRACE", debug_layer ? "stop" : TRACE_FILE) == 0);
     }
-    CHECK(mem != NULL && (uintptr_t)mem + GUEST_SIZE <= 0x100000000ull);
+    for (i = 0u; mem == NULL && i < sizeof bases / sizeof bases[0]; ++i) {
+        mem = VirtualAlloc((void *)bases[i], guest_size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    }
+    CHECK(mem != NULL && (uintptr_t)mem + guest_size <= 0x100000000ull);
     g_lo = g_top = (uint32_t)(uintptr_t)mem;
-    g_hi = g_lo + GUEST_SIZE;
+    g_hi = g_lo + guest_size;
     InitializeCriticalSection(&g_lock);
 #ifndef TEST_LIVE /* inside live_main.c the first call into the bridge initialises it */
     {
@@ -1978,6 +2176,9 @@ int main(int argc, char **argv) {
     g_out = gmem(4u);
     if (debug_layer) {
         return test_debug_layer();
+    }
+    if (benching) {
+        return bench(argc > 2 && strcmp(argv[2], "warp") == 0);
     }
     test_dxgi();
     test_device();
