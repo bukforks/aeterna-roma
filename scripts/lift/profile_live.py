@@ -24,6 +24,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import live_lock  # noqa: E402
 import live_private  # noqa: E402
 import toolchain  # noqa: E402
 from image import GENERATED, ROOT  # noqa: E402
@@ -122,7 +123,7 @@ def main(argv=None) -> int:
                "--game-dir", str(root / "Total War Rome II"), "--profile", str(OUT / "profile"), *args.live_args]
     if not (OUT / "profile").exists():  # start from the preferences the build's own runs use
         shutil.copytree(root / "generated" / "lifted" / "live" / "profile", OUT / "profile")
-    with open(OUT / "last_run.txt", "w", encoding="utf-8", newline="\n") as log:
+    with live_lock.acquire("live.exe (profile_live.py)"), open(OUT / "last_run.txt", "w", encoding="utf-8", newline="\n") as log:
         proc = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
         try:
             proc.wait(timeout=args.seconds)

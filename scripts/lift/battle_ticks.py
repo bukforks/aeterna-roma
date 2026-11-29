@@ -33,6 +33,7 @@ difference.
 from __future__ import annotations
 
 import argparse
+import atexit
 import os
 import re
 import shutil
@@ -43,6 +44,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import live_lock  # noqa: E402
 from image import GENERATED, IMAGE_PATH  # noqa: E402
 
 LIVE = GENERATED / "live"
@@ -75,9 +77,12 @@ def run(args: argparse.Namespace) -> int:
     if args.click:
         cmd += ["--input", args.click.replace(":", ":click:", 1)]
     env = dict(os.environ, LIVE_NATIVE="1" if args.native else "0")
+    slot = live_lock.acquire(f"live.exe (battle_ticks.py run {args.label})")  # released after the kill, or at exit
     t0 = time.perf_counter()
     proc = subprocess.Popen(cmd, cwd=LIVE, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                             errors="replace", bufsize=1)
+    kill = lambda: (subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True), proc.wait())  # noqa: E731
+    atexit.register(kill)  # the watch below raising (Ctrl+C): live.exe is killed before the slot goes (last in, first out)
     seen = {"last": t0, "ticks": 0}
     log = open(run_dir / "run.txt", "w", encoding="utf-8")
 
@@ -110,8 +115,9 @@ def run(args: argparse.Namespace) -> int:
                                        str(proc.pid), "24"], capture_output=True, text=True, errors="replace")
                 (run_dir / f"stall_dump_{k}.txt").write_text(dump.stdout + dump.stderr, encoding="utf-8")
                 time.sleep(5)
-    subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
-    proc.wait()
+    atexit.unregister(kill)
+    kill()
+    slot.release()
     th.join(timeout=10)
     log.close()
     for sub in ("logs", "replays"):

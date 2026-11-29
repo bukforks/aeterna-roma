@@ -4603,6 +4603,10 @@ int main(int argc, char **argv) {
     char cmd[2048] = "", record[MAX_PATH] = "", path[MAX_PATH + 8];
     int stopped;
 
+    /* stdout in a pipe or a file is fully buffered by the C runtime (it has no line buffering: _IOLBF is _IOFBF),
+     * so a kill or a hang would lose the runner's last lines. Unbuffered, each printf is one write. stderr, where the
+     * guest's messages go, is unbuffered already. */
+    setvbuf(stdout, NULL, _IONBF, 0);
     InitializeCriticalSection(&g_lock);
     InitializeCriticalSection(&g_heap_lock);
     InitializeCriticalSection(&g_loader_lock);
