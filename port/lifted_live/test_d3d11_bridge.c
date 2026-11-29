@@ -88,6 +88,11 @@ typedef struct lift_ctx {
 static __declspec(thread) lift_ctx g_cpu;
 
 #define GUEST_SIZE (64u << 20)
+#ifdef TEST_LIVE
+#define GUEST_WATCH MEM_WRITE_WATCH /* as live_main.c reserves its heap, where the bridge's shadows are */
+#else
+#define GUEST_WATCH 0u /* a host whose memory keeps no record of the pages written */
+#endif
 #define GP(a) ((void *)(uintptr_t)(uint32_t)(a))
 
 typedef struct block {
@@ -1224,6 +1229,168 @@ static void test_maps(void) {
     no_stop();
 }
 
+/* ---- Map of a large dynamic buffer, and of a dynamic texture --------------------------------------- */
+
+/* The buffer's contents, read the way the guest reads them: copied to a staging buffer, mapped READ. */
+static int buffer_holds(uint32_t buf, uint32_t staging, const uint8_t *model, uint32_t size) {
+    uint32_t *m = gmem(12u);
+    int same;
+    CALL(g_ctx, ID3D11DeviceContext, CopyResource, staging, buf);
+    CHECK_HR(CALL(g_ctx, ID3D11DeviceContext, Map, staging, 0u, D3D11_MAP_READ, 0u, G(m)));
+    same = memcmp(GP(m[0]), model, size) == 0;
+    CALL(g_ctx, ID3D11DeviceContext, Unmap, staging, 0u);
+    return same;
+}
+
+/* A guest write into a mapping, and the same bytes into the model of the buffer. */
+static void put(uint32_t shadow, uint8_t *model, uint32_t at, uint32_t n, uint32_t seed) {
+    uint32_t i;
+    for (i = 0u; i < n; ++i) {
+        model[at + i] = (uint8_t)((i + seed) * 131u + seed);
+    }
+    memcpy(GP(shadow + at), model + at, n);
+}
+
+static void test_dynamic_maps(void) {
+    /* Larger than the bridge's B11_WATCH_MIN (128 KiB), and not a whole number of pages. */
+    const uint32_t size = (1u << 20) + 3u * 4096u + 100u;
+    D3D11_BUFFER_DESC *bd = gmem(sizeof *bd);
+    D3D11_TEXTURE2D_DESC *td = gmem(sizeof *td);
+    D3D11_MAPPED_SUBRESOURCE hm;
+    ID3D11DeviceContext *host_ctx = host_object(g_ctx);
+    ID3D11Resource *host_buf;
+    uint32_t *m = gmem(12u), *init = gmem(12u), buf, staging, maps = live_maps(), i;
+    uint8_t *model = malloc(size), *marker;
+    char path[MAX_PATH];
+    MUST(model != NULL);
+    for (i = 0u; i < size; ++i) {
+        model[i] = (uint8_t)(i * 7u + (i >> 12));
+    }
+    *bd = (D3D11_BUFFER_DESC){size, D3D11_USAGE_DYNAMIC, D3D11_BIND_VERTEX_BUFFER, D3D11_CPU_ACCESS_WRITE, 0u, 0u};
+    init[0] = gput(model, size);
+    init[1] = init[2] = 0u;
+    CHECK_HR(CALL(g_dev, ID3D11Device, CreateBuffer, G(bd), G(init), G(g_out)));
+    buf = *g_out;
+    host_buf = host_object(buf);
+    *bd = (D3D11_BUFFER_DESC){size, D3D11_USAGE_STAGING, 0u, D3D11_CPU_ACCESS_READ, 0u, 0u};
+    CHECK_HR(CALL(g_dev, ID3D11Device, CreateBuffer, G(bd), 0u, G(g_out)));
+    staging = *g_out;
+
+    /* The first map, WRITE_NO_OVERWRITE, holds the initial data; writes in the last, partial page and in the
+     * middle of another reach the buffer, and the rest keeps the initial data. */
+    CHECK_HR(CALL(g_ctx, ID3D11DeviceContext, Map, buf, 0u, D3D11_MAP_WRITE_NO_OVERWRITE, 0u, G(m)));
+    CHECK(memcmp(GP(m[0]), model, size) == 0);
+#ifdef TEST_LIVE
+    {
+        /* The guest memory is watched, as live_main.c's heap: the mirror keeps a record of written pages. */
+        IUnknown *u = NULL;
+        UINT n = sizeof u;
+        CHECK(SUCCEEDED(ID3D11Resource_GetPrivateData(host_buf, &B11_MIRROR_KEY, &n, &u)) && u != NULL);
+        CHECK(((b11_mirror *)u)->pages != NULL && ((b11_mirror *)u)->shadow == m[0]);
+        u->lpVtbl->Release(u);
+    }
+#endif
+    put(m[0], model, size - 50u, 50u, 1u);
+    put(m[0], model, 5000u, 10u, 2u);
+    CALL(g_ctx, ID3D11DeviceContext, Unmap, buf, 0u);
+    CHECK(buffer_holds(buf, staging, model, size));
+
+    /* Which bytes a WRITE_NO_OVERWRITE Unmap copies: the resource is changed behind the bridge's back at 1 MiB
+     * (the host's own map of it), then the guest writes elsewhere. With the record of written pages the
+     * change survives, the Unmap copying only the pages written; without it the whole shadow goes back. */
+    MUST(SUCCEEDED(ID3D11DeviceContext_Map(host_ctx, host_buf, 0u, D3D11_MAP_WRITE_NO_OVERWRITE, 0u, &hm)));
+    marker = (uint8_t *)hm.pData + (1u << 20);
+    memcpy(marker, "behind the bridge", 17u);
+    ID3D11DeviceContext_Unmap(host_ctx, host_buf, 0u);
+    CHECK_HR(CALL(g_ctx, ID3D11DeviceContext, Map, buf, 0u, D3D11_MAP_WRITE_NO_OVERWRITE, 0u, G(m)));
+    put(m[0], model, 100000u, 3000u, 3u);
+    CALL(g_ctx, ID3D11DeviceContext, Unmap, buf, 0u);
+    {
+        uint8_t *seen = malloc(size);
+        MUST(seen != NULL);
+        memcpy(seen, model, size);
+#ifdef TEST_LIVE
+        memcpy(seen + (1u << 20), "behind the bridge", 17u);
+#endif
+        CHECK(buffer_holds(buf, staging, seen, size));
+        free(seen);
+    }
+    /* WRITE_DISCARD copies the whole shadow, the change at 1 MiB included. */
+    CHECK_HR(CALL(g_ctx, ID3D11DeviceContext, Map, buf, 0u, D3D11_MAP_WRITE_DISCARD, 0u, G(m)));
+    put(m[0], model, 0u, 64u, 4u);
+    CALL(g_ctx, ID3D11DeviceContext, Unmap, buf, 0u);
+    CHECK(buffer_holds(buf, staging, model, size));
+    /* WRITE_NO_OVERWRITE after it: a write over four pages, one at the first byte. */
+    CHECK_HR(CALL(g_ctx, ID3D11DeviceContext, Map, buf, 0u, D3D11_MAP_WRITE_NO_OVERWRITE, 0u, G(m)));
+    put(m[0], model, 4090u, 10000u, 5u);
+    put(m[0], model, 0u, 1u, 6u);
+    CALL(g_ctx, ID3D11DeviceContext, Unmap, buf, 0u);
+    CHECK(buffer_holds(buf, staging, model, size));
+    /* A map whose contents the kernel writes (ReadFile into the mapping, as the runner's ReadFile shim does):
+     * the record has those pages too. A map that writes nothing changes nothing. */
+    {
+        HANDLE f;
+        DWORD got = 0u;
+        snprintf(path, sizeof path, "%s\\dynamic.bin", g_tmp);
+        f = CreateFileA(path, GENERIC_WRITE, 0u, NULL, CREATE_ALWAYS, 0u, NULL);
+        MUST(f != INVALID_HANDLE_VALUE && WriteFile(f, model + 20000u, 9000u, &got, NULL) && got == 9000u);
+        CloseHandle(f);
+        for (i = 0u; i < 9000u; ++i) {
+            model[600000u + i] = model[20000u + i];
+        }
+        CHECK_HR(CALL(g_ctx, ID3D11DeviceContext, Map, buf, 0u, D3D11_MAP_WRITE_NO_OVERWRITE, 0u, G(m)));
+        f = CreateFileA(path, GENERIC_READ, 0u, NULL, OPEN_EXISTING, 0u, NULL);
+        MUST(f != INVALID_HANDLE_VALUE && ReadFile(f, GP(m[0] + 600000u), 9000u, &got, NULL) && got == 9000u);
+        CloseHandle(f);
+        CALL(g_ctx, ID3D11DeviceContext, Unmap, buf, 0u);
+        CHECK(buffer_holds(buf, staging, model, size));
+        DeleteFileA(path);
+        CHECK_HR(CALL(g_ctx, ID3D11DeviceContext, Map, buf, 0u, D3D11_MAP_WRITE_NO_OVERWRITE, 0u, G(m)));
+        CALL(g_ctx, ID3D11DeviceContext, Unmap, buf, 0u);
+        CHECK(buffer_holds(buf, staging, model, size));
+    }
+    CHECK(RELEASE(buf) == 0u && RELEASE(staging) == 0u);
+
+    /* A dynamic texture of more than 1 MiB: every row written through the host's row pitch reaches it, the
+     * second WRITE_DISCARD map's rows in place of the first's. Direct3D 11 refuses WRITE_NO_OVERWRITE on it
+     * (on the hardware adapter too: --bench). */
+    {
+        const uint32_t w = 600u, h = 500u;
+        uint32_t tex, tstaging, pass, y, x;
+        *td = (D3D11_TEXTURE2D_DESC){w, h, 1u, 1u, DXGI_FORMAT_R8G8B8A8_UNORM, {1u, 0u}, D3D11_USAGE_DYNAMIC, D3D11_BIND_SHADER_RESOURCE,
+                                     D3D11_CPU_ACCESS_WRITE, 0u};
+        CHECK_HR(CALL(g_dev, ID3D11Device, CreateTexture2D, G(td), 0u, G(g_out)));
+        tex = *g_out;
+        *td = (D3D11_TEXTURE2D_DESC){w, h, 1u, 1u, DXGI_FORMAT_R8G8B8A8_UNORM, {1u, 0u}, D3D11_USAGE_STAGING, 0u, D3D11_CPU_ACCESS_READ, 0u};
+        CHECK_HR(CALL(g_dev, ID3D11Device, CreateTexture2D, G(td), 0u, G(g_out)));
+        tstaging = *g_out;
+        for (pass = 1u; pass <= 2u; ++pass) {
+            CHECK_HR(CALL(g_ctx, ID3D11DeviceContext, Map, tex, 0u, D3D11_MAP_WRITE_DISCARD, 0u, G(m)));
+            CHECK(m[1] >= 4u * w && (uint64_t)m[1] * h >= (1u << 20));
+            for (y = 0u; y < h; ++y) {
+                for (x = 0u; x < w; ++x) {
+                    *(uint32_t *)GP(m[0] + y * m[1] + 4u * x) = pass * 0x01000193u ^ (y << 12 | x);
+                }
+            }
+            CALL(g_ctx, ID3D11DeviceContext, Unmap, tex, 0u);
+        }
+        CALL(g_ctx, ID3D11DeviceContext, CopyResource, tstaging, tex);
+        CHECK_HR(CALL(g_ctx, ID3D11DeviceContext, Map, tstaging, 0u, D3D11_MAP_READ, 0u, G(m)));
+        for (y = 0u, i = 1u; y < h; ++y) {
+            for (x = 0u; x < w; ++x) {
+                i &= *(const uint32_t *)GP(m[0] + y * m[1] + 4u * x) == (2u * 0x01000193u ^ (y << 12 | x));
+            }
+        }
+        CHECK(i == 1u);
+        CALL(g_ctx, ID3D11DeviceContext, Unmap, tstaging, 0u);
+        CHECK(CALL(g_ctx, ID3D11DeviceContext, Map, tex, 0u, D3D11_MAP_WRITE_NO_OVERWRITE, 0u, G(m)) != 0u);
+        CHECK(RELEASE(tex) == 0u && RELEASE(tstaging) == 0u);
+    }
+    CHECK(live_maps() == maps);
+    free(model);
+    no_stop();
+}
+
 /* ---- the other compiler entry points ------------------------------------------------------------ */
 
 static void test_compiler(void) {
@@ -2160,7 +2327,7 @@ int main(int argc, char **argv) {
         MUST(_putenv_s(debug_layer ? "ROME2_D3D11_DEBUG" : "ROME2_D3D11_TRACE", debug_layer ? "stop" : TRACE_FILE) == 0);
     }
     for (i = 0u; mem == NULL && i < sizeof bases / sizeof bases[0]; ++i) {
-        mem = VirtualAlloc((void *)bases[i], guest_size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        mem = VirtualAlloc((void *)bases[i], guest_size, MEM_RESERVE | MEM_COMMIT | GUEST_WATCH, PAGE_READWRITE);
     }
     CHECK(mem != NULL && (uintptr_t)mem + guest_size <= 0x100000000ull);
     g_lo = g_top = (uint32_t)(uintptr_t)mem;
@@ -2184,6 +2351,7 @@ int main(int argc, char **argv) {
     test_device();
     test_render();
     test_maps();
+    test_dynamic_maps();
     test_compiler();
     test_reflection();
     test_d3dx();

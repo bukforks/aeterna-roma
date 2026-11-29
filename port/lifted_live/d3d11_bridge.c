@@ -2945,8 +2945,33 @@ B11_FN(ID3D11DeviceContext, GetData) {
  * second in battle. The GPU cannot write a dynamic resource, so its contents are only ever what the CPU put
  * there: such a resource keeps one shadow for its lifetime (a b11_mirror, attached to the host resource as
  * private data, so it is freed when the resource is), filled from the host once, at its first map, for the
- * initial data, and handed to every WRITE_DISCARD and WRITE_NO_OVERWRITE map after that. Unmap still copies
- * the whole shadow back. */
+ * initial data, and handed to every WRITE_DISCARD and WRITE_NO_OVERWRITE map after that.
+ *
+ * Unmap copies the shadow back: all of it after WRITE_DISCARD, whose host mapping is new memory of undefined
+ * contents. A WRITE_NO_OVERWRITE map is handed the memory the resource already has, which holds what the
+ * last Unmap copied there, so only what the guest changed since then needs to go; a game appending to a ring
+ * buffer changes a few pages of it a map. Which pages changed is the host's to say: live_main.c reserves the
+ * guest heap, where the shadows are, with MEM_WRITE_WATCH, and GetWriteWatch lists the pages written since
+ * its last reset, by guest code, a shim or the kernel alike (ReadFile into a mapping: test_d3d11_bridge.c).
+ * A WRITE_NO_OVERWRITE Unmap of a mirror of B11_WATCH_MIN bytes or more resets that record and copies the
+ * pages it listed, in one call (a page written meanwhile is listed again next time). The record is always a
+ * superset of the pages where shadow and resource differ: the first fill from the host resets it, and a
+ * WRITE_DISCARD Unmap copies everything and leaves it as it is.
+ *
+ * The record costs the call (a few us; about 20 over 30 MiB) and a soft fault on the first write to a page after
+ * a reset (about 0.3 us). scripts/lift/gen_d3d11_bridge.py --bench, a ring of 4 KiB writes: no gain at 64 KiB,
+ * 1.5 times faster at 128 KiB, 7.7 at 1 MiB; 64 KiB writes into 30 MiB, 88 us a map against 3.1 ms before
+ * (5 us natively). The case it makes slower: WRITE_DISCARD maps that rewrite all of a large buffer
+ * between its WRITE_NO_OVERWRITE maps fault on every page (30 MiB alternating: 0.75 times the speed). A
+ * smaller mirror, or memory the host does not watch (another host of the bridge's), is copied whole.
+ *
+ * Direct3D 11 refuses WRITE_NO_OVERWRITE on a dynamic texture (test_d3d11_bridge.c: WARP, and the hardware
+ * adapter in --bench), so a texture's Unmap copies RowPitch times its rows, all of them: one memcpy at memory
+ * speed (--bench, 1920x1080 RGBA8: 0.6 to 0.8 ms a map, 0.37 to 0.39 natively). The guest is given the host's
+ * pitches, so no row is converted on the way. */
+#define B11_WATCH_MIN (128u << 10)
+#define B11_PAGE 4096u
+
 typedef struct b11_mapping {
     struct b11_mapping *next;
     ID3D11DeviceContext *ctx;
@@ -2957,6 +2982,7 @@ typedef struct b11_mapping {
     size_t size;
     int write;
     int mirrored; /* the shadow is a b11_mirror's: not freed at Unmap */
+    struct b11_mirror *written; /* WRITE_NO_OVERWRITE of a watched mirror: Unmap copies the pages written */
 } b11_mapping;
 
 typedef struct b11_mirror {
@@ -2965,6 +2991,11 @@ typedef struct b11_mirror {
     uint32_t shadow;
     size_t size;
     int filled;
+    /* The shadow's pages when the host watches them and the mirror is large enough to pay (pages != NULL):
+     * the first and the length of the range, and room for every page address GetWriteWatch can list. */
+    void *page0;
+    size_t span;
+    PVOID *pages;
 } b11_mirror;
 /* {5d6c1f3a-8b2e-4c71-9a40-7e3b52d1c0f6}: the bridge's own key for b11_mirror private data */
 static const GUID B11_MIRROR_KEY = {0x5d6c1f3a, 0x8b2e, 0x4c71, {0x9a, 0x40, 0x7e, 0x3b, 0x52, 0xd1, 0xc0, 0xf6}};
@@ -2984,6 +3015,7 @@ static ULONG STDMETHODCALLTYPE b11_mirror_release(IUnknown *u) {
     LONG n = InterlockedDecrement(&m->ref);
     if (n == 0) {
         b11_host.gfree(m->shadow);
+        free(m->pages);
         free(m);
     }
     return (ULONG)n;
@@ -3030,7 +3062,53 @@ static b11_mirror *b11_mirror_of(ID3D11Resource *res, size_t size) {
         return NULL;
     }
     b11_mirror_release(&m->iface); /* the resource's reference keeps it */
+    if (size >= B11_WATCH_MIN) {
+        const uintptr_t lo = (uintptr_t)B11_GP(m->shadow) & ~(uintptr_t)(B11_PAGE - 1u);
+        const uintptr_t hi = ((uintptr_t)B11_GP(m->shadow) + size + B11_PAGE - 1u) & ~(uintptr_t)(B11_PAGE - 1u);
+        PVOID one;
+        ULONG_PTR count = 1u;
+        ULONG page = 0u;
+        /* Only memory reserved with MEM_WRITE_WATCH answers; without the record the mirror is copied whole. */
+        if (GetWriteWatch(0u, (PVOID)lo, hi - lo, &one, &count, &page) == 0u && page == B11_PAGE &&
+            (m->pages = malloc((hi - lo) / B11_PAGE * sizeof *m->pages)) != NULL) {
+            m->page0 = (void *)lo;
+            m->span = hi - lo;
+        }
+    }
     return m;
+}
+
+/* Starts the mirror's record of written pages afresh: what the shadow holds now is what the resource holds. */
+static void b11_watch_reset(b11_mirror *m) {
+    if (m->pages != NULL && ResetWriteWatch(m->page0, m->span) != 0u) {
+        free(m->pages); /* no record from here on: every Unmap copies the whole shadow */
+        m->pages = NULL;
+    }
+}
+
+/* A WRITE_NO_OVERWRITE Unmap of a watched mirror: the pages written since the record's last reset, the reset
+ * done first, copied to the host mapping in runs. 0 (nothing copied) when the host cannot say. */
+static int b11_copy_written(b11_mirror *m, void *host) {
+    const uintptr_t lo = (uintptr_t)B11_GP(m->shadow), hi = lo + m->size;
+    ULONG_PTR count = m->span / B11_PAGE, i, j;
+    ULONG page = 0u;
+    if (GetWriteWatch(WRITE_WATCH_FLAG_RESET, m->page0, m->span, m->pages, &count, &page) != 0u || page != B11_PAGE) {
+        free(m->pages);
+        m->pages = NULL;
+        return 0;
+    }
+    for (i = 0u; i < count; i = j) {
+        uintptr_t from = (uintptr_t)m->pages[i], to;
+        for (j = i + 1u; j < count && (uintptr_t)m->pages[j] == from + (j - i) * B11_PAGE; ++j) {
+        }
+        to = from + (j - i) * B11_PAGE;
+        from = from > lo ? from : lo; /* the first and last pages are partly the heap's */
+        to = to < hi ? to : hi;
+        if (from < to) {
+            memcpy((uint8_t *)host + (from - lo), (const void *)from, to - from);
+        }
+    }
+    return 1;
 }
 static b11_mapping *b11_maps;
 static uint32_t b11_map_n;
@@ -3133,6 +3211,7 @@ B11_FN(ID3D11DeviceContext, Map) {
     if (mir != NULL) {
         if (!mir->filled && a[3] != D3D11_MAP_WRITE_DISCARD) {
             memcpy(B11_GP(shadow), m.pData, size); /* the initial data, once */
+            b11_watch_reset(mir);
         }
         mir->filled = 1;
     } else if (a[3] != D3D11_MAP_WRITE_DISCARD) {
@@ -3146,6 +3225,7 @@ B11_FN(ID3D11DeviceContext, Map) {
     map->size = size;
     map->write = a[3] != D3D11_MAP_READ;
     map->mirrored = mir != NULL;
+    map->written = mir != NULL && a[3] == D3D11_MAP_WRITE_NO_OVERWRITE && mir->pages != NULL ? mir : NULL;
     EnterCriticalSection(&b11_lock);
     map->next = b11_maps;
     b11_maps = map;
@@ -3176,7 +3256,7 @@ B11_FN(ID3D11DeviceContext, Unmap) {
     }
     LeaveCriticalSection(&b11_lock);
     if (map != NULL) {
-        if (map->write) {
+        if (map->write && (map->written == NULL || map->written->pages == NULL || !b11_copy_written(map->written, map->host))) {
             memcpy(map->host, B11_GP(map->shadow), map->size);
         }
         if (!map->mirrored) {
