@@ -21,10 +21,12 @@ profile, as scripts\\user.script.txt (read after preferences.script.txt):
     game_startup_mode battle <XML>;         default script\\py_pydna\\py_battle.xml (the Pydna historical battle)
     game_startup_mode replay det_input;     with --replay FILE, copied to replays\\det_input.replay
 A battle waits in deployment until "Start Battle" is pressed: --click F:X,Y clicks it at presented frame F, X,Y in
-pixels of the game window's client area (in a 3840x2160 one the button is at 1920,147). --input EVENTS adds more
-of live.exe's scripted events after the click (its usage text has the format: keys such as F:key:ESCAPE, mouse
-buttons, on:TEXT to wait for a log line). Frames are not ticks (host clocks pace the model), so two live runs with
-the same click can start the battle at different ticks; a replay is what repeats one battle exactly.
+pixels of the game window's client area as live.exe sees it (in a 3840x2160 one the button is at 1920,147; a
+live.exe that Windows scales for DPI sees a smaller one, so F:1920,147@3840x2160 names the size they are in).
+--input EVENTS adds more of live.exe's scripted events after the click (its usage text has the format: keys such
+as F:key:ESCAPE, mouse buttons, on:TEXT to wait for a log line). Frames are not ticks (host clocks pace the model),
+so two live runs with the same click can start the battle at different ticks; a replay is what repeats one battle
+exactly.
 The run ends when tick N-1 is logged, when live.exe exits, after --limit seconds, or when neither output nor a new
 tick log has come for --stall seconds; then every guest thread is dumped (guest_threads.py) and the run killed.
 Output: generated/lifted/battle_ticks/<label>/ run.txt, ticks/, replays/, stall_dump_*.txt.
@@ -174,7 +176,7 @@ def main() -> int:
     r.add_argument("--ticks", type=int, required=True)
     r.add_argument("--battle", default="script\\py_pydna\\py_battle.xml")
     r.add_argument("--replay", help="a .replay file to play instead of starting a battle")
-    r.add_argument("--click", help="F:X,Y  click at presented frame F, client position X,Y")
+    r.add_argument("--click", help="F:X,Y  click at presented frame F, client position X,Y (or X,Y@WxH)")
     r.add_argument("--input", help="more live.exe --input events, after the click (live.exe's usage text)")
     r.add_argument("--save-replay", action="store_true")
     r.add_argument("--native", action="store_true", help="LIVE_NATIVE=1: the native stand-ins of port/native/")

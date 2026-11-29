@@ -41,7 +41,7 @@
 
 #define INP_USAGE \
     "  --input \"EVENT;EVENT;...\"  scripted keyboard and mouse, in order. An EVENT is one of\n" \
-    "      F:move:X,Y        the mouse moves to X,Y\n" \
+    "      F:move:X,Y        the mouse moves to X,Y (or X,Y@WxH, below)\n" \
     "      F:down:X,Y        the left button goes down at X,Y (up: up; rdown, rup: the right button;\n" \
     "                        mdown, mup: the middle one)\n" \
     "      F:click:X,Y       moves at F and F+2, left button down at F+4 and up at F+8 (rclick: the right one)\n" \
@@ -53,12 +53,15 @@
     "                        TEXT; their F then counts from the frame that line came in (each on: waits for the\n" \
     "                        one before it)\n" \
     "    F is a number of presented frames (the event is due once F frames have been presented). X,Y are pixels\n" \
-    "    of the game window's client area, 0,0 its top-left corner (the window's real position on the screen is\n" \
-    "    added when the message is made). K is a DirectInput key name without DIK_ (ESCAPE, SPACE, RETURN, A, 1,\n" \
-    "    F1, LSHIFT, LCONTROL, LMENU, LEFT, NUMPADENTER, ...) or a DIK code (0x01). Each event reaches the game\n" \
-    "    as its window message (from PeekMessageW) and in the DirectInput keyboard and mouse state, GetCursorPos\n" \
-    "    and GetAsyncKeyState, which is how empire.retail.dll reads input. Example: a click 100 frames after the\n" \
-    "    game has logged its first frame, then Escape: --input \"on:TIME TO FIRST FRAME;100:click:1280,1397;200:key:ESCAPE\"\n"
+    "    of the game window's client area as live.exe sees it, 0,0 its top-left corner (the window's position on\n" \
+    "    the screen is added when the message is made). X,Y@WxH gives them in a client area of W by H pixels,\n" \
+    "    scaled to the real one then: Windows scales a live.exe that is not DPI aware, so a 3840x2160 window at\n" \
+    "    150% is a 2560x1440 client area to it (each [input] line prints the size it had). K is a DirectInput\n" \
+    "    key name without DIK_ (ESCAPE, SPACE, RETURN, A, 1, F1, LSHIFT, LCONTROL, LMENU, LEFT, NUMPADENTER,\n" \
+    "    ...) or a DIK code (0x01). Each event reaches the game as its window message (from PeekMessageW) and in\n" \
+    "    the DirectInput keyboard and mouse state, GetCursorPos and GetAsyncKeyState, which is how\n" \
+    "    empire.retail.dll reads input. Example: a click 100 frames after the game has logged its first frame,\n" \
+    "    then Escape: --input \"on:TIME TO FIRST FRAME;100:click:1280,1397;200:key:ESCAPE\"\n"
 
 enum { INP_MOVE, INP_BUTTON, INP_WHEEL, INP_KEY };
 #define INP_EVENTS 256u
@@ -72,6 +75,7 @@ typedef struct inp_event {
     uint8_t code;     /* INP_BUTTON: 0 left, 1 right, 2 middle; INP_KEY: the DIK code */
     uint8_t down;
     int x, y, has_xy; /* client-area pixels */
+    int ref_w, ref_h; /* X,Y@WxH: the client size X,Y are given in (0: the real one) */
     int wheel;
     int sent;
 } inp_event;
@@ -147,7 +151,7 @@ static void inp_key_codes(uint8_t d, uint32_t *scan, uint32_t *ext, UINT *vk_sid
 }
 
 static const char *inp_add(inp_state *s, uint32_t group, uint64_t frame, int kind, int code, int down, int x, int y,
-                           int has_xy, int wheel) {
+                           int has_xy, int wheel, const int *ref) {
     inp_event *e;
     if (s->n >= INP_EVENTS) return "more than 256 events";
     e = &s->ev[s->n++];
@@ -161,7 +165,26 @@ static const char *inp_add(inp_state *s, uint32_t group, uint64_t frame, int kin
     e->y = y;
     e->has_xy = has_xy;
     e->wheel = wheel;
+    if (ref != NULL) {
+        e->ref_w = ref[0];
+        e->ref_h = ref[1];
+    }
     return NULL;
+}
+
+/* "X,Y" or "X,Y@WxH" (ref gets W and H, else 0 and 0). 1 if arg is one. */
+static int inp_pos(const char *arg, int *x, int *y, int *ref) {
+    char extra;
+    ref[0] = ref[1] = 0;
+    if (sscanf(arg, "%d,%d%c", x, y, &extra) == 2) return 1;
+    return sscanf(arg, "%d,%d@%dx%d%c", x, y, &ref[0], &ref[1], &extra) == 4 && ref[0] > 0 && ref[1] > 0;
+}
+
+/* v given in a client size of ref pixels, in one of real pixels (rounded to the nearest). */
+static int inp_scale(int v, int ref, LONG real) {
+    int64_t n = (int64_t)v * real;
+    if (ref <= 0 || real <= 0) return v;
+    return (int)(n >= 0 ? (n + ref / 2) / ref : -((-n + ref / 2) / ref));
 }
 
 /* Adds the events of spec (the --input format, INP_USAGE) to s. NULL, or what is wrong; bad gets the entry. */
@@ -178,7 +201,7 @@ static const char *inp_parse(inp_state *s, const char *spec, char *bad, size_t b
         };
         char *op, *arg, *end, extra;
         unsigned long long frame;
-        int x = 0, y = 0, n = 0, i, done = 0;
+        int x = 0, y = 0, n = 0, i, done = 0, ref[2] = {0, 0};
         while (*tok == ' ') ++tok;
         if (*tok == '\0') continue;
         snprintf(bad, badcap, "%s", tok);
@@ -198,8 +221,8 @@ static const char *inp_parse(inp_state *s, const char *spec, char *bad, size_t b
         else arg = "";
         for (i = 0; i < (int)(sizeof mouse_ops / sizeof mouse_ops[0]); ++i) {
             if (strcmp(op, mouse_ops[i].op) == 0) {
-                if (sscanf(arg, "%d,%d%c", &x, &y, &extra) != 2) { err = "wants X,Y"; break; }
-                err = inp_add(s, group, frame, mouse_ops[i].kind, mouse_ops[i].code, mouse_ops[i].down, x, y, 1, 0);
+                if (!inp_pos(arg, &x, &y, ref)) { err = "wants X,Y or X,Y@WxH"; break; }
+                err = inp_add(s, group, frame, mouse_ops[i].kind, mouse_ops[i].code, mouse_ops[i].down, x, y, 1, 0, ref);
                 done = 1;
                 break;
             }
@@ -207,25 +230,25 @@ static const char *inp_parse(inp_state *s, const char *spec, char *bad, size_t b
         if (done || err != NULL) continue;
         if (strcmp(op, "click") == 0 || strcmp(op, "rclick") == 0) {
             int b = op[0] == 'r' ? 1 : 0;
-            if (sscanf(arg, "%d,%d%c", &x, &y, &extra) != 2) { err = "wants X,Y"; break; }
-            if ((err = inp_add(s, group, frame, INP_MOVE, 0, 0, x, y, 1, 0)) == NULL
-                && (err = inp_add(s, group, frame + 2u, INP_MOVE, 0, 0, x, y, 1, 0)) == NULL
-                && (err = inp_add(s, group, frame + 4u, INP_BUTTON, b, 1, x, y, 1, 0)) == NULL) {
-                err = inp_add(s, group, frame + 8u, INP_BUTTON, b, 0, x, y, 1, 0);
+            if (!inp_pos(arg, &x, &y, ref)) { err = "wants X,Y or X,Y@WxH"; break; }
+            if ((err = inp_add(s, group, frame, INP_MOVE, 0, 0, x, y, 1, 0, ref)) == NULL
+                && (err = inp_add(s, group, frame + 2u, INP_MOVE, 0, 0, x, y, 1, 0, ref)) == NULL
+                && (err = inp_add(s, group, frame + 4u, INP_BUTTON, b, 1, x, y, 1, 0, ref)) == NULL) {
+                err = inp_add(s, group, frame + 8u, INP_BUTTON, b, 0, x, y, 1, 0, ref);
             }
         } else if (strcmp(op, "wheel") == 0) {
             if (sscanf(arg, "%d%c", &n, &extra) != 1 || n == 0 || n < -32768 || n > 32767) {
                 err = "wants a turn of -32768 to 32767, not 0";
                 break;
             }
-            err = inp_add(s, group, frame, INP_WHEEL, 0, 0, 0, 0, 0, n);
+            err = inp_add(s, group, frame, INP_WHEEL, 0, 0, 0, 0, 0, n, NULL);
         } else if (strcmp(op, "key") == 0 || strcmp(op, "keydown") == 0 || strcmp(op, "keyup") == 0) {
             int d = inp_key_code(arg);
             if (d < 0) { err = "unknown key (a DIK_ name without DIK_, or 0x01 to 0xff)"; break; }
             if (strcmp(op, "keyup") == 0) {
-                err = inp_add(s, group, frame, INP_KEY, d, 0, 0, 0, 0, 0);
-            } else if ((err = inp_add(s, group, frame, INP_KEY, d, 1, 0, 0, 0, 0)) == NULL && op[3] == '\0') {
-                err = inp_add(s, group, frame + 4u, INP_KEY, d, 0, 0, 0, 0, 0);
+                err = inp_add(s, group, frame, INP_KEY, d, 0, 0, 0, 0, 0, NULL);
+            } else if ((err = inp_add(s, group, frame, INP_KEY, d, 1, 0, 0, 0, 0, NULL)) == NULL && op[3] == '\0') {
+                err = inp_add(s, group, frame + 4u, INP_KEY, d, 0, 0, 0, 0, 0, NULL);
             }
         } else {
             err = "unknown event";
@@ -257,9 +280,10 @@ static int inp_log(inp_state *s, const char *text, uint64_t cur) {
 
 /* The next scripted message due once cur frames have been presented, with its message in [wmin, wmax] (both 0:
  * any), as PeekMessageW gives it (hwnd and time left to the caller); origin is where the client area's top-left
- * corner is on the screen. With remove it leaves the script, and the position, buttons, keys and motion it leaves
+ * corner is on the screen, client its size (what X,Y@WxH is scaled to). With remove it leaves the script, and the position, buttons, keys and motion it leaves
  * are what the DirectInput reads, GetCursorPos and GetAsyncKeyState report from then on. 0 if none is due. */
-static int inp_next(inp_state *s, uint64_t cur, UINT wmin, UINT wmax, int remove, POINT origin, MSG *out) {
+static int inp_next(inp_state *s, uint64_t cur, UINT wmin, UINT wmax, int remove, POINT origin, SIZE client,
+                    MSG *out) {
     uint32_t i, fired = (uint32_t)s->fired;
     for (i = 0u; i < s->n; ++i) {
         inp_event *e = &s->ev[i];
@@ -271,8 +295,8 @@ static int inp_next(inp_state *s, uint64_t cur, UINT wmin, UINT wmax, int remove
         if (e->sent) continue;
         if (e->group > fired) break; /* events are in script order: none after it is due either */
         if (cur < s->start[e->group] + e->frame) continue;
-        x = e->has_xy ? e->x : s->x;
-        y = e->has_xy ? e->y : s->y;
+        x = e->has_xy ? inp_scale(e->x, e->ref_w, client.cx) : s->x;
+        y = e->has_xy ? inp_scale(e->y, e->ref_h, client.cy) : s->y;
         inp_mods(s, e, &shift, &ctrl, &alt);
         lp = (LPARAM)(int32_t)(((uint32_t)(uint16_t)y << 16) | (uint16_t)x);
         if (e->kind == INP_KEY) {

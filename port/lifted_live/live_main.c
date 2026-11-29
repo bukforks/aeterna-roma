@@ -1618,14 +1618,15 @@ static int next_synthetic_msg(HWND filter_hwnd, UINT wmin, UINT wmax, UINT flags
     }
     cur = (uint64_t)g_present_count;
     ClientToScreen(g_main_hwnd, &origin);
+    GetClientRect(g_main_hwnd, &client);
     EnterCriticalSection(&g_win_lock);
-    found = inp_next(&g_inp, cur, wmin, wmax, (flags & PM_REMOVE) != 0u, origin, out);
+    found = inp_next(&g_inp, cur, wmin, wmax, (flags & PM_REMOVE) != 0u, origin,
+                     (SIZE){client.right - client.left, client.bottom - client.top}, out);
     LeaveCriticalSection(&g_win_lock);
     if (found) {
         out->hwnd = g_main_hwnd;
         out->time = GetTickCount();
         if ((flags & PM_REMOVE) != 0u) {
-            GetClientRect(g_main_hwnd, &client);
             printf("[input] frame=%llu msg=0x%x wp=0x%x lp=0x%x client=(%ld,%ld) of %ldx%ld screen=(%ld,%ld)\n",
                    (unsigned long long)cur, out->message, (uint32_t)out->wParam, (uint32_t)out->lParam,
                    out->pt.x - origin.x, out->pt.y - origin.y, client.right, client.bottom, out->pt.x, out->pt.y);

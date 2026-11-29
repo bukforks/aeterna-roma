@@ -29,6 +29,7 @@ static uint32_t g_checks, g_failed;
 
 static inp_state g_s;
 static const POINT ORIGIN = {1000, 200};
+static const SIZE CLIENT = {2560, 1440};
 
 static void reset(const char *spec) {
     char bad[256];
@@ -44,8 +45,8 @@ static void reset(const char *spec) {
 /* Takes the next message due at frame cur off the script; 0 when there is none. */
 static UINT take(uint64_t cur, MSG *m) {
     MSG peeked;
-    if (!inp_next(&g_s, cur, 0u, 0u, 0, ORIGIN, &peeked)) return 0u;
-    CHECK(inp_next(&g_s, cur, 0u, 0u, 1, ORIGIN, m));
+    if (!inp_next(&g_s, cur, 0u, 0u, 0, ORIGIN, CLIENT, &peeked)) return 0u;
+    CHECK(inp_next(&g_s, cur, 0u, 0u, 1, ORIGIN, CLIENT, m));
     CHECK(memcmp(&peeked, m, sizeof peeked) == 0); /* PM_NOREMOVE gave the same message */
     return m->message;
 }
@@ -55,8 +56,11 @@ static void test_parse(void) {
         {"x:move:1,2", "an event starts with its frame", "x:move:1,2"},
         {"5move:1,2", "an event starts with its frame", "5move:1,2"},
         {"5:jump:1,2", "unknown event", "5:jump:1,2"},
-        {"5:move:1", "wants X,Y", "5:move:1"},
-        {"5:click:1,2,3", "wants X,Y", "5:click:1,2,3"},
+        {"5:move:1", "wants X,Y or X,Y@WxH", "5:move:1"},
+        {"5:click:1,2,3", "wants X,Y or X,Y@WxH", "5:click:1,2,3"},
+        {"5:move:1,2@3840", "wants X,Y or X,Y@WxH", "5:move:1,2@3840"},
+        {"5:move:1,2@0x2160", "wants X,Y or X,Y@WxH", "5:move:1,2@0x2160"},
+        {"5:rclick:1,2@3840x2160x", "wants X,Y or X,Y@WxH", "5:rclick:1,2@3840x2160x"},
         {"0:move:1,1; 5:key:NOPE", "unknown key (a DIK_ name without DIK_, or 0x01 to 0xff)", "5:key:NOPE"},
         {"5:key:0x100", "unknown key (a DIK_ name without DIK_, or 0x01 to 0xff)", "5:key:0x100"},
         {"5:wheel:0", "wants a turn of -32768 to 32767, not 0", "5:wheel:0"},
@@ -100,9 +104,18 @@ static void test_click(void) {
     CHECK(((LONG *)di)[0] == 0 && ((LONG *)di)[1] == 0 && di[12] == 0x80u && di[13] == 0u && di[14] == 0u);
     CHECK(inp_vk_down(&g_s, VK_LBUTTON) && !inp_vk_down(&g_s, VK_RBUTTON));
     CHECK(take(17u, &m) == 0u);
+    CHECK(g_s.ev[0].ref_w == 0 && g_s.ev[0].ref_h == 0);
     CHECK(take(18u, &m) == WM_LBUTTONUP && m.wParam == 0u);
     CHECK(!inp_vk_down(&g_s, VK_LBUTTON) && g_s.x == 100 && g_s.y == 50);
     CHECK(take(1000u, &m) == 0u);
+    /* a position given in a 3840x2160 client area, made in the 2560x1440 one this live.exe has (CLIENT) */
+    reset("0:click:1920,147@3840x2160;9:move:-3,5@3840x2160;10:move:7,8");
+    CHECK(g_s.ev[3].ref_w == 3840 && g_s.ev[3].ref_h == 2160);
+    CHECK(take(0u, &m) == WM_MOUSEMOVE && m.lParam == ((98 << 16) | 1280) && m.pt.x == 2280 && m.pt.y == 298);
+    CHECK(take(4u, &m) == WM_MOUSEMOVE && take(4u, &m) == WM_LBUTTONDOWN && m.lParam == ((98 << 16) | 1280));
+    CHECK(take(8u, &m) == WM_LBUTTONUP && g_s.x == 1280 && g_s.y == 98);
+    CHECK(take(9u, &m) == WM_MOUSEMOVE && m.lParam == (LPARAM)(int32_t)0x0003fffeu); /* -2,3: rounded */
+    CHECK(take(10u, &m) == WM_MOUSEMOVE && m.lParam == 0x00080007);
 }
 
 static void test_mouse(void) {
@@ -196,10 +209,10 @@ static void test_modifiers(void) {
 static void test_filter(void) {
     MSG m;
     reset("0:move:1,1;0:key:SPACE");
-    CHECK(inp_next(&g_s, 0u, WM_KEYFIRST, WM_KEYLAST, 1, ORIGIN, &m) && m.message == WM_KEYDOWN);
-    CHECK(!inp_next(&g_s, 0u, WM_KEYFIRST, WM_KEYLAST, 1, ORIGIN, &m));
+    CHECK(inp_next(&g_s, 0u, WM_KEYFIRST, WM_KEYLAST, 1, ORIGIN, CLIENT, &m) && m.message == WM_KEYDOWN);
+    CHECK(!inp_next(&g_s, 0u, WM_KEYFIRST, WM_KEYLAST, 1, ORIGIN, CLIENT, &m));
     CHECK(take(0u, &m) == WM_MOUSEMOVE);
-    CHECK(!inp_next(&g_s, 4u, WM_MOUSEFIRST, WM_MOUSELAST, 1, ORIGIN, &m));
+    CHECK(!inp_next(&g_s, 4u, WM_MOUSEFIRST, WM_MOUSELAST, 1, ORIGIN, CLIENT, &m));
     CHECK(take(4u, &m) == WM_KEYUP);
 }
 
