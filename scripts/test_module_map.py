@@ -95,6 +95,14 @@ class ModuleMapFileTests(unittest.TestCase):
         # One list comparison says all of it: every function, no other row, no repeat, ascending by address.
         self.assertEqual([row["address"] for row in self.function_rows], sorted(inventory), REGENERATE)
 
+    def test_address_bands_start_and_end_on_functions(self) -> None:
+        # A band runs from the first to the last function of its library's run, so both ends are function starts
+        # that the map puts in a third-party module.
+        group_of = {row["address"]: row["group"] for row in self.function_rows}
+        for low, high in (generator.BAND_FACEFX, *generator.BANDS_LUA, generator.BAND_LZMA, generator.BAND_WWISE):
+            for end in (low, high):
+                self.assertEqual(group_of.get(f"{end:08x}"), "third-party", f"band end {end:#x}")
+
     def test_function_rows_name_a_known_group_module_and_rule(self) -> None:
         rules = {rule.id: rule for rule in generator.RULES}
         self.assertEqual(len(rules), len(generator.RULES))
@@ -246,6 +254,9 @@ class RuleOrderTests(unittest.TestCase):
         self.assertAssigned(function("lua_gettop", agents, "script", "[H] api", address="10f44000"),
                             "R8", "third-party", "Lua")
         self.assertAssigned(function("lua_gettop", agents, "script-lua", "[H] api", address="116d0000"),
+                            "R8", "third-party", "Lua")
+        # The last function of the second Lua run (bitlib's opener, luaL_register of "bit" at 0x116d7010).
+        self.assertAssigned(function("luaopen_bit", agents, "script", "[H] bitlib", address="116d7000"),
                             "R8", "third-party", "Lua")
         self.assertAssigned(function("lua_binding", agents, "script", "[H] binding"), "R18", "engine", "script")
         self.assertAssigned(function("zlib_inflate", agents, "core", "[H] inflate"), "R9", "third-party", "zlib")

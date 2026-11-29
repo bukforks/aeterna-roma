@@ -124,7 +124,7 @@ ENGINE_MODULES = ("ai", "anim", "audio", "battle", "campaign", "cine", "core", "
 # Address bands (inclusive), read off the data: first and last function carrying the library's name token in its
 # dense run. They are used only where a name token alone is ambiguous.
 BAND_FACEFX = (0x10ED2C00, 0x10F10230)
-BANDS_LUA = ((0x10F43C00, 0x10F54A40), (0x116CFA80, 0x116D6FFF))
+BANDS_LUA = ((0x10F43C00, 0x10F54A40), (0x116CFA80, 0x116D7000))
 BAND_LZMA = (0x10F54AC0, 0x10F5C750)
 BAND_WWISE = (0x115CEC90, 0x11683050)
 
@@ -199,7 +199,7 @@ RULES = (
          "on which vendor SDK these stubs load)",
          lambda f: f.raw_subsystem == "middleware-lglcd" or f.lead in ("nvapi", "lglcd")),
     Rule("R8", THIRD_PARTY, "Lua",
-         "subsystem `script` inside 0x10f43c00-0x10f54a40 or 0x116cfa80-0x116d6fff",
+         "subsystem `script` inside 0x10f43c00-0x10f54a40 or 0x116cfa80-0x116d7000",
          lambda f: f.subsystem == "script" and _in(f, *BANDS_LUA)),
     Rule("R9", THIRD_PARTY, "zlib", "the name starts with `zlib_` on a wave-2 row",
          lambda f: f.lead == "zlib" and f.evidence_class in WAVE2),

@@ -76123,7 +76123,7 @@ address	module	group	rule
 116d6f10	Lua	third-party	R8
 116d6f60	Lua	third-party	R8
 116d6fb0	Lua	third-party	R8
-116d7000	script	engine	R18
+116d7000	Lua	third-party	R8
 116d703c	Import thunks	third-party	R15
 116d7042	Import thunks	third-party	R15
 116d7048	Import thunks	third-party	R15
