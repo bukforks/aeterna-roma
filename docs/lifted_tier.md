@@ -670,14 +670,16 @@ Function status:
 ascending by address, split where the contract tables are split):
 
 ```
-address  bytes_sha256  lift_sha256  status  mode  trials  matched  insn_total  insn_covered  extra  note
+address  bytes_sha256  lift_sha256  status  mode  trials  matched  insn_total  insn_covered  extra  insn_static  insn_covered_static  note
 ```
 
 `bytes_sha256` is the contract row's hash and `lift_sha256` hashes the
 generated C of the function. `trials` and `matched` count the comparable and
 the matching first trials of `mode`; `insn_covered` counts the instructions
 reached by matching trials, first and extra; `extra` is the number of extra
-trials listed for the function (see "Extra trials"). `note` starts with `64 seeds` for a row of the second
+trials listed for the function (see "Extra trials"); `insn_static` and
+`insn_covered_static` are the same counts over the instructions a static path
+from the entry leads to (see "Static reachability"). `note` starts with `64 seeds` for a row of the second
 round; an empty field is written as `-`. `port/lifted/manifest.json` records
 the counts per status, the coverage histogram of verified functions, the
 instruction totals (all instructions, those reached by matching trials of
@@ -714,8 +716,12 @@ order, overlapping dwords, an image page (and that the next trial sees the
 image again), the stack, the three registers and the `ST(0)` parts of a call
 stub, the registers of stubbed instructions, initial `XMM` and x87 values,
 the flags, and the five kinds of refused memory override.
+Its `search` stage runs the directed search on snippets no seed reaches in
+full: it has to find overrides that reach every instruction, find the same
+ones when it runs again, and the reference has to confirm every trial found.
 Its last stage, `canary`, is the positive control of the comparison itself. It
-runs `batch_verify.verify_batch` on a small synthetic image, and again with
+runs `batch_verify.verify_batch`, without extra trials and directed search, on
+a small synthetic image, and again with
 the reference on a copy of that image in which five functions differ by one
 byte from the bytes that were lifted. The first run must verify them. The
 second must report exactly those five as mismatches: one through a register of
@@ -811,6 +817,70 @@ from 43,471 to 56,535. A replay of 6,000 functions (`run --stride 6000
 --replay`) gave every one of them the status and `insn_covered` of the
 ledger; one function used one extra trial fewer, because a first trial the
 reference had timed out in the ledger's run finished in the replay.
+
+### Directed search
+
+Seeds reach what random inputs reach. What is left behind a branch is most
+often decided by a value no seed changes (a global, a field read through a
+loaded pointer, a stack local, a call stub's result). For every verified
+function that its first and extra trials still do not reach in full, and none
+of whose extra trials mismatched, `batch_verify.directed_search` looks for
+input overrides that go further (`scripts/lift/search.py`):
+
+1. **Records.** The trials found so far (first the 16 seeds and the used
+   extra trials) run again on the lifted side with exploration records
+   (`runner --explore`; `lift_rt.h`, "exploration records"). A trial runs the
+   same with and without them; the record lists the input cells it consumed
+   (memory read before it was written, with the value read, and every stub
+   result), for every conditional instruction and table jump how often it went
+   each way and the operands of the instruction that last set the flags, and
+   the registers when the trial ended.
+2. **Plan.** `search.Planner` proposes trials that differ from a recorded one
+   by one more override: a fresh arena pointer for the cell behind a faulting
+   address (fault repair), a value that makes a one-sided comparison go the
+   other way (branch flip), each case not reached of a table jump (switch), the
+   other way at once for a branch a budget-bound trial took many times (loop),
+   a divisor that divides (divide error). Which cell is behind a register is
+   found by following the register back over straight-line code to the load,
+   the call or the function entry that gave it its value; a cell of equal
+   value is the fallback. Planning is deterministic: the same records give the
+   same proposals in the same order.
+3. **Run, lifted side only.** Up to 256 proposals per function and round
+   (`SEARCH_ROUND_TRIALS`), at most 4096 per function over all rounds
+   (`--search-trials`), in step mode with the exploration budget. A proposal
+   that reaches an instruction nothing reached before is a gain; the best 8
+   gains of a round (`SEARCH_WINNERS`, greedy cover as for extra trials) are
+   the next round's parents. A proposal the reference could not be asked to
+   confirm (not a real terminal, or over `EXTRA_COST_MAX`) can still be
+   searched on from: the best 2 of those join the parents. At most 32 rounds
+   (`--search-rounds`; 0 turns the search off).
+4. **Confirm on the reference.** The gains go through the extra-trial stage
+   (`extra_stage`, kind `directed`), at most 64 per function (`--search-max`),
+   under the same rules: only a matching trial counts, and one that still
+   differs after its step-mode re-run makes the function a mismatch.
+
+The used directed trials are listed in the trials files after the function's
+further seeds: they are the tokens with overrides, and `run --replay` runs the
+two groups in that order. The manifest's `extra_trials` also counts the trials
+with overrides and the functions that have one, and
+`instructions_covered_without_directed_search` is the coverage before this
+stage. A record the planner cannot read costs proposals, not a result
+(`search_plan_errors` in a batch's `trials` counts).
+
+### Static reachability
+
+`insn_total` counts every instruction of the body ranges, including padding
+and table data decoded as instructions. `scripts/lift/flow.py` gives each
+instruction its static successors (fall-through, direct jumps and conditional
+branches inside the body, the instruction after every call, a direct call's
+target inside the body, and the cases of jump tables recovered from the
+image), and `static_reach` marks what a path of such edges leads to from the
+entry. That set is the second denominator: ledger columns `insn_static` (its
+size) and `insn_covered_static` (those of it that matching trials reach), and
+the manifest's `static_reachability` (totals, the coverage histogram of
+verified functions over it, and the instructions outside it by class:
+`padding`, `table data`, `no static path`). `flow.py` is part of the batch
+key; `frontier.py` and the directed search use the same graph.
 
 ### Coverage frontier
 
@@ -919,9 +989,30 @@ the functions that *contain* the form, those in which a matching trial
 
 Measured on the tools of commit `1175b42`, 2026-11-25, reference CPU as in
 `port/lifted/manifest.json`. "First pass" is the self-tests as they were
-before the audit.
+before the audit. Four mutants (`pushfd_if_clear`, `stub_fp_push_not_loaded`,
+`simd_gpr_result_not_stored`, `x87_store_not_committed`) were re-anchored
+afterwards on the text that the YMM, x87-environment and input-override
+changes left around them; the change each makes is the same. The audit has
+not been run again on the merged tools.
 
-@@FAMILIES@@
+| family | mutants | fail a self-test | with the added cases | noticed by a driver run | sample functions with the form that leave verified |
+| --- | --- | --- | --- | --- | --- |
+| operands | 6 | 6 | 6 | 6 | 979 / 1585 = 61.8% |
+| memory | 1 | 1 | 1 | 0 | 0 / 6283 = 0.0% |
+| extension | 4 | 4 | 4 | 4 | 78 / 283 = 27.6% |
+| stack | 11 | 8 | 11 | 9 | 2393 / 5794 = 41.3% |
+| call/stub | 8 | 7 | 8 | 8 | 7632 / 11862 = 64.3% |
+| metadata | 1 | 1 | 1 | 0 | 0 / 1443 = 0.0% |
+| control flow | 2 | 1 | 2 | 1 | 0 / 47 = 0.0% |
+| arith/flags | 9 | 9 | 9 | 6 | 242 / 9805 = 2.5% |
+| mul/div | 6 | 6 | 6 | 4 | 54 / 441 = 12.2% |
+| shift/rotate | 7 | 7 | 7 | 5 | 55 / 459 = 12.0% |
+| bit/exchange | 5 | 5 | 5 | 4 | 3 / 13 = 23.1% |
+| condition | 6 | 4 | 6 | 5 | 153 / 669 = 22.9% |
+| string | 6 | 3 | 6 | 5 | 5 / 66 = 7.6% |
+| x87/SSE thunk | 8 | 6 | 8 | 6 | 123 / 934 = 13.2% |
+| comparison | 5 | 2 | 5 | 0 | - |
+| all | 85 | 70 | 85 | 63 | 11717 / 39684 = 29.5% |
 
 - First pass: 70 of 85 mutants fail at least one self-test (`unit` 2,
   `flags` 24, `vectors` 40, `synthetic` 35, `e2e:events` 13, `e2e:core` 28,
@@ -952,7 +1043,93 @@ call record is seen by most functions that execute it (operands 61.8%,
 call/stub 64.3%), a wrong flag almost never (arith/flags 2.5%), because most
 flag results are written again before anything reads them.
 
-@@MATRIX@@
+| mutant | family | self-tests that fail | with the added cases | sample: left verified / contain (execute) | stride part | targeted | image functions | verdict |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| ea_scale_as_shift | operands | vectors, synthetic, e2e:core | vectors, synthetic, e2e:core | 506 / 849 (672) | 503 / 846 (669) | - | 22197 | killed: self-tests and driver |
+| ea_disp8_zero_extended | operands | vectors, synthetic, e2e:core | vectors, synthetic, e2e:core | 258 / 360 (270) | 257 / 359 (269) | - | 9918 | killed: self-tests and driver |
+| ea_fs_base_dropped | operands | synthetic, e2e:events, e2e:kinds | synthetic, e2e:events, e2e:kinds | 93 / 103 (93) | 93 / 103 (93) | - | 2710 | killed: self-tests and driver |
+| reg16_write_zero_extends | operands | flags, vectors, synthetic, e2e:core | flags, vectors, synthetic, e2e:core | 88 / 161 (130) | 83 / 156 (125) | - | 4122 | killed: self-tests and driver |
+| reg8h_read_as_low | operands | vectors | vectors | 18 / 57 (22) | 18 / 57 (22) | - | 1584 | killed: self-tests and driver |
+| reg8h_write_clears_upper | operands | vectors | vectors | 16 / 55 (22) | 16 / 55 (22) | - | 1503 | killed: self-tests and driver |
+| fault_addr_first_byte | memory | synthetic, e2e:core, e2e:fp | synthetic, e2e:core, e2e:fp | 0 / 6283 (6283) | 0 / 2927 (2927) | - | 79487 | killed: self-tests only |
+| movsx_as_movzx | extension | vectors | vectors | 9 / 21 (14) | 8 / 20 (13) | 99 / 400 (203) | 546 | killed: self-tests and driver |
+| movzx_as_movsx | extension | vectors, synthetic, e2e:core | vectors, synthetic, e2e:core | 67 / 237 (133) | 66 / 236 (132) | - | 7140 | killed: self-tests and driver |
+| cdq_as_zero | extension | vectors | vectors | 1 / 11 (6) | 1 / 11 (6) | 56 / 340 (178) | 340 | killed: self-tests and driver |
+| cwde_as_zero_ext | extension | vectors | vectors | 1 / 14 (5) | 1 / 14 (5) | 60 / 330 (147) | 330 | killed: self-tests and driver |
+| push_moves_esp_first | stack | synthetic, e2e:core | synthetic, e2e:core | 553 / 983 (754) | 553 / 983 (754) | - | 26840 | killed: self-tests and driver |
+| push_fault_esp_moved | stack | synthetic, e2e:core | synthetic, e2e:core | 1 / 2546 (2496) | 1 / 2522 (2472) | - | 67761 | killed: self-tests and driver |
+| push_imm8_zero_extended | stack | synthetic, e2e:core | synthetic, e2e:core | 40 / 58 (40) | 40 / 58 (40) | - | 1354 | killed: self-tests and driver |
+| push_esp_new_value | stack | none | synthetic, e2e:core | 9 / 13 (9) | 9 / 13 (9) | 163 / 363 (163) | 363 | killed: driver only; now killed by synthetic, e2e:core |
+| push_mem_esp_after_decrement | stack | none | synthetic, e2e:core | 443 / 598 (446) | 443 / 598 (446) | - | 16196 | killed: driver only; now killed by synthetic, e2e:core |
+| pop_mem_addr_before_pop | stack | synthetic, e2e:core | synthetic, e2e:core | 0 / 0 (0) | 0 / 0 (0) | - | 0 | killed: self-tests only |
+| ret_n_ignored | stack | synthetic, e2e:core | synthetic, e2e:core | 1315 / 1533 (1314) | 1232 / 1450 (1231) | - | 39201 | killed: self-tests and driver |
+| leave_pops_from_esp | stack | synthetic, e2e:core | synthetic, e2e:core | 23 / 25 (23) | 23 / 25 (23) | 363 / 398 (365) | 551 | killed: self-tests and driver |
+| pushfd_if_clear | stack | synthetic, e2e:events, e2e:core | synthetic, e2e:events, e2e:core | 1 / 1 (1) | 1 / 1 (1) | 4 / 4 (4) | 4 | killed: self-tests and driver |
+| lahf_bit1_clear | stack | vectors | vectors | 8 / 37 (14) | 8 / 37 (14) | 121 / 400 (201) | 1116 | killed: self-tests and driver |
+| popfd_id_bit_fixed | stack | none | synthetic, e2e:core | 0 / 0 (0) | 0 / 0 (0) | - | 0 | SURVIVED; now killed by synthetic, e2e:core |
+| stub_pop_bytes_ignored | call/stub | synthetic, e2e:events, e2e:core | synthetic, e2e:events, e2e:core | 1161 / 1438 (1164) | 1147 / 1424 (1150) | - | 38483 | killed: self-tests and driver |
+| stub_ecx_edx_swapped | call/stub | synthetic, e2e:events, e2e:core, e2e:fp, e2e:kinds | synthetic, e2e:events, e2e:core, e2e:fp, e2e:kinds, e2e:canary | 2132 / 2431 (2192) | 2109 / 2408 (2169) | - | 64981 | killed: self-tests and driver |
+| stub_counter_stuck | call/stub | synthetic, e2e:events, e2e:core | synthetic, e2e:events, e2e:core | 1593 / 2431 (2192) | 1593 / 2408 (2169) | - | 64981 | killed: self-tests and driver |
+| stub_fp_push_not_loaded | call/stub | synthetic, e2e:events, e2e:core, e2e:fp, e2e:kinds | synthetic, e2e:events, e2e:core, e2e:fp, e2e:kinds | 59 / 99 (59) | 59 / 99 (59) | - | 2610 | killed: self-tests and driver |
+| call_stack_words_shifted | call/stub | synthetic, e2e:events, e2e:core, e2e:fp, e2e:kinds | synthetic, e2e:events, e2e:core, e2e:fp, e2e:kinds, e2e:canary | 2185 / 2431 (2192) | 2162 / 2408 (2169) | - | 64981 | killed: self-tests and driver |
+| call_fx_not_captured | call/stub | synthetic, e2e:events, e2e:core, e2e:fp | synthetic, e2e:events, e2e:core, e2e:fp | 223 / 2431 (2192) | 223 / 2408 (2169) | - | 64981 | killed: self-tests and driver |
+| call_target_read_after_push | call/stub | none | synthetic, e2e:core | 279 / 601 (381) | 278 / 600 (380) | - | 15164 | killed: driver only; now killed by synthetic, e2e:core |
+| cpuid_ecx_not_written | call/stub | synthetic, e2e:events, e2e:core | synthetic, e2e:events, e2e:core | 0 / 0 (0) | 0 / 0 (0) | 3 / 4 (3) | 4 | killed: self-tests and driver |
+| meta_pop_bytes_zero | metadata | synthetic, e2e:events, e2e:core | synthetic, e2e:events, e2e:core | 0 / 1443 (1443) | 0 / 1429 (1429) | - | 38638 | killed: self-tests only |
+| fallthrough_goto_missing | control flow | none | synthetic, e2e:core | 0 / 0 (0) | 0 / 0 (0) | 1 / 1 (1) | 1 | killed: driver only; now killed by synthetic, e2e:core |
+| jmp_indirect_no_dispatch | control flow | synthetic, e2e:events, e2e:core | synthetic, e2e:events, e2e:core | 0 / 47 (26) | 0 / 47 (26) | - | 1167 | killed: self-tests only |
+| adc_ignores_carry | arith/flags | flags, vectors | flags, vectors | 1 / 8 (3) | 1 / 8 (3) | 38 / 193 (117) | 193 | killed: self-tests and driver |
+| sbb_ignores_borrow | arith/flags | flags, vectors | flags, vectors | 53 / 82 (58) | 52 / 81 (57) | - | 2094 | killed: self-tests and driver |
+| inc_sets_cf | arith/flags | flags, vectors | flags, vectors | 0 / 621 (312) | 0 / 612 (303) | - | 15779 | killed: self-tests only |
+| dec_sets_cf | arith/flags | flags, vectors | flags, vectors | 0 / 156 (79) | 0 / 152 (75) | - | 3788 | killed: self-tests only |
+| neg_keeps_cf | arith/flags | flags, vectors | flags, vectors | 41 / 76 (49) | 40 / 75 (48) | - | 2122 | killed: self-tests and driver |
+| add_af_cleared | arith/flags | flags, vectors | flags, vectors | 1 / 2114 (1832) | 1 / 2009 (1727) | - | 53787 | killed: self-tests and driver |
+| parity_low_nibble | arith/flags | flags, vectors | flags, vectors | 10 / 2818 (2802) | 10 / 2434 (2418) | - | 65310 | killed: self-tests and driver |
+| sub_of_as_add | arith/flags | flags, vectors | flags, vectors | 136 / 2156 (2115) | 132 / 1930 (1889) | - | 50944 | killed: self-tests and driver |
+| logic_cf_not_cleared | arith/flags | flags, vectors | flags, vectors | 0 / 1774 (1583) | 0 / 1740 (1549) | - | 46892 | killed: self-tests only |
+| imul3_uses_dst | mul/div | vectors | vectors | 46 / 73 (46) | 43 / 70 (43) | - | 2109 | killed: self-tests and driver |
+| imul_flags_never_overflow | mul/div | flags, vectors | flags, vectors | 0 / 124 (75) | 0 / 121 (72) | - | 3504 | killed: self-tests only |
+| mul32_edx_not_written | mul/div | flags, vectors | flags, vectors | 6 / 15 (6) | 6 / 15 (6) | 213 / 400 (222) | 536 | killed: self-tests and driver |
+| div32_ignores_edx | mul/div | flags, vectors | flags, vectors | 1 / 113 (49) | 1 / 113 (49) | - | 2781 | killed: self-tests and driver |
+| div32_zero_check_missing | mul/div | flags, vectors, synthetic, e2e:events, e2e:core | flags, vectors, synthetic, e2e:events, e2e:core | 1 / 113 (49), 1 of them uncomparable | 1 / 113 (49), 1 of them uncomparable | - | 2781 | killed: self-tests and driver |
+| idiv32_negative_overflow_unchecked | mul/div | flags, vectors | flags, vectors | 0 / 3 (2) | 0 / 3 (2) | 0 / 89 (42) | 89 | killed: self-tests only |
+| sar_as_shr | shift/rotate | flags, vectors | flags, vectors | 51 / 160 (63) | 51 / 160 (63) | - | 5017 | killed: self-tests and driver |
+| shl_count_mask_63 | shift/rotate | flags, vectors | flags, vectors | 3 / 11 (8) | 3 / 11 (8) | 88 / 400 (231) | 523 | killed: self-tests and driver |
+| shr_cf_off_by_one | shift/rotate | flags, vectors | flags, vectors | 1 / 283 (133) | 1 / 281 (131) | - | 7712 | killed: self-tests and driver |
+| shr_zero_count_sets_flags | shift/rotate | flags, vectors | flags, vectors | 0 / 4 (2) | 0 / 4 (2) | 0 / 138 (95) | 138 | killed: self-tests only |
+| rol_as_ror | shift/rotate | vectors | vectors | 0 / 0 (0) | 0 / 0 (0) | 12 / 27 (15) | 27 | killed: self-tests and driver |
+| rol_cf_from_msb | shift/rotate | flags, vectors | flags, vectors | 0 / 0 (0) | 0 / 0 (0) | 0 / 27 (15) | 27 | killed: self-tests only |
+| shld_fills_from_low_bits | shift/rotate | flags, vectors | flags, vectors | 0 / 1 (1) | 0 / 1 (1) | 11 / 25 (15) | 25 | killed: self-tests and driver |
+| bt_mem_index_wraps | bit/exchange | synthetic, e2e:core | synthetic, e2e:core | 0 / 0 (0) | 0 / 0 (0) | 2 / 2 (2) | 2 | killed: self-tests and driver |
+| bsr_zero_clears_dst | bit/exchange | flags, vectors | flags, vectors | 0 / 0 (0) | 0 / 0 (0) | 0 / 23 (14) | 23 | killed: self-tests only |
+| xchg_one_sided | bit/exchange | vectors, synthetic, e2e:core | vectors, synthetic, e2e:core | 0 / 3 (0) | 0 / 3 (0) | 36 / 62 (39) | 62 | killed: self-tests and driver |
+| xadd_src_gets_sum | bit/exchange | vectors, synthetic, e2e:core | vectors, synthetic, e2e:core | 3 / 10 (6) | 3 / 10 (6) | 74 / 191 (94) | 191 | killed: self-tests and driver |
+| cmpxchg_no_acc_load | bit/exchange | vectors | vectors | 0 / 0 (0) | 0 / 0 (0) | 1 / 5 (3) | 5 | killed: self-tests and driver |
+| jcc_ja_as_jae | condition | vectors | vectors | 12 / 131 (75) | 12 / 131 (75) | - | 3910 | killed: self-tests and driver |
+| setcc_a_as_ae | condition | vectors | vectors | 5 / 17 (9) | 4 / 16 (8) | 43 / 400 (148) | 507 | killed: self-tests and driver |
+| cmov_l_as_le | condition | none | vectors | 0 / 7 (3) | 0 / 7 (3) | 7 / 228 (112) | 228 | killed: driver only; now killed by vectors |
+| cc_l_ignores_of | condition | flags, vectors | flags, vectors | 4 / 75 (39) | 4 / 74 (38) | - | 2150 | killed: self-tests and driver |
+| cc_be_ignores_zf | condition | flags, vectors | flags, vectors | 132 / 421 (273) | 132 / 419 (271) | - | 10642 | killed: self-tests and driver |
+| cmov_reads_when_taken | condition | none | synthetic, e2e:core | 0 / 18 (8) | 0 / 18 (8) | 0 / 400 (207) | 784 | SURVIVED; now killed by synthetic, e2e:core |
+| movs_ignores_df | string | none | synthetic, e2e:core | 0 / 15 (12) | 0 / 15 (12) | 0 / 400 (236) | 428 | SURVIVED; now killed by synthetic, e2e:core |
+| rep_movs_zero_count_runs | string | synthetic, e2e:core | synthetic, e2e:core | 0 / 15 (12) | 0 / 15 (12) | 4 / 400 (236) | 411 | killed: self-tests and driver |
+| movs_fault_esi_advanced | string | none | synthetic, e2e:core | 3 / 15 (12) | 3 / 15 (12) | 74 / 400 (236) | 428 | killed: driver only; now killed by synthetic, e2e:core |
+| string_opsize16_ignored | string | synthetic, e2e:core | synthetic, e2e:core | 2 / 3 (2) | 2 / 3 (2) | 48 / 71 (54) | 71 | killed: self-tests and driver |
+| rep_iteration_not_a_step | string | synthetic, e2e:events, e2e:core | synthetic, e2e:events, e2e:core | 0 / 18 (13) | 0 / 18 (13) | 2 / 397 (221) | 529 | killed: self-tests and driver |
+| cld_noop | string | none | synthetic, e2e:core | 0 / 0 (0) | 0 / 0 (0) | 1 / 7 (5) | 7 | killed: driver only; now killed by synthetic, e2e:core |
+| comiss_flags_not_written | x87/SSE thunk | synthetic, e2e:fp | synthetic, e2e:fp | 66 / 211 (80) | 66 / 211 (80) | - | 5500 | killed: self-tests and driver |
+| fcompi_flags_not_written | x87/SSE thunk | synthetic, e2e:fp | synthetic, e2e:fp | 1 / 3 (2) | 1 / 3 (2) | 33 / 63 (37) | 64 | killed: self-tests and driver |
+| simd_gpr_result_not_stored | x87/SSE thunk | synthetic, e2e:fp | synthetic, e2e:fp | 19 / 169 (64) | 18 / 168 (63) | - | 4507 | killed: self-tests and driver |
+| sse_align_after_page_check | x87/SSE thunk | none | synthetic, e2e:fp | 1 / 76 (29) | 1 / 76 (29) | - | 1984 | killed: driver only; now killed by synthetic, e2e:fp |
+| comisd_mem_size_16 | x87/SSE thunk | synthetic, e2e:fp | synthetic, e2e:fp | 0 / 0 (0) | 0 / 0 (0) | 13 / 21 (15) | 21 | killed: self-tests and driver |
+| fld_qword_probe_4 | x87/SSE thunk | none | synthetic, e2e:fp | 0 / 5 (5) | 0 / 4 (4) | 0 / 128 (106) | 129 | SURVIVED; now killed by synthetic, e2e:fp |
+| x87_store_not_committed | x87/SSE thunk | synthetic, e2e:fp | synthetic, e2e:fp | 0 / 416 (345) | 0 / 273 (202) | - | 7134 | killed: self-tests only |
+| xmm7_not_written_back | x87/SSE thunk | synthetic, e2e:fp | synthetic, e2e:fp | 36 / 54 (36) | 36 / 54 (36) | - | 1332 | killed: self-tests and driver |
+| compare_ignores_digest | comparison | unit | unit, e2e:canary | 0 / 6844 (6844) | 0 / 3000 (3000) | - | 81280 | killed: self-tests only |
+| classify_excluded_as_matched | comparison | unit | unit, e2e:canary | 0 / 6844 (6844) | 0 / 3000 (3000) | - | 81280 | killed: self-tests only |
+| step_compare_ref_with_ref | comparison | none | e2e:canary | 0 / 6844 (6844) | 0 / 3000 (3000) | - | 81280 | SURVIVED; now killed by e2e:canary |
+| fast_compare_ref_with_ref | comparison | none | e2e:canary | 0 / 6844 (6844) | 0 / 3000 (3000) | - | 81280 | SURVIVED; now killed by e2e:canary |
+| step_budget_end_not_recognised | comparison | none | e2e:canary | 0 / 6844 (6844) | 0 / 3000 (3000) | - | 81280 | SURVIVED; now killed by e2e:canary |
 
 Columns: the stages that fail in the first pass and with the added cases;
 `detect / contain (execute)` for the sample, its stride part and the targeted
@@ -965,7 +1142,21 @@ case, and each now has one; the new cases pass on the unmutated tools and
 against the reference (`selftest_lift.py` 46,436 checks, `selftest_e2e.py`
 2,274 checks, 0 failures).
 
-@@NOTES@@
+- `push_esp_new_value`: no self-test pushed ESP; added core/push_esp_forms
+- `push_mem_esp_after_decrement`: no self-test pushed an ESP-relative operand; added core/push_esp_forms
+- `popfd_id_bit_fixed`: no self-test changed the ID flag; added core/flags_id_bit
+- `call_target_read_after_push`: no self-test called through a memory operand that is ESP-relative or unreadable; added core/call_esp_slot
+- `fallthrough_goto_missing`: every self-test function had one body range; added core/split_body and core/split_body_taken
+- `cmov_l_as_le`: the random vectors met cmovl only in states where L and LE agree; added every condition code under every combination of the flags it reads (1536 vectors)
+- `cmov_reads_when_taken`: needs a false condition and an unreadable source at once, which no trial of the driver produced; added core/fault_cmov_not_taken
+- `movs_ignores_df`: no self-test ran movs with DF set, and DF is clear at every entry (three functions of the image set it); added core/rep_movs_down and core/strings_down
+- `movs_fault_esi_advanced`: no self-test made the store of a movs fault; added core/rep_movs_store_fault
+- `cld_noop`: no self-test ran cld with DF set; added core/strings_down
+- `sse_align_after_page_check`: no self-test had an operand both misaligned and unmapped; added fp/sse_misaligned_unmapped
+- `fld_qword_probe_4`: no self-test loaded an x87 operand that starts on a valid page and ends on an invalid one, and no trial of the driver did; added fp/x87_load_fault
+- `step_compare_ref_with_ref`: nothing ran verify_batch on a wrong translation, and a weaker comparison shows in a driver run only as fewer mismatches; added the canary stage of selftest_e2e.py
+- `fast_compare_ref_with_ref`: as step_compare_ref_with_ref; added the canary stage of selftest_e2e.py
+- `step_budget_end_not_recognised`: as step_compare_ref_with_ref; added canary/long
 
 Eight of the fifteen were noticed by the driver (in 1 to 443 functions).
 Seven were noticed by nothing:

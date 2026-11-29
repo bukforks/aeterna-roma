@@ -924,13 +924,21 @@ def run_canary(c: Checker) -> dict:
     names = {f.addr: n for n, f in lifted.fns.items()}
     entries = sorted(names)
     stats = collections.Counter()
-    saved = (bv.flat_image_path, build_batch.default_meta)
+    lifted_bytes = bytes(lifted.buf)
+    saved = (bv.flat_image_path, bv.function_index, build_batch.default_meta, flow_mod.load_image,
+             search_mod.load_image)
     try:
         for label, image in (("control", lifted), ("altered", changed)):
             with lifted.installed() as meta_for:
                 build_batch.default_meta = meta_for
+                # verify_batch reads the inventory and the control flow itself: the lifted image's.
+                bv.function_index = sl.meta_mod.function_index
+                flow_mod.load_image = search_mod.load_image = lambda: lifted_bytes
                 bv.flat_image_path = lambda image=image: image.path
-                params = dataclasses.replace(bv.Params(), confirm_budget=CANARY_CONFIRM_BUDGET)
+                # What is checked here is the comparison of first trials and their step-mode
+                # re-runs, so no extra trials and no directed search.
+                params = dataclasses.replace(bv.Params(), confirm_budget=CANARY_CONFIRM_BUDGET, explore_seeds=0,
+                                             search_rounds=0)
                 result = bv.verify_batch(label, entries, work / label, params, "canary", "canary")
             if not c.eq(f"canary {label}: verify_batch finished", result["error"], ""):
                 continue
@@ -969,7 +977,8 @@ def run_canary(c: Checker) -> dict:
                 c.eq("canary altered/terminal: fault addresses (reference, lifted)",
                      (first["ref"].split()[6], first["lift"].split()[6]), ("70000004", "70000000"))
     finally:
-        bv.flat_image_path, build_batch.default_meta = saved
+        (bv.flat_image_path, bv.function_index, build_batch.default_meta, flow_mod.load_image,
+         search_mod.load_image) = saved
     return dict(stats)
 
 
