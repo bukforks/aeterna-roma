@@ -20,11 +20,34 @@
  * The DLL's code is unmodified; its import table points at stubs that record
  * the call and jump to the real function. The process ends without running
  * DLL_PROCESS_DETACH.
+ *
+ *   orig32 <game directory> <output prefix> <stop address> <profile folder>
+ *
+ * goes on past the DLL entry (compare_orig.py --entry): it calls the DLL's
+ * entry_point export as Rome2.exe's WinMain (0x402250) does, recording as
+ * before, and writes the .mem and .heap records when the main thread gets to
+ * the stop address (a function entry, preferred-base address), with the dword
+ * on top of the stack there (its caller's return address, rebased) in place of
+ * the entry result; 0xffffffff when entry_point returns first. From the start
+ * the process answers as Rome2.exe started from the game folder with no
+ * arguments: GetModuleFileNameA/W of the executable give
+ * "<game directory>\Rome2.exe", GetCommandLineA/W give that path in quotes,
+ * and SHGetFolderPathW gives the profile folder for the four folders live.exe's
+ * --profile stands for (CSIDL_APPDATA, CSIDL_LOCAL_APPDATA, CSIDL_PERSONAL,
+ * CSIDL_COMMON_APPDATA), so the original writes where the lifted run does. The
+ * .env file has the launcher's blocks and entry_point's ESP as a fourth line.
+ *
+ * In both forms the original is confined as live.exe confines the lifted code:
+ * an import call that would write a file or folder outside the profile folder
+ * (none without one), write the registry, open a window or message box, or
+ * start a thread or process ends the run before the call is made (exit status
+ * 4, records written as for a stop address not reached).
  */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
 #include <intrin.h>
+#include <shlobj.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -53,23 +76,94 @@ static IMAGE_NT_HEADERS32 *nt_headers(void) { return (IMAGE_NT_HEADERS32 *)(g_ba
 #define MAX_VA 8192u
 static uint8_t g_capture[MAX_SLOTS];
 static uint32_t g_va[MAX_VA][5], g_nva, g_shadow[16], g_depth;
+/* <prefix>.others: the first calls from threads other than the main thread, as (thread id, slot RVA, return address). */
+#define MAX_OTHER 4096u
+static struct {
+    uint32_t tid, slot, ret;
+} g_others[MAX_OTHER];
 
-/* Integer code only (/arch:IA32) and no API calls: the caller's floating-point state and last error stay as they
- * are. Returns nonzero when the call's result is to be recorded too. */
+/* What the original must not do (see the top of the file): the import's guard, by slot. */
+enum { G_NONE, G_CREATE_A, G_CREATE_W, G_PATH0, G_PATH01, G_SHDIR, G_TEMPNAME, G_NEVER };
+static uint8_t g_guard[MAX_SLOTS];
+static const char *g_slot_name[MAX_SLOTS];
+static wchar_t g_profile[MAX_PATH]; /* entry form: the profile folder, a full path; writes below it are allowed */
+static uint32_t g_stop_va;          /* entry form: the stop address (preferred base); 0 in the DLL-init form */
+static void finish(uint32_t result, unsigned code);
+
+static int inside_profile(const wchar_t *path) {
+    wchar_t full[MAX_PATH];
+    size_t n = wcslen(g_profile);
+    return path != NULL && n != 0u && GetFullPathNameW(path, MAX_PATH, full, NULL) - 1u < MAX_PATH - 1u
+           && _wcsnicmp(full, g_profile, n) == 0 && (full[n] == L'\\' || full[n] == L'\0');
+}
+static int inside_profile_a(const char *path) {
+    wchar_t wide[MAX_PATH];
+    return path != NULL && MultiByteToWideChar(CP_ACP, 0, path, -1, wide, MAX_PATH) != 0 && inside_profile(wide);
+}
+
+/* Whether the call may go on; for one that may not, the run ends here. The rules are those of live.exe's file shims
+ * (write_allowed, is_write, SHCreateDirectoryExW); registry writes, windows, threads and processes are never let
+ * through. The last error is kept for a call that goes on. */
+static void __cdecl guard_call(uint32_t slot, uint32_t ret, const uint32_t *args) {
+    DWORD error = GetLastError(), attrs;
+    int ok = 0;
+    const uint32_t write = GENERIC_WRITE | GENERIC_ALL | FILE_WRITE_DATA | FILE_APPEND_DATA | DELETE;
+    switch (g_guard[slot]) {
+    case G_CREATE_A:
+        ok = ((args[1] & write) == 0u && args[4] == OPEN_EXISTING) || inside_profile_a((const char *)(uintptr_t)args[0]);
+        break;
+    case G_CREATE_W:
+        ok = ((args[1] & write) == 0u && args[4] == OPEN_EXISTING) || inside_profile((const wchar_t *)(uintptr_t)args[0]);
+        break;
+    case G_PATH0:
+        ok = inside_profile((const wchar_t *)(uintptr_t)args[0]);
+        break;
+    case G_PATH01:
+        ok = inside_profile((const wchar_t *)(uintptr_t)args[0]) && inside_profile((const wchar_t *)(uintptr_t)args[1]);
+        break;
+    case G_SHDIR: /* an existing folder is not written */
+        attrs = GetFileAttributesW((const wchar_t *)(uintptr_t)args[1]);
+        ok = (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0u)
+             || inside_profile((const wchar_t *)(uintptr_t)args[1]);
+        break;
+    case G_TEMPNAME: /* uUnique 0 creates the file */
+        ok = args[2] != 0u || inside_profile((const wchar_t *)(uintptr_t)args[0]);
+        break;
+    default:
+        break;
+    }
+    if (ok) {
+        SetLastError(error);
+        return;
+    }
+    g_logging = 0;
+    printf("orig32: STOP: the original calls %s (from %08x), which this run does not let it do\n", g_slot_name[slot],
+           ret - (uint32_t)(uintptr_t)g_base + PREFERRED);
+    finish(0xffffffffu, 4u);
+}
+
+/* Integer code only (/arch:IA32) and no API calls, but for a guarded import: the caller's floating-point state and
+ * last error stay as they are. Returns nonzero when the call's result is to be recorded too. A guarded call is
+ * recorded before its guard ends the run, as live.exe records a call before its shim stops the run. */
 static int __cdecl log_call(uint32_t slot, uint32_t ret, const uint32_t *args) {
-    if (!g_logging) {
-        return 0;
-    }
-    if (__readfsdword(0x24) != g_tid) {
+    if (g_logging && __readfsdword(0x24) == g_tid) {
+        if (g_ncalls < MAX_CALLS) {
+            g_calls[g_ncalls].slot = g_slot_rva[slot];
+            g_calls[g_ncalls].ret = ret - (uint32_t)(uintptr_t)g_base + PREFERRED;
+        }
+        ++g_ncalls;
+    } else if (g_logging) {
+        if (g_other_thread < MAX_OTHER) {
+            g_others[g_other_thread].tid = __readfsdword(0x24);
+            g_others[g_other_thread].slot = g_slot_rva[slot];
+            g_others[g_other_thread].ret = ret - (uint32_t)(uintptr_t)g_base + PREFERRED;
+        }
         ++g_other_thread;
-        return 0;
     }
-    if (g_ncalls < MAX_CALLS) {
-        g_calls[g_ncalls].slot = g_slot_rva[slot];
-        g_calls[g_ncalls].ret = ret - (uint32_t)(uintptr_t)g_base + PREFERRED;
+    if (g_guard[slot] != G_NONE) {
+        guard_call(slot, ret, args);
     }
-    ++g_ncalls;
-    if (!g_capture[slot] || g_nva == MAX_VA || g_depth == 16u) {
+    if (!g_logging || __readfsdword(0x24) != g_tid || !g_capture[slot] || g_nva == MAX_VA || g_depth == 16u) {
         return 0;
     }
     g_va[g_nva][0] = args[0];
@@ -126,6 +220,82 @@ static __declspec(naked) void common(void) {
     }
 }
 
+/* The entry form's answers as Rome2.exe's: strings on the process heap, where Windows keeps a process's own. */
+static char *g_exe_a, *g_cmd_a;
+static wchar_t *g_exe_w, *g_cmd_w;
+static HRESULT(WINAPI *g_real_folder)(HWND, int, HANDLE, DWORD, LPWSTR);
+
+static int is_exe(HMODULE m) { return m == NULL || m == GetModuleHandleA(NULL); }
+/* As live.exe's shims of the same names answer for the executable. */
+static DWORD WINAPI as_module_file_a(HMODULE m, LPSTR out, DWORD n) {
+    if (!is_exe(m)) {
+        return GetModuleFileNameA(m, out, n);
+    }
+    if (n == 0u) {
+        return 0u;
+    }
+    snprintf(out, n, "%s", g_exe_a);
+    return (DWORD)strlen(out);
+}
+static DWORD WINAPI as_module_file_w(HMODULE m, LPWSTR out, DWORD n) {
+    int k;
+    if (!is_exe(m)) {
+        return GetModuleFileNameW(m, out, n);
+    }
+    k = MultiByteToWideChar(CP_ACP, 0, g_exe_a, -1, out, (int)n);
+    return k > 0 ? (DWORD)k - 1u : 0u;
+}
+static LPSTR WINAPI as_command_line_a(void) { return g_cmd_a; }
+static LPWSTR WINAPI as_command_line_w(void) { return g_cmd_w; }
+static HRESULT WINAPI as_folder_path(HWND w, int folder, HANDLE token, DWORD flags, LPWSTR out) {
+    int f = folder & 0xff;
+    if (f == CSIDL_APPDATA || f == CSIDL_LOCAL_APPDATA || f == CSIDL_PERSONAL || f == CSIDL_COMMON_APPDATA) {
+        wcscpy(out, g_profile);
+        return S_OK;
+    }
+    return g_real_folder(w, folder, token, flags, out);
+}
+
+static const struct {
+    const char *name;
+    uint8_t guard;
+} GUARDED[] = {
+    {"CreateFileA", G_CREATE_A}, {"CreateFileW", G_CREATE_W}, {"CreateDirectoryW", G_PATH0}, {"DeleteFileW", G_PATH0},
+    {"SetFileAttributesW", G_PATH0}, {"MoveFileExW", G_PATH01}, {"GetTempFileNameW", G_TEMPNAME},
+    {"SHCreateDirectoryExW", G_SHDIR}, {"RegCreateKeyExW", G_NEVER}, {"RegSetValueExA", G_NEVER}, {"RegSetValueExW", G_NEVER},
+    {"RegDeleteValueA", G_NEVER}, {"CreateWindowExW", G_NEVER}, {"CreateDialogIndirectParamW", G_NEVER},
+    {"DialogBoxIndirectParamW", G_NEVER}, {"MessageBoxA", G_NEVER}, {"MessageBoxW", G_NEVER}, {"ShowWindow", G_NEVER},
+    {"ChangeDisplaySettingsW", G_NEVER}, {"SystemParametersInfoW", G_NEVER}, {"SetCursorPos", G_NEVER},
+    {"EmptyClipboard", G_NEVER}, {"SetClipboardData", G_NEVER}, {"CreateThread", G_NEVER}, {"CreateProcessW", G_NEVER},
+    {"ShellExecuteA", G_NEVER}, {"ShellExecuteExA", G_NEVER},
+};
+
+/* A slot's guard, and in the entry form the answer that stands in for the import. */
+static void set_slot(uint32_t slot, const char *name) {
+    uint32_t i;
+    g_slot_name[slot] = name != NULL ? name : "(an import by ordinal)";
+    for (i = 0u; name != NULL && i < sizeof GUARDED / sizeof GUARDED[0]; ++i) {
+        if (strcmp(name, GUARDED[i].name) == 0) {
+            g_guard[slot] = GUARDED[i].guard;
+        }
+    }
+    if (g_stop_va == 0u || name == NULL) {
+        return;
+    }
+    if (strcmp(name, "GetModuleFileNameA") == 0) {
+        g_orig[slot] = (void *)as_module_file_a;
+    } else if (strcmp(name, "GetModuleFileNameW") == 0) {
+        g_orig[slot] = (void *)as_module_file_w;
+    } else if (strcmp(name, "GetCommandLineA") == 0) {
+        g_orig[slot] = (void *)as_command_line_a;
+    } else if (strcmp(name, "GetCommandLineW") == 0) {
+        g_orig[slot] = (void *)as_command_line_w;
+    } else if (strcmp(name, "SHGetFolderPathW") == 0) {
+        g_real_folder = (HRESULT(WINAPI *)(HWND, int, HANDLE, DWORD, LPWSTR))g_orig[slot];
+        g_orig[slot] = (void *)as_folder_path;
+    }
+}
+
 static void hook_imports(void) {
     IMAGE_DATA_DIRECTORY dir = nt_headers()->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
     IMAGE_IMPORT_DESCRIPTOR *d = (IMAGE_IMPORT_DESCRIPTOR *)(g_base + dir.VirtualAddress);
@@ -147,6 +317,7 @@ static void hook_imports(void) {
             g_slot_rva[g_nslots] = (uint32_t)((uint8_t *)iat - g_base);
             g_capture[g_nslots] = name != NULL && (*name & 0x80000000u) == 0u
                                   && strcmp((const char *)(g_base + *name + 2u), "VirtualAlloc") == 0;
+            set_slot(g_nslots, name != NULL && (*name & 0x80000000u) == 0u ? (const char *)(g_base + *name + 2u) : NULL);
             s[0] = 0x68u; /* push imm32 */
             memcpy(s + 1, &g_nslots, 4u);
             s[5] = 0xe9u; /* jmp rel32 */
@@ -185,10 +356,12 @@ static BOOL WINAPI hook_entry(HINSTANCE inst, DWORD reason, LPVOID reserved) {
     g_tid = GetCurrentThreadId();
     g_logging = 1;
     r = ((dll_entry)g_entry)(inst, reason, reserved);
-    g_logging = 0;
     g_result = (uint32_t)r;
-    /* Here, under the loader lock: a thread that starts later runs the DLL's thread-attach code and changes the data. */
-    g_mem_written = write_mem(g_mem_path);
+    if (g_stop_va == 0u) {
+        g_logging = 0;
+        /* Here, under the loader lock: a thread that starts later runs the DLL's thread-attach code and changes the data. */
+        g_mem_written = write_mem(g_mem_path);
+    }
     return r;
 }
 
@@ -297,6 +470,21 @@ static int write_regions(const char *path, uint32_t n, const uint32_t *key, uint
     return fclose(f) == 0;
 }
 
+/* Whether every page of [a, a + size) is still committed: an allocation the code has freed since is left out of the
+ * .heap record, as live.exe leaves it out. */
+static int committed(uint32_t a, uint32_t size) {
+    MEMORY_BASIC_INFORMATION mbi;
+    uint32_t end = a + size;
+    while (a < end) {
+        if (VirtualQuery((void *)(uintptr_t)a, &mbi, sizeof mbi) == 0u || mbi.State != MEM_COMMIT
+            || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0u) {
+            return 0;
+        }
+        a = (uint32_t)(uintptr_t)mbi.BaseAddress + (uint32_t)mbi.RegionSize;
+    }
+    return 1;
+}
+
 /* <prefix>.mem: the writable sections, keyed by RVA. <prefix>.heap: what VirtualAlloc returned, keyed by address. */
 static int write_mem(const char *path) {
     static uint32_t key[MAX_VA], size[MAX_VA];
@@ -316,7 +504,7 @@ static int write_mem(const char *path) {
         return 0;
     }
     for (i = n = 0u; i < g_nva; ++i) {
-        if (g_va[i][0] == 0u && g_va[i][4] != 0u && (g_va[i][2] & MEM_COMMIT) != 0u) {
+        if (g_va[i][0] == 0u && g_va[i][4] != 0u && (g_va[i][2] & MEM_COMMIT) != 0u && committed(g_va[i][4], g_va[i][1])) {
             key[n] = g_va[i][4];
             at[n] = (uint8_t *)(uintptr_t)g_va[i][4];
             size[n++] = (g_va[i][1] + 0xfffu) & ~0xfffu;
@@ -326,15 +514,185 @@ static int write_mem(const char *path) {
     return write_regions(heap, n, key, at, size);
 }
 
+static char g_prefix[MAX_PATH];
+static const char *g_env_exe, *g_env_cmd;
+static uint32_t g_stack_base, g_blocks[2], g_block_size, g_ep_esp, g_ep_at;
+
+/* Writes what is not written yet and ends the process with the exit code; result goes in the memory record's header
+ * if that is written here. No DLL_PROCESS_DETACH: the game's shutdown code is not what is observed. */
+static void finish(uint32_t result, unsigned code) {
+    char path[MAX_PATH + 8];
+    uint32_t n;
+    FILE *f;
+    g_logging = 0;
+    snprintf(path, sizeof path, "%s.env", g_prefix);
+    if ((f = fopen(path, "wb")) != NULL) {
+        fprintf(f, "%s\n%s\n%x %x\n", g_env_exe, g_env_cmd, g_stack_base, g_entry_esp);
+        if (g_stop_va != 0u) {
+            fprintf(f, "%x %x %x %x\n", g_blocks[0], g_blocks[1], g_block_size, g_ep_esp);
+        }
+        fclose(f);
+    }
+    if (!g_mem_written && g_base != NULL) {
+        g_result = result;
+        g_mem_written = write_mem(g_mem_path);
+    }
+    printf("original: %u import slots observed, %u left alone, %u calls recorded, %u from other threads\n", g_nslots, g_skipped,
+           g_ncalls, g_other_thread);
+    if (g_ncalls > MAX_CALLS) {
+        fprintf(stderr, "orig32: the call log overflowed\n");
+        code = 3u;
+    }
+    snprintf(path, sizeof path, "%s.trace", g_prefix);
+    if ((f = fopen(path, "wb")) == NULL || fwrite(g_calls, sizeof *g_calls, g_ncalls, f) != g_ncalls || fclose(f) != 0) {
+        fprintf(stderr, "orig32: cannot write %s\n", path);
+    }
+    snprintf(path, sizeof path, "%s.valloc", g_prefix);
+    if ((f = fopen(path, "wb")) == NULL || fwrite(g_va, sizeof g_va[0], g_nva, f) != g_nva || fclose(f) != 0) {
+        fprintf(stderr, "orig32: cannot write %s\n", path);
+    }
+    snprintf(path, sizeof path, "%s.others", g_prefix);
+    n = g_other_thread < MAX_OTHER ? g_other_thread : MAX_OTHER;
+    if ((f = fopen(path, "wb")) == NULL || fwrite(g_others, sizeof g_others[0], n, f) != n || fclose(f) != 0) {
+        fprintf(stderr, "orig32: cannot write %s\n", path);
+    }
+    if (!g_mem_written) {
+        fprintf(stderr, "orig32: cannot write %s\n", g_mem_path);
+    }
+    fflush(NULL);
+    TerminateProcess(GetCurrentProcess(), code);
+}
+
+/* ---- the entry form --------------------------------------------------------------------------------------------- */
+
+/* The stop address's first five bytes become a jump here. top: the dword on top of the stack, for a function entry
+ * the caller's return address. */
+static void __cdecl stop_reached(uint32_t top) {
+    if (GetCurrentThreadId() != g_tid) {
+        printf("orig32: the stop address was reached by thread %lu, not the main thread\n", GetCurrentThreadId());
+        finish(0xffffffffu, 5u);
+    }
+    printf("original: stopped at %08x, called from %08x\n", g_stop_va,
+           top - (uint32_t)(uintptr_t)g_base < g_image_size ? top - (uint32_t)(uintptr_t)g_base + PREFERRED : top);
+    finish(top - (uint32_t)(uintptr_t)g_base < g_image_size ? top - (uint32_t)(uintptr_t)g_base + PREFERRED : top, 0u);
+}
+static __declspec(naked) void stop_hook(void) {
+    __asm {
+        push dword ptr [esp]
+        call stop_reached
+    }
+}
+/* entry_point is called through here, so its ESP is known: it goes to the .env file. */
+static __declspec(naked) void ep_thunk(void) {
+    __asm {
+        mov g_ep_esp, esp
+        jmp dword ptr [g_ep_at]
+    }
+}
+
+/* Address ranges live.exe keeps for itself in the guest space (live_main.c: FAKE_EXE and the megabyte from it, the
+ * image at LM_IMAGE_BASE, its heap HEAP_LO..HEAP_HI) are reserved where they are free, so nothing the original
+ * allocates from here on lands where the lifted run cannot place it. */
+static void keep_out(uint32_t lo, uint32_t hi) {
+    MEMORY_BASIC_INFORMATION mbi;
+    uint32_t a = lo;
+    while (a < hi && VirtualQuery((void *)(uintptr_t)a, &mbi, sizeof mbi) != 0u) {
+        uint32_t end = (uint32_t)(uintptr_t)mbi.BaseAddress + (uint32_t)mbi.RegionSize, from = (a + 0xffffu) & ~0xffffu;
+        if (end > hi || end < a) {
+            end = hi;
+        }
+        if (mbi.State == MEM_FREE && from < end) {
+            VirtualAlloc((void *)(uintptr_t)from, end - from, MEM_RESERVE, PAGE_NOACCESS);
+        }
+        a = end;
+    }
+}
+
+/* What Rome2.exe's WinMain (0x402250) does around its call of entry_point, as live_main.c's launch() does it:
+ * reserve 0x14a00000 bytes, then the largest free region below 0x7d000000 less 1 MiB (at most 1 GiB and at most the
+ * total virtual size less the first block), both PAGE_READONLY, and call
+ *   entry_point(hInstance, 0, lpCmdLine, blocks + 1, &block[0], size of block[1] (low, high), 0, &relaunch)  cdecl
+ * Runs entry_point until the stop address, and does not return. */
+typedef uint8_t(__cdecl *entry_fn)(HINSTANCE, HINSTANCE, wchar_t *, uint32_t, uint32_t *, uint32_t, uint32_t, uint32_t,
+                                   uint32_t *);
+static void run_entry(void) {
+    IMAGE_EXPORT_DIRECTORY *ex = (IMAGE_EXPORT_DIRECTORY *)(g_base + nt_headers()->OptionalHeader.DataDirectory[0].VirtualAddress);
+    const uint32_t *names = (const uint32_t *)(g_base + ex->AddressOfNames);
+    const uint16_t *ordinals = (const uint16_t *)(g_base + ex->AddressOfNameOrdinals);
+    HANDLE heap = GetProcessHeap();
+    MEMORYSTATUSEX ms = {sizeof ms};
+    MEMORY_BASIC_INFORMATION mbi;
+    uint64_t total, size, a;
+    uint32_t i, largest = 0u, mode = 1u, *blocks = HeapAlloc(heap, HEAP_ZERO_MEMORY, 16u), *relaunch = HeapAlloc(heap, HEAP_ZERO_MEMORY, 4u);
+    wchar_t *line = HeapAlloc(heap, HEAP_ZERO_MEMORY, 2u);
+    uint8_t jmp[5] = {0xe9u}, *at = g_base + (g_stop_va - PREFERRED);
+    uint32_t rel = (uint32_t)((uint8_t *)stop_hook - (at + 5));
+    DWORD old;
+    for (i = 0u; i < ex->NumberOfNames && strcmp((const char *)(g_base + names[i]), "entry_point") != 0; ++i) {
+    }
+    if (i == ex->NumberOfNames || blocks == NULL || relaunch == NULL || line == NULL || g_stop_va - PREFERRED >= g_image_size) {
+        printf("orig32: no entry_point export, no memory, or the stop address is outside the image\n");
+        finish(0xffffffffu, 3u);
+    }
+    g_ep_at = (uint32_t)(uintptr_t)(g_base + ((const uint32_t *)(g_base + ex->AddressOfFunctions))[ordinals[i]]);
+    keep_out(0x00400000u, 0x00500000u);
+    keep_out(PREFERRED, PREFERRED + g_image_size);
+    keep_out(0x60000000u, 0x6f000000u);
+
+    GlobalMemoryStatusEx(&ms);
+    total = ms.ullTotalVirtual;
+    size = total - 0x14a00000u;
+    if (size > 0x40000000u) {
+        size = 0x40000000u;
+    }
+    blocks[0] = (uint32_t)(uintptr_t)VirtualAlloc(NULL, 0x14a00000u, MEM_RESERVE, PAGE_READONLY);
+    for (a = 0u; a < total; a += mbi.RegionSize != 0u ? mbi.RegionSize : 0x1000u) {
+        if (VirtualQuery((void *)(uintptr_t)a, &mbi, sizeof mbi) == 0u) {
+            break;
+        }
+        if (mbi.AllocationProtect == 0u && mbi.State == MEM_FREE && mbi.BaseAddress != NULL && mbi.RegionSize > largest
+            && (uint32_t)(uintptr_t)mbi.BaseAddress < 0x7d000000u) {
+            largest = (uint32_t)mbi.RegionSize;
+        }
+    }
+    if (largest > 0x500000u) {
+        if (size > largest - 0x100000u) {
+            size = largest - 0x100000u;
+        }
+        blocks[1] = (uint32_t)(uintptr_t)VirtualAlloc(NULL, (SIZE_T)size, MEM_RESERVE, PAGE_READONLY);
+        mode = 2u;
+    } else {
+        size = 0u;
+    }
+    g_blocks[0] = blocks[0];
+    g_blocks[1] = blocks[1];
+    g_block_size = (uint32_t)size;
+    printf("original: launcher blocks %08x (0x14a00000 bytes), %08x (0x%x bytes)\n", blocks[0], blocks[1], g_block_size);
+
+    memcpy(jmp + 1, &rel, 4u);
+    VirtualProtect(at, 5u, PAGE_EXECUTE_READWRITE, &old);
+    memcpy(at, jmp, 5u);
+    VirtualProtect(at, 5u, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), at, 5u);
+    ((entry_fn)ep_thunk)(GetModuleHandleA(NULL), NULL, line, mode + 1u, blocks, g_block_size, 0u, 0u, relaunch);
+    printf("orig32: entry_point returned before the stop address\n");
+    finish(0xffffffffu, 0u);
+}
+
 int main(int argc, char **argv) {
-    char prefix[MAX_PATH], path[MAX_PATH + 8], exe[MAX_PATH];
+    char exe[MAX_PATH], game[MAX_PATH];
+    wchar_t profile[MAX_PATH];
     ldr_register reg = (ldr_register)GetProcAddress(GetModuleHandleA("ntdll.dll"), "LdrRegisterDllNotification");
     PVOID cookie = NULL;
     HMODULE dll;
     DWORD error;
-    FILE *f;
-    if (argc != 3 || GetFullPathNameA(argv[2], sizeof prefix, prefix, NULL) == 0u || !SetCurrentDirectoryA(argv[1])) {
-        fprintf(stderr, "usage: orig32 <game directory> <output prefix>\n");
+    if ((argc != 3 && argc != 5) || GetFullPathNameA(argv[2], sizeof g_prefix, g_prefix, NULL) == 0u
+        || GetFullPathNameA(argv[1], sizeof game, game, NULL) == 0u
+        || (argc == 5 && ((g_stop_va = strtoul(argv[3], NULL, 16)) == 0u
+                          || MultiByteToWideChar(CP_ACP, 0, argv[4], -1, profile, MAX_PATH) == 0
+                          || GetFullPathNameW(profile, MAX_PATH, g_profile, NULL) - 1u >= MAX_PATH - 1u))
+        || !SetCurrentDirectoryA(argv[1])) {
+        fprintf(stderr, "usage: orig32 <game directory> <output prefix> [<stop address> <profile folder>]\n");
         return 2;
     }
     g_calls = VirtualAlloc(NULL, MAX_CALLS * sizeof *g_calls, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
@@ -343,36 +701,41 @@ int main(int argc, char **argv) {
         return 2;
     }
     GetModuleFileNameA(NULL, exe, sizeof exe);
-    snprintf(g_mem_path, sizeof g_mem_path, "%s.mem", prefix);
+    g_stack_base = __readfsdword(4);
+    g_env_exe = exe;
+    g_env_cmd = GetCommandLineA();
+    if (g_stop_va != 0u) {
+        HANDLE heap = GetProcessHeap();
+        size_t n = strlen(game) + 16u;
+        g_exe_a = HeapAlloc(heap, 0u, n);
+        g_cmd_a = HeapAlloc(heap, 0u, n);
+        g_exe_w = HeapAlloc(heap, 0u, 2u * n);
+        g_cmd_w = HeapAlloc(heap, 0u, 2u * n);
+        if (g_exe_a == NULL || g_cmd_a == NULL || g_exe_w == NULL || g_cmd_w == NULL) {
+            fprintf(stderr, "orig32: cannot set up\n");
+            return 2;
+        }
+        snprintf(g_exe_a, n, "%s\\Rome2.exe", game);
+        snprintf(g_cmd_a, n, "\"%s\"", g_exe_a);
+        MultiByteToWideChar(CP_ACP, 0, g_exe_a, -1, g_exe_w, (int)n);
+        MultiByteToWideChar(CP_ACP, 0, g_cmd_a, -1, g_cmd_w, (int)n);
+        g_env_exe = g_exe_a;
+        g_env_cmd = g_cmd_a;
+    }
+    snprintf(g_mem_path, sizeof g_mem_path, "%s.mem", g_prefix);
 
     dll = LoadLibraryA("empire.retail.dll");
     error = GetLastError();
-    snprintf(path, sizeof path, "%s.env", prefix);
-    if ((f = fopen(path, "wb")) != NULL) {
-        fprintf(f, "%s\n%s\n%x %x\n", exe, GetCommandLineA(), (unsigned)__readfsdword(4), g_entry_esp);
-        fclose(f);
-    }
     printf("original: module %p (error %lu), image base %p, entry returned %u\n", (void *)dll, dll != NULL ? 0ul : error,
            (void *)g_base, g_result);
-    printf("original: %u import slots observed, %u left alone, %u calls recorded, %u from other threads\n", g_nslots, g_skipped,
-           g_ncalls, g_other_thread);
-    if (g_base == NULL || g_result == 0xffffffffu || g_ncalls > MAX_CALLS) {
-        fprintf(stderr, "orig32: the DLL entry was not observed, or the call log overflowed\n");
+    if (g_base == NULL || g_result == 0xffffffffu) {
+        fprintf(stderr, "orig32: the DLL entry was not observed\n");
         fflush(NULL);
         TerminateProcess(GetCurrentProcess(), 3u);
     }
-    snprintf(path, sizeof path, "%s.trace", prefix);
-    if ((f = fopen(path, "wb")) == NULL || fwrite(g_calls, sizeof *g_calls, g_ncalls, f) != g_ncalls || fclose(f) != 0) {
-        fprintf(stderr, "orig32: cannot write %s\n", path);
+    if (g_stop_va != 0u && dll != NULL && g_result == 1u) {
+        run_entry();
     }
-    snprintf(path, sizeof path, "%s.valloc", prefix);
-    if ((f = fopen(path, "wb")) == NULL || fwrite(g_va, sizeof g_va[0], g_nva, f) != g_nva || fclose(f) != 0) {
-        fprintf(stderr, "orig32: cannot write %s\n", path);
-    }
-    if (!g_mem_written) {
-        fprintf(stderr, "orig32: cannot write %s\n", g_mem_path);
-    }
-    fflush(NULL);
-    TerminateProcess(GetCurrentProcess(), 0u); /* no DLL_PROCESS_DETACH: the game's shutdown code is not what is observed */
+    finish(g_stop_va != 0u ? 0xffffffffu : g_result, 0u);
     return 0;
 }

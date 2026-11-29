@@ -96,6 +96,11 @@ static char g_game_dir[MAX_PATH] = "Total War Rome II";
 static uint64_t g_trace;
 /* --record: what scripts/lift/compare_orig.py compares with the original DLL (see orig32.c for the formats). */
 static FILE *g_rec;
+/* --record-stop: the recording goes on through entry_point and ends when the main thread gets to this address. */
+static uint32_t g_record_stop;
+static char g_record_path[MAX_PATH];
+static uint32_t g_launch_blocks[4]; /* --mirror: orig32's launcher blocks, the second's size, entry_point's ESP */
+static int g_launch_mirror;
 static uint32_t g_image_size;
 static uint32_t g_dll_entry;
 static uint64_t g_max_insns = 200000000000ull;
@@ -4190,6 +4195,7 @@ static uint32_t *g_cov_off;  /* first coverage byte of each function */
 static uint32_t *g_entered;  /* times control entered each function at any address */
 static volatile LONG64 *g_fn_steps; /* total steps executed per function when --profile-top > 0 */
 static uint64_t g_cache[1u << 18]; /* address << 32 | function index: one word, so threads see whole entries */
+static void record_end(uint32_t at);
 
 static int find_fn(uint32_t eip) {
     uint32_t slot = (eip ^ (eip >> 14)) & 0x3ffffu, lo = 0u, hi = g_core->n_fns;
@@ -4296,6 +4302,9 @@ static int run(uint32_t ceil) {
             lift_leave(c);
         }
         g_ring[g_thread_transfers++ % RING] = eip;
+        if (eip == g_record_stop && c == g_main_ctx && g_rec != NULL) {
+            record_end(rd32(c->r[LM_ESP]));
+        }
         if (g_trace != 0u) {
             --g_trace;
             printf("-> %08x esp=%08x eax=%08x\n", eip, c->r[LM_ESP], c->r[LM_EAX]);
@@ -4544,6 +4553,19 @@ static int launch(void) {
         stop("launcher: no entry_point export or no memory");
         return 1;
     }
+    if (g_launch_mirror) {
+        /* --mirror: where orig32's launcher got its blocks, so both runs have one memory layout. */
+        wr32(blocks, vm_alloc(g_launch_blocks[0], 0x14a00000u, MEM_RESERVE));
+        wr32(blocks + 4u, g_launch_blocks[1] != 0u ? vm_alloc(g_launch_blocks[1], g_launch_blocks[2], MEM_RESERVE) : 0u);
+        if (rd32(blocks) != g_launch_blocks[0] || rd32(blocks + 4u) != g_launch_blocks[1]) {
+            stop("launcher: the original's blocks %08x, %08x cannot be used here", g_launch_blocks[0], g_launch_blocks[1]);
+            return 1;
+        }
+        size = g_launch_blocks[1] != 0u ? g_launch_blocks[2] : 0u;
+        mode = g_launch_blocks[1] != 0u ? 2u : 1u;
+        g_c->r[LM_ESP] = g_launch_blocks[3] + 40u; /* nine arguments and the return address are pushed below it */
+        goto call;
+    }
     wr32(blocks, vm_alloc(0u, 0x14a00000u, MEM_RESERVE));
     if (size > 0x40000000u) {
         size = 0x40000000u;
@@ -4563,6 +4585,7 @@ static int launch(void) {
     } else {
         size = 0u;
     }
+call:
     printf("launcher: blocks %08x (0x14a00000 bytes), %08x (0x%x bytes)\n", rd32(blocks), rd32(blocks + 4u), size);
     args[0] = FAKE_EXE;
     args[1] = 0u;
@@ -4693,8 +4716,13 @@ static void write_mem(const char *prefix, uint32_t result) {
     snprintf(path, sizeof path, "%s.mem", prefix);
     write_regions(path, result, n, region);
     for (i = n = 0u; i < g_place_i; ++i) {
-        /* Only what this run allocated too: a page the lifted code never got is not readable here. */
-        if (g_place[i][0] == 0u && g_place[i][4] != 0u && (g_place[i][2] & MEM_COMMIT) != 0u) {
+        /* Only what this run allocated too and has not freed since: a page the lifted code does not have is not readable
+         * here (orig32 leaves out the same). */
+        uint32_t pn = g_place[i][4] >> 12, end = (g_place[i][4] + g_place[i][1] + 0xfffu) >> 12;
+        while (pn < end && g_pstate[pn] == PG_COMMITTED) {
+            ++pn;
+        }
+        if (g_place[i][0] == 0u && g_place[i][4] != 0u && (g_place[i][2] & MEM_COMMIT) != 0u && pn == end) {
             region[n][0] = region[n][2] = g_place[i][4];
             region[n++][1] = (g_place[i][1] + 0xfffu) & ~0xfffu;
         }
@@ -4813,6 +4841,21 @@ static void report(int stopped) {
     }
 }
 
+/* --record-stop: the main thread is about to run the address, with top on top of its stack (for a function entry,
+ * the caller's return address), which the memory record holds in place of a result; or the run ended without getting
+ * there (0xffffffff). The records end here; at the address the process ends too, as orig32's does there. */
+static void record_end(uint32_t top) {
+    fclose(g_rec);
+    g_rec = NULL;
+    write_mem(g_record_path, top);
+    if (top != 0xffffffffu) {
+        printf("REACHED: --record-stop %08x on the main thread, called from %08x\n", g_record_stop, top);
+        report(0);
+        fflush(NULL);
+        TerminateProcess(GetCurrentProcess(), 0u);
+    }
+}
+
 static void add_input_evt(uint64_t frame, UINT msg, uint32_t wp, uint32_t lp, int x, int y, int has_xy) {
     if (g_input_n >= 128u) die("too many --input events");
     g_input_evts[g_input_n].frame = frame;
@@ -4878,6 +4921,7 @@ int main(int argc, char **argv) {
     uint32_t i, off = 0u, args[3] = {LM_IMAGE_BASE, DLL_PROCESS_ATTACH, 0u};
     wchar_t wide[2048];
     char cmd[2048] = "", record[MAX_PATH] = "", path[MAX_PATH + 8];
+    uint32_t record_stop = 0u;
     int stopped;
 
     InitializeCriticalSection(&g_lock);
@@ -4929,6 +4973,8 @@ int main(int argc, char **argv) {
             fclose(f);
         } else if (strcmp(argv[i], "--record") == 0) {
             GetFullPathNameA(argv[i + 1], sizeof record, record, NULL);
+        } else if (strcmp(argv[i], "--record-stop") == 0) {
+            record_stop = (uint32_t)strtoul(argv[i + 1], NULL, 16);
         } else if (strcmp(argv[i], "--mirror") == 0) {
             /* orig32's .env file: executable path; command line; stack base and ESP at the DLL entry (hex). */
             FILE *f = fopen(argv[i + 1], "rb");
@@ -4936,6 +4982,10 @@ int main(int argc, char **argv) {
                 || fscanf(f, "%x %x", &g_stack_top, &g_entry_esp) != 2) {
                 die("cannot read the --mirror file");
             }
+            /* A fourth line when orig32 ran entry_point: its launcher's blocks, the second block's size and ESP at
+             * entry_point (hex). */
+            g_launch_mirror = fscanf(f, "%x %x %x %x", &g_launch_blocks[0], &g_launch_blocks[1], &g_launch_blocks[2],
+                                     &g_launch_blocks[3]) == 4;
             fclose(f);
             g_exe_path[strcspn(g_exe_path, "\r\n")] = '\0';
             cmd[strcspn(cmd, "\r\n")] = '\0';
@@ -4989,10 +5039,11 @@ int main(int argc, char **argv) {
         if ((g_rec = fopen(path, "wb")) == NULL) {
             die("cannot write the call record");
         }
+        strcpy(g_record_path, record);
     }
     QueryPerformanceCounter(&g_started);
     stopped = guest_call(g_dll_entry, 3u, args);
-    if (g_rec != NULL) {
+    if (g_rec != NULL && record_stop == 0u) {
         /* A recording covers the DLL entry only, which is what orig32 observes. */
         fclose(g_rec);
         write_mem(record, stopped ? 0xffffffffu : g_c->r[LM_EAX]);
@@ -5002,10 +5053,14 @@ int main(int argc, char **argv) {
     if (!stopped) {
         printf("REACHED: DLL entry returned %u for DLL_PROCESS_ATTACH (CRT start-up and static initializers ran)\n",
                g_c->r[LM_EAX]);
+        g_record_stop = record_stop; /* armed for entry_point, not the DLL entry */
         stopped = launch();
         if (!stopped) {
             printf("REACHED: entry_point returned %u\n", g_c->r[LM_EAX] & 0xffu);
         }
+    }
+    if (g_rec != NULL) {
+        record_end(0xffffffffu); /* --record-stop not reached */
     }
     report(stopped);
     return (stopped || g_stopping != 0) && !(g_frame_limit_hit != 0 && g_stop[0] == '\0');
