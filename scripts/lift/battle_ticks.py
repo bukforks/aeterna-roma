@@ -33,6 +33,7 @@ difference.
 from __future__ import annotations
 
 import argparse
+import atexit
 import os
 import re
 import shutil
@@ -80,6 +81,8 @@ def run(args: argparse.Namespace) -> int:
     t0 = time.perf_counter()
     proc = subprocess.Popen(cmd, cwd=LIVE, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                             errors="replace", bufsize=1)
+    kill = lambda: (subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True), proc.wait())  # noqa: E731
+    atexit.register(kill)  # the watch below raising (Ctrl+C): live.exe is killed before the slot goes (last in, first out)
     seen = {"last": t0, "ticks": 0}
     log = open(run_dir / "run.txt", "w", encoding="utf-8")
 
@@ -112,8 +115,8 @@ def run(args: argparse.Namespace) -> int:
                                        str(proc.pid), "24"], capture_output=True, text=True, errors="replace")
                 (run_dir / f"stall_dump_{k}.txt").write_text(dump.stdout + dump.stderr, encoding="utf-8")
                 time.sleep(5)
-    subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
-    proc.wait()
+    atexit.unregister(kill)
+    kill()
     slot.release()
     th.join(timeout=10)
     log.close()

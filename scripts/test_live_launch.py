@@ -119,6 +119,18 @@ class RunLogTest(unittest.TestCase):
         self.assertEqual(text, "\n".join([str(pid), *OUT_LINES]) + "\n" + ERR_LINE + "\n")
 
 
+class RunnerOutputTest(unittest.TestCase):
+    def test_live_exe_stdout_is_unbuffered_before_it_prints(self):
+        """In a pipe or a file the CRT buffers stdout fully, so a killed live.exe would lose its last REACHED lines from
+        the log; live_main.c's main turns the buffer off first. (A check of the source: this test builds nothing.)"""
+        text = (ROOT / "port" / "lifted_live" / "live_main.c").read_text(encoding="utf-8", errors="replace")
+        main = text[text.index("\nint main(int argc, char **argv) {"):]
+        call = main.find("setvbuf(stdout, NULL, _IONBF, 0);")
+        self.assertNotEqual(call, -1, "live_main.c main() no longer makes stdout unbuffered")
+        printed = [i for i in (main.find("printf("), main.find("puts("), main.find("fwrite(")) if i != -1]
+        self.assertLess(call, min(printed))
+
+
 class Child:
     """A Python child whose stdout lines are read as they come."""
 
@@ -169,6 +181,14 @@ NESTED = f"""
 import sys; sys.path.insert(0, {str(LIFT)!r}); import live_lock
 slot = live_lock.acquire("child run", timeout=10)
 print("child", slot.index, "nested" if slot.nested_in else "own")
+"""
+PROBE = f"""
+import sys; sys.path.insert(0, {str(LIFT)!r}); import live_lock
+try:
+    live_lock.acquire("probe", timeout=2, say=lambda text: None).release()
+    print("got")
+except TimeoutError:
+    print("held")
 """
 
 
@@ -241,6 +261,60 @@ class LiveLockTest(unittest.TestCase):
         self.assertIn(f"slot 0: held by pid {holder.proc.pid}", live_lock.status())
         holder.finish()
         self.assertIn("slot 0: free", live_lock.status())
+
+    def free_for_another_process(self) -> bool:
+        probe = subprocess.run([sys.executable, "-c", PROBE], capture_output=True, text=True, timeout=60)
+        return probe.stdout.strip() == "got"
+
+    def stale_record(self) -> Path:  # what a holder killed alone leaves
+        path = live_lock._info_path(0)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"pid": 999999, "what": "killed holder"}\n', encoding="utf-8")
+        return path
+
+    def leftovers(self) -> list[str]:
+        return sorted(p.name for p in self.tmp.iterdir() if p.name.endswith(".tmp"))
+
+    def test_a_waiter_reading_the_record_does_not_stop_the_holder(self):
+        slot = live_lock.acquire("holder", timeout=2, say=self.said.append)
+        with live_lock.open_shared(live_lock._info_path(0)):  # how a waiter's read_info opens it
+            slot.release()
+            self.assertFalse(live_lock._info_path(0).exists())
+            self.assertTrue(self.free_for_another_process())
+            with live_lock.open_shared(self.stale_record()):
+                with live_lock.acquire("next holder", timeout=2, say=self.said.append):
+                    self.assertEqual(live_lock.read_info(0)["what"], "next holder")
+                    self.assertEqual(self.leftovers(), [])
+                    nested = subprocess.run([sys.executable, "-c", NESTED], capture_output=True, text=True, timeout=60)
+                    self.assertEqual(nested.stdout.strip(), "child 0 nested", nested.stderr)
+
+    def test_a_program_that_keeps_the_record_open_a_moment_is_waited_for(self):
+        def hold_open(path: Path, seconds: float = 0.5) -> None:
+            f = open(path, encoding="utf-8")  # Python's open: no delete sharing
+            threading.Timer(seconds, f.close).start()
+
+        slot = live_lock.acquire("holder", timeout=2, say=self.said.append)
+        hold_open(live_lock._info_path(0))
+        slot.release()
+        self.assertFalse(live_lock._info_path(0).exists())
+        hold_open(self.stale_record())
+        with live_lock.acquire("next holder", timeout=2, say=self.said.append):
+            self.assertEqual(live_lock.read_info(0)["what"], "next holder")
+            self.assertEqual(self.leftovers(), [])
+
+    def test_a_record_kept_open_for_good_still_frees_the_slot(self):
+        with mock.patch.object(live_lock, "RETRY_S", 0.3):
+            slot = live_lock.acquire("holder", timeout=2, say=self.said.append)
+            with open(live_lock._info_path(0), encoding="utf-8"), contextlib.redirect_stderr(io.StringIO()) as said:
+                slot.release()  # does not raise: the slot goes, the record stays for the next holder to replace
+            self.assertIn("cannot remove the record of slot 0", said.getvalue())
+            self.assertTrue(self.free_for_another_process())
+            with open(self.stale_record(), encoding="utf-8"):
+                with self.assertRaisesRegex(OSError, "cannot record the holder of slot 0"):
+                    live_lock.acquire("next holder", timeout=2, say=self.said.append)
+                self.assertEqual(self.leftovers(), [])
+                self.assertNotIn(0, live_lock._OWN)
+            self.assertTrue(self.free_for_another_process())  # it gave the slot back
 
 
 class LiveDepsTest(unittest.TestCase):

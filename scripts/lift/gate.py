@@ -28,7 +28,9 @@ failed:
 start-up warns when live.exe runs under a Windows compatibility layer (see compat_layer). start-up and run need the
 game image and the built tier and are skipped, visibly, without them; fast-rt needs
 neither and is skipped the same way in a checkout that has no such header. start-up and run each hold the machine's
-live-run slot (scripts/lift/live_lock.py) while they last, waiting for it when another run has it.
+live-run slot (scripts/lift/live_lock.py) while they last, waiting for it when another run has it. With more than one
+slot (AETERNA_LIVE_SLOTS), two runs of the same checkout still must not overlap: they share its last_run.txt and
+profile.
 """
 from __future__ import annotations
 

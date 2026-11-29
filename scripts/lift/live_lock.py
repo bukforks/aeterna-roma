@@ -12,7 +12,9 @@ slot is a named mutex, Global\\aeterna-live-run-<k> for k below AETERNA_LIVE_SLO
 that many runs share the machine). Windows releases a mutex whose owner ends without releasing it, so a killed
 launcher frees its slot, and the next holder is told. The holder's pid, command, checkout and start are in a JSON file
 per slot in %LOCALAPPDATA%\\aeterna\\live_lock (AETERNA_LIVE_LOCK_DIR overrides it): a waiter prints them, again each
-time they change, and goes on waiting. A launcher started by a holder (gate.py's compare_orig.py and build_live.py
+time they change, and goes on waiting. Waiters open the record with delete sharing, so a read never stops the holder
+replacing or removing it; a holder that still cannot write it (another program keeps it open) gives the slot back and
+fails, as its launchers would not find it. A launcher started by a holder (gate.py's compare_orig.py and build_live.py
 --run) runs in that holder's slot. Nothing is added to the environment: live.exe hands its own to the guest, and a
 variable more makes the game's start-up allocate differently (gate.py compat_layer).
 
@@ -23,9 +25,11 @@ from __future__ import annotations
 
 import argparse
 import atexit
+import contextlib
 import ctypes
 import ctypes.wintypes as w
 import json
+import msvcrt
 import os
 import subprocess
 import sys
@@ -39,6 +43,7 @@ SLOTS_ENV, DIR_ENV, NAME_ENV = "AETERNA_LIVE_SLOTS", "AETERNA_LIVE_LOCK_DIR", "A
 RUNNERS = ("live.exe", "orig32.exe")
 WAIT_OBJECT_0, WAIT_ABANDONED_0, WAIT_TIMEOUT = 0x0, 0x80, 0x102
 POLL_MS = 500
+RETRY_S = 2.0  # how long a holder retries writing or removing its record while another program has it open
 
 k32 = ctypes.WinDLL("kernel32", use_last_error=True)
 advapi = ctypes.WinDLL("advapi32", use_last_error=True)
@@ -56,6 +61,8 @@ k32.GetProcessTimes.argtypes = (w.HANDLE, *[ctypes.POINTER(w.FILETIME)] * 4)
 k32.GetExitCodeProcess.argtypes = (w.HANDLE, ctypes.POINTER(w.DWORD))
 k32.CreateToolhelp32Snapshot.restype = w.HANDLE
 k32.CreateToolhelp32Snapshot.argtypes = (w.DWORD, w.DWORD)
+k32.CreateFileW.restype = w.HANDLE
+k32.CreateFileW.argtypes = (w.LPCWSTR, w.DWORD, w.DWORD, ctypes.c_void_p, w.DWORD, w.DWORD, w.HANDLE)
 advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = (w.LPCWSTR, w.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p)
 
 
@@ -112,11 +119,53 @@ def _info_path(slot: int) -> Path:
     return lock_dir() / f"{name().replace(chr(92), '_')}-{slot}.json"
 
 
-def read_info(slot: int) -> dict | None:
+def open_shared(path: Path):
+    """path opened for reading with read, write and delete sharing. Python's open() shares no delete access: a waiter
+    reading the record with it would make the holder's os.replace or unlink of the record fail (a sharing violation)."""
+    handle = k32.CreateFileW(str(path), 0x80000000, 7, None, 3, 0x80, None)  # GENERIC_READ, all sharing, OPEN_EXISTING
+    if handle is None or handle == ctypes.c_void_p(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())  # FileNotFoundError when there is none
     try:
-        return json.loads(_info_path(slot).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
+        fd = msvcrt.open_osfhandle(handle, os.O_RDONLY)
+    except OSError:
+        k32.CloseHandle(handle)
+        raise
+    return open(fd, encoding="utf-8")
+
+
+def _replace(src: Path, dst: Path) -> None:
+    """os.replace, also while a waiter has dst open (open_shared): MoveFileEx cannot replace a file that is open, but a
+    file open with delete sharing can be removed (its name goes at once) and the name used again."""
+    try:
+        os.replace(src, dst)
+    except PermissionError:
+        dst.unlink(missing_ok=True)
+        os.rename(src, dst)
+
+
+def _retry(action):
+    """action(), again while it fails because another program has the file open without delete sharing (or, on a file
+    system without POSIX deletes, a removed file's name lingers while it is open), for at most RETRY_S seconds."""
+    end = time.monotonic() + RETRY_S
+    while True:
+        try:
+            return action()
+        except (PermissionError, FileExistsError):
+            if time.monotonic() >= end:
+                raise
+            time.sleep(0.02)
+
+
+def read_info(slot: int) -> dict | None:
+    for _ in range(10):
+        try:
+            with open_shared(_info_path(slot)) as f:
+                return json.loads(f.read())
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError):  # being removed (delete pending), or another program has it open without sharing
+            time.sleep(0.01)
+    return None
 
 
 def describe(info: dict | None) -> str:
@@ -195,11 +244,15 @@ class Slot:
             return
         atexit.unregister(self.release)
         _OWN.pop(self.index, None)
-        if (read_info(self.index) or {}).get("pid") == os.getpid():
-            _info_path(self.index).unlink(missing_ok=True)
-        k32.ReleaseMutex(self._handle)
-        k32.CloseHandle(self._handle)
-        self._handle = None
+        handle, self._handle = self._handle, None
+        try:
+            if (read_info(self.index) or {}).get("pid") == os.getpid():
+                _retry(lambda: _info_path(self.index).unlink(missing_ok=True))
+        except OSError as error:  # the next holder replaces it
+            _say(f"live_lock: cannot remove the record of slot {self.index} ({error}); the slot is released")
+        finally:
+            k32.ReleaseMutex(handle)
+            k32.CloseHandle(handle)
 
     def __enter__(self) -> "Slot":
         return self
@@ -222,13 +275,19 @@ def _take(slot: int, handles: list[int], what: str, abandoned: bool, say) -> Slo
     info = {"pid": os.getpid(), "what": what, "since": time.strftime("%Y-%m-%d %H:%M:%S"), "checkout": str(CHECKOUT),
             "command": subprocess.list2cmdline([Path(sys.executable).name, *sys.argv])}
     path = _info_path(slot)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
         tmp.write_text(json.dumps(info) + "\n", encoding="utf-8", newline="\n")
-        os.replace(tmp, path)
+        _retry(lambda: _replace(tmp, path))
     except OSError as error:
-        say(f"live_lock: cannot record the holder of slot {slot} in {path} ({error}); waiters will not see who holds it")
+        # A launcher this process starts finds its slot by the record: without one it would wait for this slot for ever.
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
+        k32.ReleaseMutex(handles[slot])
+        k32.CloseHandle(handles[slot])
+        raise OSError(f"live_lock: cannot record the holder of slot {slot} in {path} ({error}); the slot is not taken "
+                      f"(another program holding the file open? {DIR_ENV} names another folder)") from error
     procs = processes()
     holders = {os.getpid()} | {i.get("pid") for k in range(slots()) if k != slot and (i := read_info(k))}
     for pid, image in unaccounted_runners(procs, holders):
