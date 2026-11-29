@@ -1,0 +1,48 @@
+module	group	functions	bytes	instructions	typed_by_hand	lifted_verified	lifted_insn_covered	exports	vtable_slot_functions
+core	engine	13499	2993307	902819	340	13499	431209	0	2219
+campaign	engine	13352	3305632	974245	2	13352	503031	0	2500
+battle	engine	9963	2372373	650895	8	9963	313421	0	3874
+ui	engine	7029	1681795	487163	18	7029	260276	0	3213
+render	engine	6479	1669033	457325	1	6479	246277	0	3654
+ai	engine	3576	827499	249604	0	3576	128523	0	1368
+script	engine	2344	480202	151192	11	2344	85951	0	285
+net	engine	1678	330679	100405	47	1678	56315	0	484
+audio	engine	1028	327606	90802	0	1028	31701	0	252
+anim	engine	940	589093	150104	2	940	43906	0	432
+core-math	engine	763	304542	76060	4	763	40834	0	102
+naval	engine	682	105196	29759	0	682	17964	0	323
+fs	engine	584	142163	45871	302	584	23907	0	161
+terrain	engine	437	62494	17576	0	437	12490	0	139
+cine	engine	403	171688	46239	5	403	18459	0	170
+vfx	engine	221	62518	17517	0	221	9838	0	71
+model	engine	199	105268	26153	0	199	9015	0	28
+os	engine	112	11190	3495	11	112	2423	0	3
+physics	engine	92	60153	14913	0	92	5844	0	49
+input	engine	86	18955	5981	6	86	3279	0	13
+FaceFX engine-side glue	engine	33	3727	1124	2	33	851	0	12
+replay	engine	32	16771	4667	0	32	1942	0	3
+Wwise SDK	third-party	3438	515722	177282	0	3438	116775	0	1266
+MSVC STL instantiations (std_*)	third-party	1996	554354	194387	80	1996	93723	0	396
+MSVC CRT/UCRT runtime	third-party	1718	220955	80719	678	1709	50734	0	91
+FaceFX SDK (OC3Ent)	third-party	1136	217747	68036	235	1136	34535	332	323
+Lua	third-party	499	73474	26653	148	499	16971	0	3
+libcurl	third-party	467	93223	31296	111	467	17035	56	0
+Import thunks	third-party	207	1240	207	26	207	207	0	4
+IJG libjpeg	third-party	167	52230	17129	0	167	7647	0	1
+libpng	third-party	157	40738	13380	0	157	7128	0	2
+jsoncpp	third-party	112	24454	8203	0	112	4487	0	1
+LZMA SDK	third-party	60	9670	3127	0	60	2288	0	0
+pugixml	third-party	39	6725	2510	0	39	1464	0	1
+zlib	third-party	30	7386	2282	0	30	1754	0	0
+NvAPI/lglcd loader stubs	third-party	29	4461	1497	0	29	918	0	5
+GLEW	third-party	28	11110	4124	0	28	4076	0	0
+Wwise Vorbis decoder	third-party	21	5800	2127	0	21	1221	0	0
+TLSF allocator	third-party	13	1586	607	0	13	551	0	0
+dlmalloc	third-party	12	3216	1140	8	12	431	0	0
+kissfft	third-party	12	2757	920	0	12	569	0	0
+U: shape-only small stubs	unassigned	3688	58979	18111	61	3688	17665	12	859
+U: subsystem 'unknown'	unassigned	1631	1002297	281639	11	1631	85408	1	460
+U: superseded placeholder names	unassigned	1583	2642317	748799	21	1583	172110	0	119
+U: wave-1 'calls FaceFX' rows	unassigned	587	1215428	332757	34	587	68430	0	57
+U: wave-1 '_atexit chain' rows	unassigned	93	176078	49193	3	93	6458	0	6
+U: mechanical 'crt' default rows	unassigned	25	1228	381	4	25	282	4	3
