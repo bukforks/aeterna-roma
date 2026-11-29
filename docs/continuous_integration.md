@@ -32,8 +32,11 @@ It uses GitHub-hosted Windows Server 2025 / Visual Studio 2026 runners.
   `port/lifted_live/test_live_sync.c`, which runs the runner's synchronisation
   shims (`port/lifted_live/live_sync.c`) next to the Windows functions they
   stand for, many threads at once: each scenario's results, last errors and
-  stress totals must agree, and each has a time limit, so a lost wake-up or a
-  deadlock fails the step.
+  stress totals must agree, and each has a time limit, so a deadlock fails the
+  step. A lost wake-up does not hang the shims (their waits look again every
+  50 ms), so the stress and queued-waiter scenarios also fail when more than a
+  few acquisitions, sleeps or hand-over rounds take that long: a wake-up lost
+  on every leave, release or wake fails the step, one lost rarely does not.
   The job needs no game files. The gate's other two steps (start-up comparison
   with the original DLL, the live run) need the game and run locally only.
 - Native test results and failure logs are retained for 14 days. Game files,

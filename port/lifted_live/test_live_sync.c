@@ -13,8 +13,11 @@
  * scenario records - return values, last errors, the fields a caller can read, the totals of its stress loops -
  * must be the same both times. A value recorded with note() may differ: the line says why, and it does not
  * fail. A value recorded with check() must also hold in both runs (a total the scenario can compute). A
- * scenario that does not end within its time limit fails the test (a lost wake-up or a deadlock). The last
- * checks are the runner's own: every wait ends once the run stops.
+ * scenario that does not end within its time limit fails the test (a deadlock). A lost wake-up does not hang
+ * the shims: their WaitOnAddress waits look again every 50 ms, so it costs the waiter the rest of its slice.
+ * The stress and queued-waiter scenarios check that next to no acquisition or sleep took that long; a wake-up
+ * lost every time fails them, one lost once in many thousand contended leaves does not. The last checks are
+ * the runner's own: every wait ends once the run stops.
  *
  *     python scripts/lift/check_sync.py         builds this with live.exe's flags and runs it
  *     test_live_sync.exe [--long] [scenario]    --long: ten times the stress iterations
@@ -711,44 +714,100 @@ static void sc_cs_stress(void) {
     put_fields_waited(S.cs, "after");
     info("%d threads x %d entries: %ld EnterCriticalSection and %ld TryEnterCriticalSection loops took longer than 45 ms",
          STRESS_THREADS, S.iters, S.slow, S.slow_try);
+    check("at most 1 in 1000 entries took over 45 ms", S.slow + S.slow_try <= (long)STRESS_THREADS * S.iters / 1000);
 }
 
-/* Waiters queued on a held section: once the owner leaves, every one of them gets it in turn. A wake-up the
- * shims lost would show as a waiter that sleeps out its 50 ms WaitOnAddress slice. */
-static DWORD WINAPI cs_queue_thread(void *p) {
-    (void)p;
-    _InterlockedIncrement(&S.arrived);
-    O->cs_enter(S.cs);
-    S.counter = S.counter + 1;
-    O->cs_leave(S.cs);
-    return 0;
-}
-static void sc_cs_handoff(void) {
-    HANDLE t[STRESS_THREADS];
-    int round, i, rounds = 20 * g_scale;
-    double worst = 0.0;
-    memset(&S, 0, sizeof S);
-    S.cs = O->cs_new(0, 0u, 0u);
-    for (round = 0; round < rounds; ++round) {
-        double t0;
-        S.arrived = 0;
+/* Waiters queued on a held section (kind 0) or slim lock (1), or asleep on a condition variable (2): once the
+ * owner leaves, or wakes them all, every one of them gets it in turn. A wake-up the shims lost would show as a
+ * waiter that sleeps out its 50 ms WaitOnAddress slice, so a round that takes 20 ms or more is slow. */
+static DWORD WINAPI queue_thread(void *p) {
+    int kind = (int)(intptr_t)p;
+    if (kind == 2) {
         O->cs_enter(S.cs);
-        for (i = 0; i < STRESS_THREADS; ++i) {
-            t[i] = spawn(cs_queue_thread, NULL);
+        _InterlockedIncrement(&S.arrived);
+        while (!S.done) {
+            O->cv_sleep(S.cv[0], S.cs, INFINITE);
         }
-        reach(&S.arrived, STRESS_THREADS, 5000u);
-        Sleep(10); /* they are asleep in the section by now */
-        t0 = now_ms();
-        O->cs_leave(S.cs);
-        join_all(t, STRESS_THREADS);
-        if (now_ms() - t0 > worst) {
-            worst = now_ms() - t0;
+    } else {
+        _InterlockedIncrement(&S.arrived);
+        if (kind == 1) {
+            O->srw_acquire(S.lock);
+        } else {
+            O->cs_enter(S.cs);
         }
     }
-    check("every queued waiter got it", S.counter == (long)rounds * STRESS_THREADS);
-    put_fields_waited(S.cs, "after");
-    info("%d rounds of %d queued waiters: the slowest round took %.1f ms", rounds, STRESS_THREADS, worst);
+    S.counter = S.counter + 1;
+    if (kind == 1) {
+        O->srw_release(S.lock);
+    } else {
+        O->cs_leave(S.cs);
+    }
+    return 0;
 }
+static void handoff(int kind) {
+    HANDLE t[STRESS_THREADS];
+    int round, i, rounds = 20 * g_scale, slow = 0;
+    double worst = 0.0, best = 1e9;
+    memset(&S, 0, sizeof S);
+    if (kind == 1) {
+        S.lock = O->srw_new();
+    } else {
+        S.cs = O->cs_new(0, 0u, 0u);
+        S.cv[0] = O->cv_new();
+    }
+    for (round = 0; round < rounds; ++round) {
+        double t0, took;
+        S.arrived = 0;
+        S.done = 0;
+        if (kind == 1) {
+            O->srw_acquire(S.lock);
+        } else if (kind == 0) {
+            O->cs_enter(S.cs);
+        }
+        for (i = 0; i < STRESS_THREADS; ++i) {
+            t[i] = spawn(queue_thread, (void *)(intptr_t)kind);
+        }
+        /* Then 5 ms for them to fall asleep, both timed by the performance counter rather than Sleep's 1-16 ms
+         * steps: the wake comes about 45 ms before the slice a sleeper began on arrival runs out. */
+        t0 = now_ms();
+        while (S.arrived < STRESS_THREADS && now_ms() - t0 < 5000.0) {
+            SwitchToThread();
+        }
+        for (t0 = now_ms() + 5.0; now_ms() < t0;) {
+            SwitchToThread();
+        }
+        if (kind == 2) {
+            O->cs_enter(S.cs); /* every sleeper has left the section for its sleep */
+        }
+        t0 = now_ms();
+        if (kind == 1) {
+            O->srw_release(S.lock);
+        } else {
+            if (kind == 2) {
+                S.done = 1;
+                O->cv_wake_all(S.cv[0]);
+            }
+            O->cs_leave(S.cs);
+        }
+        join_all(t, STRESS_THREADS);
+        took = now_ms() - t0;
+        worst = took > worst ? took : worst;
+        best = took < best ? took : best;
+        slow += took >= 20.0;
+    }
+    check("every queued waiter got it", S.counter == (long)rounds * STRESS_THREADS);
+    if (kind == 0) {
+        put_fields_waited(S.cs, "after");
+    } else {
+        put("after: word", O->word(kind == 1 ? S.lock : S.cv[0]));
+    }
+    info("%d rounds of %d queued waiters: %.1f-%.1f ms a round, %d took 20 ms or more", rounds, STRESS_THREADS, best,
+         worst, slow);
+    check("at most 1 in 4 rounds took 20 ms or more", slow * 4 <= rounds);
+}
+static void sc_cs_handoff(void) { handoff(0); }
+static void sc_srw_handoff(void) { handoff(1); }
+static void sc_cv_handoff(void) { handoff(2); }
 
 /* ---- condition variables ------------------------------------------------------------------------------------ */
 
@@ -858,13 +917,21 @@ static void sc_cv_recursive(void) {
     CloseHandle(x.sleeping);
 }
 
-/* A bounded queue, four producers and four consumers, one section and two condition variables. */
+/* A bounded queue, four producers and four consumers, one section and two condition variables. A sleep that a
+ * lost wake-up leaves to its 50 ms WaitOnAddress slice takes over 45 ms. */
+static void cv_sleep_timed(obj cv) {
+    double t0 = now_ms();
+    O->cv_sleep(cv, S.cs, INFINITE);
+    if (now_ms() - t0 > 45.0) {
+        _InterlockedIncrement(&S.slow);
+    }
+}
 static DWORD WINAPI cv_producer_thread(void *p) {
     int i, base = (int)(intptr_t)p * S.iters;
     for (i = 0; i < S.iters; ++i) {
         O->cs_enter(S.cs);
         while (S.count == 4) {
-            O->cv_sleep(S.cv[1], S.cs, INFINITE);
+            cv_sleep_timed(S.cv[1]);
         }
         S.queue[S.tail] = base + i + 1;
         S.tail = (S.tail + 1) % 4;
@@ -880,7 +947,7 @@ static DWORD WINAPI cv_consumer_thread(void *p) {
     for (;;) {
         O->cs_enter(S.cs);
         while (S.count == 0 && !S.done) {
-            O->cv_sleep(S.cv[0], S.cs, INFINITE);
+            cv_sleep_timed(S.cv[0]);
         }
         if (S.count == 0) {
             O->cs_leave(S.cs);
@@ -916,6 +983,8 @@ static void sc_cv_queue(void) {
     n = 4LL * S.iters;
     check("every item consumed", S.consumed == n && S.produced == n);
     check("each once", S.sum == n * (n + 1) / 2);
+    info("%lld items: %ld sleeps took longer than 45 ms", n, S.slow);
+    check("at most 1 in 1000 items had a sleep over 45 ms", S.slow <= n / 1000);
     put("not-empty word when nobody waits", O->word(S.cv[0]));
     put("not-full word when nobody waits", O->word(S.cv[1]));
     put_fields_waited(S.cs, "the section after");
@@ -927,7 +996,11 @@ static DWORD WINAPI srw_stress_thread(void *p) {
     int i;
     (void)p;
     for (i = 0; i < S.iters; ++i) {
+        double t0 = now_ms();
         O->srw_acquire(S.lock);
+        if (now_ms() - t0 > 45.0) { /* a lost wake-up costs a waiter its 50 ms WaitOnAddress slice */
+            _InterlockedIncrement(&S.slow);
+        }
         if (_InterlockedIncrement(&S.inside) != 1) {
             _InterlockedIncrement(&S.violations);
         }
@@ -959,6 +1032,8 @@ static void sc_srw(void) {
     join_all(t, STRESS_THREADS);
     check("every acquisition counted", S.counter == (long)STRESS_THREADS * S.iters);
     check("never two owners", S.violations == 0);
+    info("%d threads x %d acquisitions: %ld took longer than 45 ms", STRESS_THREADS, S.iters, S.slow);
+    check("at most 1 in 1000 acquisitions took over 45 ms", S.slow <= (long)STRESS_THREADS * S.iters / 1000);
     put("after the stress: word", O->word(S.lock));
     l = O->srw_new();
     join(spawn(srw_exit_thread, (void *)l));
@@ -1662,12 +1737,16 @@ static void sc_wait_timeouts(void) {
 static DWORD WINAPI nested_thread(void *p) {
     int i, outer = ((int)(intptr_t)p & 1) == 0;
     for (i = 0; i < S.iters; ++i) {
+        double t0 = now_ms();
         if (outer) {
             O->cs_enter(S.cs);
         }
         O->srw_acquire(S.lock);
         if (O->wait1((uint32_t)S.mutex, INFINITE, 0) != WAIT_OBJECT_0) {
             _InterlockedIncrement(&S.violations);
+        }
+        if (now_ms() - t0 > 45.0) { /* a lost wake-up costs a waiter its 50 ms WaitOnAddress slice */
+            _InterlockedIncrement(&S.slow);
         }
         if (_InterlockedIncrement(&S.inside) != 1) {
             _InterlockedIncrement(&S.violations);
@@ -1696,6 +1775,8 @@ static void sc_nested(void) {
     join_all(t, STRESS_THREADS);
     check("every pass counted", S.counter == (long)STRESS_THREADS * S.iters);
     check("one owner at a time, every wait succeeded", S.violations == 0);
+    info("%d threads x %d passes: %ld took longer than 45 ms to take the locks", STRESS_THREADS, S.iters, S.slow);
+    check("at most 1 in 1000 passes took over 45 ms", S.slow <= (long)STRESS_THREADS * S.iters / 1000);
     put("the mutex is free: wait(0)", O->wait1((uint32_t)S.mutex, 0u, 0));
     O->release_mutex((uint32_t)S.mutex);
     CloseHandle(H((uint32_t)S.mutex));
@@ -1779,7 +1860,9 @@ static const struct {
     {"condition variable wake counts", sc_cv_wake_counts},
     {"condition variable, section entered twice", sc_cv_recursive},
     {"condition variable queue stress", sc_cv_queue},
+    {"condition variable sleepers woken", sc_cv_handoff},
     {"slim lock", sc_srw},
+    {"slim lock queued waiters", sc_srw_handoff},
     {"interlocked", sc_interlocked},
     {"interlocked list", sc_slist},
     {"thread-local slots", sc_tls},
