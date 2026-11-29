@@ -11,6 +11,8 @@ failed:
               the committed lifted-tier ledger and milestone ladder agree with the README
     bridge    scripts/lift/gen_d3d11_bridge.py --test
               the Direct3D bridge against the SDK headers and, end to end, against WARP
+    input     port/lifted_live/test_live_input.c, built and run
+              the live runner's scripted keyboard and mouse (--input, port/lifted_live/live_input.c), without the game
     fast-rt   scripts/lift/check_fast_rt.py
               the inline runtime header the live build gives its hottest functions (port/lifted_live/fast_inc/lift_rt.h)
               against lift_rt.c: every function it replaces, run on the same inputs, must leave the same state
@@ -61,6 +63,21 @@ def step_ledger() -> tuple[bool, str]:
 def step_bridge() -> tuple[bool, str]:
     ok, text = command(str(LIFT / "gen_d3d11_bridge.py"), "--test")
     return ok, "\n".join(line for line in text.splitlines() if "checks passed" in line or "NOT CHECKED" in line) if ok else text[-3000:]
+
+
+def step_input() -> tuple[bool, str]:
+    from toolchain import BuildError, run_tool
+    out = GENERATED / "input_check"
+    out.mkdir(parents=True, exist_ok=True)
+    exe = out / "test_live_input.exe"
+    try:
+        run_tool(["cl", "/nologo", "/W4", "/WX", "/std:c17", "/TC", f"/Fo{out}\\", f"/Fe{exe}",
+                  str(ROOT / "port" / "lifted_live" / "test_live_input.c")], cwd=out)
+    except BuildError as e:
+        return False, str(e)[-3000:]
+    proc = subprocess.run([str(exe)], capture_output=True, text=True, errors="replace")
+    text = (proc.stdout + proc.stderr).strip()
+    return proc.returncode == 0, text.splitlines()[-1] if proc.returncode == 0 and text else text[-3000:]
 
 
 def step_fast_rt() -> tuple[bool, str]:
@@ -124,7 +141,7 @@ def main(argv=None) -> int:
     built = IMAGE_PATH.exists() and (GENERATED / "live" / "core").exists()
     why = "--quick" if args.quick else "" if built else "no game image or no built tier in this checkout"
     no_header = "" if check_fast_rt.header_path(ROOT).exists() else f"no {check_fast_rt.HEADER.as_posix()} in this checkout"
-    steps = [("ledger", step_ledger, ""), ("bridge", step_bridge, ""), ("fast-rt", step_fast_rt, no_header),
+    steps = [("ledger", step_ledger, ""), ("bridge", step_bridge, ""), ("input", step_input, ""), ("fast-rt", step_fast_rt, no_header),
              ("native", lambda: step_native(bool(why)), ""),
              ("start-up", step_startup, why), ("run", lambda: step_run(args.record), why)]
     failed = []

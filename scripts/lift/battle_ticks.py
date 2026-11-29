@@ -9,7 +9,7 @@ at tick 0 switches the check off without a report, 0x102d7dfc). Only squad posit
 a difference in anything else shows once it moves a squad.
 
     python scripts/lift/battle_ticks.py run <label> --ticks N [--battle XML | --replay FILE] [--click F:X,Y]
-                                         [--save-replay] [--native] [--max-frames N] [--limit S]
+                                         [--input EVENTS] [--save-replay] [--native] [--max-frames N] [--limit S]
     python scripts/lift/battle_ticks.py compare <dir A> <dir B>
 
 run: live.exe gives entry_point an empty command line, so the switches go in the run's fresh copy of the build's
@@ -20,9 +20,11 @@ profile, as scripts\\user.script.txt (read after preferences.script.txt):
     force_exit_after_battle true;
     game_startup_mode battle <XML>;         default script\\py_pydna\\py_battle.xml (the Pydna historical battle)
     game_startup_mode replay det_input;     with --replay FILE, copied to replays\\det_input.replay
-A battle waits in deployment until "Start Battle" is pressed: --click F:X,Y clicks it at presented frame F (at
-3840x2160 the button is at 1920,147). Frames are not ticks (host clocks pace the model), so two live runs with the
-same click can start the battle at different ticks; a replay is what repeats one battle exactly.
+A battle waits in deployment until "Start Battle" is pressed: --click F:X,Y clicks it at presented frame F, X,Y in
+pixels of the game window's client area (in a 3840x2160 one the button is at 1920,147). --input EVENTS adds more
+of live.exe's scripted events after the click (its usage text has the format: keys such as F:key:ESCAPE, mouse
+buttons, on:TEXT to wait for a log line). Frames are not ticks (host clocks pace the model), so two live runs with
+the same click can start the battle at different ticks; a replay is what repeats one battle exactly.
 The run ends when tick N-1 is logged, when live.exe exits, after --limit seconds, or when neither output nor a new
 tick log has come for --stall seconds; then every guest thread is dumped (guest_threads.py) and the run killed.
 Output: generated/lifted/battle_ticks/<label>/ run.txt, ticks/, replays/, stall_dump_*.txt.
@@ -72,8 +74,9 @@ def run(args: argparse.Namespace) -> int:
     (rome2 / "scripts" / "user.script.txt").write_bytes("".join(l + ";\r\n" for l in lines).encode("ascii"))
     cmd = [str(LIVE / "live.exe"), "--image", str(LIVE / "image.bin"), "--game-dir", str(IMAGE_PATH.parent),
            "--profile", str(profile), "--max-insns", "0", "--max-frames", str(args.max_frames)]
-    if args.click:
-        cmd += ["--input", args.click.replace(":", ":click:", 1)]
+    events = ([args.click.replace(":", ":click:", 1)] if args.click else []) + ([args.input] if args.input else [])
+    if events:
+        cmd += ["--input", ";".join(events)]
     env = dict(os.environ, LIVE_NATIVE="1" if args.native else "0")
     t0 = time.perf_counter()
     proc = subprocess.Popen(cmd, cwd=LIVE, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
@@ -172,6 +175,7 @@ def main() -> int:
     r.add_argument("--battle", default="script\\py_pydna\\py_battle.xml")
     r.add_argument("--replay", help="a .replay file to play instead of starting a battle")
     r.add_argument("--click", help="F:X,Y  click at presented frame F, client position X,Y")
+    r.add_argument("--input", help="more live.exe --input events, after the click (live.exe's usage text)")
     r.add_argument("--save-replay", action="store_true")
     r.add_argument("--native", action="store_true", help="LIVE_NATIVE=1: the native stand-ins of port/native/")
     r.add_argument("--max-frames", type=int, default=6000)

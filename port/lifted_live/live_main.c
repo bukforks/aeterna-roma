@@ -2,6 +2,7 @@
  * live_main.c - live runner for the lifted engine code.
  *
  *   live.exe --image <image.bin> [--game-dir <dir>] [--max-insns <n>] [--trace <n>]
+ *            [--input <events>]  (scripted keyboard and mouse: live_input.c, INP_USAGE)
  *
  * Loads the mapped game image into a flat 4 GiB guest address space, binds
  * every import slot to a host implementation (shim) where one exists, and
@@ -109,17 +110,8 @@ static volatile LONG g_frame_limit_hit = 0;
 static volatile LONG g_d3d_fail_logged = 0;
 
 static HWND g_main_hwnd = NULL;
-typedef struct input_evt {
-    uint64_t frame;
-    UINT msg;
-    uint32_t wp, lp;
-    int x, y;
-    int has_xy;
-    int sent;
-} input_evt;
-static input_evt g_input_evts[128];
-static uint32_t g_input_n = 0u;
-static int g_input_lbtn = 0, g_input_x = 0, g_input_y = 0;
+#include "live_input.c"
+static inp_state g_inp; /* --input; read and changed under g_win_lock */
 
 typedef struct shot_req {
     uint64_t frame;
@@ -553,13 +545,33 @@ SHIM(SwitchToThread) { return (uint32_t)SwitchToThread(); }
 SHIM(EncodePointer) { return a[0]; }
 SHIM(DecodePointer) { return a[0]; }
 SHIM(SetUnhandledExceptionFilter) { uint32_t old = g_unhandled_filter; g_unhandled_filter = a[0]; return old; }
-SHIM(OutputDebugStringA) { fprintf(stderr, "guest: %s", (const char *)GP(a[0])); return 0u; }
+/* A line of the game's log: the next --input on: entry waits for it. */
+static void input_log(const char *text) {
+    if ((uint32_t)g_inp.fired < g_inp.ntrig) {
+        uint64_t cur = (uint64_t)g_present_count;
+        int fired;
+        EnterCriticalSection(&g_win_lock);
+        fired = inp_log(&g_inp, text, cur);
+        LeaveCriticalSection(&g_win_lock);
+        if (fired) {
+            printf("[input] on:%s came at frame %llu\n", g_inp.trigger[g_inp.fired - 1], (unsigned long long)cur);
+        }
+    }
+}
+SHIM(OutputDebugStringA) {
+    fprintf(stderr, "guest: %s", (const char *)GP(a[0]));
+    if (a[0] != 0u) {
+        input_log((const char *)GP(a[0]));
+    }
+    return 0u;
+}
 SHIM(OutputDebugStringW) {
     char buf[1024] = "";
     if (a[0] != 0u) {
         narrow(a[0], buf, sizeof buf);
     }
     fprintf(stderr, "guest: %s", buf);
+    input_log(buf);
     return 0u;
 }
 SHIM(ExitProcess) { stop("guest called ExitProcess(%u)", a[0]); return 0u; }
@@ -1591,52 +1603,34 @@ static void write_msg32(uint32_t dst, const MSG *m) {
     wr32(dst + 24u, (uint32_t)m->pt.y);
 }
 
+/* The next --input message due (live_input.c). Positions are the game window's client area; where that area is
+ * on the screen now is added here. */
 static int next_synthetic_msg(HWND filter_hwnd, UINT wmin, UINT wmax, UINT flags, MSG *out) {
-    uint32_t i;
     uint64_t cur;
-    int found = 0;
-    if (g_input_n == 0u || g_main_hwnd == NULL) {
+    POINT origin = {0, 0};
+    RECT client = {0, 0, 0, 0};
+    int found;
+    if (!inp_active(&g_inp) || g_main_hwnd == NULL) {
         return 0;
     }
     if (filter_hwnd != NULL && filter_hwnd != g_main_hwnd) {
         return 0;
     }
     cur = (uint64_t)g_present_count;
+    ClientToScreen(g_main_hwnd, &origin);
     EnterCriticalSection(&g_win_lock);
-    for (i = 0u; i < g_input_n; ++i) {
-        input_evt *ev = &g_input_evts[i];
-        POINT pt;
-        if (ev->sent || ev->frame > cur) {
-            continue;
-        }
-        if ((wmin != 0u || wmax != 0u) && (ev->msg < wmin || ev->msg > wmax)) {
-            continue;
-        }
-        pt.x = ev->has_xy ? ev->x : g_input_x;
-        pt.y = ev->has_xy ? ev->y : g_input_y;
-        ClientToScreen(g_main_hwnd, &pt);
-        memset(out, 0, sizeof *out);
-        out->hwnd = g_main_hwnd;
-        out->message = ev->msg;
-        out->wParam = (WPARAM)ev->wp;
-        out->lParam = (LPARAM)(int32_t)ev->lp;
-        out->time = GetTickCount();
-        out->pt = pt;
-        if ((flags & PM_REMOVE) != 0u) {
-            ev->sent = 1;
-            if (ev->has_xy) {
-                g_input_x = ev->x;
-                g_input_y = ev->y;
-            }
-            if (ev->msg == WM_LBUTTONDOWN) g_input_lbtn = 1;
-            else if (ev->msg == WM_LBUTTONUP) g_input_lbtn = 0;
-            printf("[input] frame=%llu msg=0x%x wp=0x%x lp=0x%x (%d,%d)\n",
-                   (unsigned long long)cur, ev->msg, ev->wp, ev->lp, pt.x, pt.y);
-        }
-        found = 1;
-        break;
-    }
+    found = inp_next(&g_inp, cur, wmin, wmax, (flags & PM_REMOVE) != 0u, origin, out);
     LeaveCriticalSection(&g_win_lock);
+    if (found) {
+        out->hwnd = g_main_hwnd;
+        out->time = GetTickCount();
+        if ((flags & PM_REMOVE) != 0u) {
+            GetClientRect(g_main_hwnd, &client);
+            printf("[input] frame=%llu msg=0x%x wp=0x%x lp=0x%x client=(%ld,%ld) of %ldx%ld screen=(%ld,%ld)\n",
+                   (unsigned long long)cur, out->message, (uint32_t)out->wParam, (uint32_t)out->lParam,
+                   out->pt.x - origin.x, out->pt.y - origin.y, client.right, client.bottom, out->pt.x, out->pt.y);
+        }
+    }
     return found;
 }
 
@@ -2633,13 +2627,20 @@ SHIM(IDirectInputDevice8W_GetDeviceState) {
     (void)c;
     if (dev == NULL) return (uint32_t)E_POINTER;
     hr = IDirectInputDevice8_GetDeviceState(dev, a[1], PTR(a[2]));
-    if (g_input_n > 0u && a[2] != 0u) {
+    if (inp_active(&g_inp) && a[2] != 0u) {
         if (hr == (HRESULT)DIERR_INPUTLOST || hr == (HRESULT)DIERR_NOTACQUIRED) {
             memset(GP(a[2]), 0, a[1]);
             hr = DI_OK;
         }
-        if (SUCCEEDED(hr) && (a[1] == 16u || a[1] == 20u)) {
-            ((uint8_t *)GP(a[2]))[12] = g_input_lbtn ? 0x80u : 0x00u;
+        if (SUCCEEDED(hr)) {
+            /* the formats SetDataFormat takes: c_dfDIKeyboard 256 bytes, c_dfDIMouse 16, c_dfDIMouse2 20 */
+            EnterCriticalSection(&g_win_lock);
+            if (a[1] == 256u) {
+                inp_di_keyboard(&g_inp, GP(a[2]));
+            } else if (a[1] == 16u || a[1] == 20u) {
+                inp_di_mouse(&g_inp, GP(a[2]), a[1]);
+            }
+            LeaveCriticalSection(&g_win_lock);
         }
     }
     return (uint32_t)hr;
@@ -3264,17 +3265,17 @@ SHIM(IsIconic) { (void)c; return (uint32_t)IsIconic(H32(HWND, a[0])); }
 SHIM(GetDesktopWindow) { (void)c; (void)a; return (uint32_t)(uintptr_t)GetDesktopWindow(); }
 SHIM(GetActiveWindow) {
     (void)c; (void)a;
-    if (g_input_n > 0u && g_main_hwnd != NULL) return (uint32_t)(uintptr_t)g_main_hwnd;
+    if (inp_active(&g_inp) && g_main_hwnd != NULL) return (uint32_t)(uintptr_t)g_main_hwnd;
     return (uint32_t)(uintptr_t)GetActiveWindow();
 }
 SHIM(GetForegroundWindow) {
     (void)c; (void)a;
-    if (g_input_n > 0u && g_main_hwnd != NULL) return (uint32_t)(uintptr_t)g_main_hwnd;
+    if (inp_active(&g_inp) && g_main_hwnd != NULL) return (uint32_t)(uintptr_t)g_main_hwnd;
     return (uint32_t)(uintptr_t)GetForegroundWindow();
 }
 SHIM(GetFocus) {
     (void)c; (void)a;
-    if (g_input_n > 0u && g_main_hwnd != NULL) return (uint32_t)(uintptr_t)g_main_hwnd;
+    if (inp_active(&g_inp) && g_main_hwnd != NULL) return (uint32_t)(uintptr_t)g_main_hwnd;
     return (uint32_t)(uintptr_t)GetFocus();
 }
 SHIM(SetFocus) {
@@ -3632,8 +3633,8 @@ SHIM(DestroyCursor) {
     (void)c; LAST_ERROR(); return (uint32_t)ok;
 }
 SHIM(GetCursorPos) {
-    if (g_input_n > 0u && g_main_hwnd != NULL && a[0] != 0u) {
-        POINT pt = {g_input_x, g_input_y};
+    if (inp_active(&g_inp) && g_main_hwnd != NULL && a[0] != 0u) {
+        POINT pt = {g_inp.x, g_inp.y}; /* the scripted mouse, in the client area */
         ClientToScreen(g_main_hwnd, &pt);
         wr32(a[0] + 0u, (uint32_t)pt.x);
         wr32(a[0] + 4u, (uint32_t)pt.y);
@@ -3645,7 +3646,16 @@ SHIM(GetCursorPos) {
     }
 }
 SHIM(SetCursorPos) { (void)c; (void)a; return 1u; /* do not hijack host pointer */ }
-SHIM(GetAsyncKeyState) { (void)c; return (uint32_t)(uint16_t)GetAsyncKeyState((int)(int32_t)a[0]); }
+SHIM(GetAsyncKeyState) {
+    uint32_t r = (uint32_t)(uint16_t)GetAsyncKeyState((int)(int32_t)a[0]);
+    (void)c;
+    if (inp_active(&g_inp)) {
+        EnterCriticalSection(&g_win_lock);
+        if (inp_vk_down(&g_inp, (int)(int32_t)a[0])) r |= 0x8000u; /* a key or button the script holds */
+        LeaveCriticalSection(&g_win_lock);
+    }
+    return r;
+}
 SHIM(GetKeyboardLayout) { (void)c; return (uint32_t)(uintptr_t)GetKeyboardLayout(a[0]); }
 SHIM(GetKeyboardState) {
     BOOL ok = GetKeyboardState((PBYTE)PTR(a[0]));
@@ -4384,7 +4394,7 @@ static int run(uint32_t ceil) {
                         capture_swapchain_bmp(rd32(esp + 4u), g_shots[si].path, next_frame);
                     }
                 }
-                if (g_input_n > 0u && (next_frame == 1ull || (next_frame % 50ull) == 0ull)) {
+                if (inp_active(&g_inp) && (next_frame == 1ull || (next_frame % 50ull) == 0ull)) {
                     printf("[frame] %llu\n", (unsigned long long)next_frame);
                 }
             }
@@ -4844,48 +4854,13 @@ static void report(int stopped) {
     }
 }
 
-static void add_input_evt(uint64_t frame, UINT msg, uint32_t wp, uint32_t lp, int x, int y, int has_xy) {
-    if (g_input_n >= 128u) die("too many --input events");
-    g_input_evts[g_input_n].frame = frame;
-    g_input_evts[g_input_n].msg = msg;
-    g_input_evts[g_input_n].wp = wp;
-    g_input_evts[g_input_n].lp = lp;
-    g_input_evts[g_input_n].x = x;
-    g_input_evts[g_input_n].y = y;
-    g_input_evts[g_input_n].has_xy = has_xy;
-    g_input_evts[g_input_n].sent = 0;
-    ++g_input_n;
-}
-
 static void parse_input_spec(const char *spec) {
-    char *buf = _strdup(spec), *tok, *ctx = NULL;
-    if (buf == NULL) die("out of memory");
-    for (tok = strtok_s(buf, ";", &ctx); tok != NULL; tok = strtok_s(NULL, ";", &ctx)) {
-        char op[32] = "";
-        unsigned long long frame = 0ull;
-        int x = 0, y = 0;
-        if (sscanf(tok, "%llu:%31[^:]:%d,%d", &frame, op, &x, &y) >= 3) {
-            uint32_t lp = (uint32_t)(((uint32_t)(uint16_t)y << 16) | (uint16_t)x);
-            if (strcmp(op, "move") == 0) {
-                add_input_evt(frame, WM_MOUSEMOVE, 0u, lp, x, y, 1);
-            } else if (strcmp(op, "down") == 0) {
-                add_input_evt(frame, WM_LBUTTONDOWN, MK_LBUTTON, lp, x, y, 1);
-            } else if (strcmp(op, "up") == 0) {
-                add_input_evt(frame, WM_LBUTTONUP, 0u, lp, x, y, 1);
-            } else if (strcmp(op, "click") == 0) {
-                add_input_evt(frame, WM_MOUSEMOVE, 0u, lp, x, y, 1);
-                add_input_evt(frame + 2ull, WM_MOUSEMOVE, 0u, lp, x, y, 1);
-                add_input_evt(frame + 4ull, WM_LBUTTONDOWN, MK_LBUTTON, lp, x, y, 1);
-                add_input_evt(frame + 8ull, WM_LBUTTONUP, 0u, lp, x, y, 1);
-            } else if (strcmp(op, "key") == 0) {
-                add_input_evt(frame, WM_KEYDOWN, (uint32_t)x, 1u, 0, 0, 0);
-                add_input_evt(frame + 4ull, WM_KEYUP, (uint32_t)x, 0xc0000001u, 0, 0, 0);
-            } else {
-                die("unknown --input op");
-            }
-        }
+    char bad[256] = "";
+    const char *err = inp_parse(&g_inp, spec, bad, sizeof bad);
+    if (err != NULL) {
+        fprintf(stderr, "live: --input entry \"%s\": %s\n%s", bad, err, INP_USAGE);
+        exit(2);
     }
-    free(buf);
 }
 
 static void parse_shots_spec(const char *spec) {
@@ -4974,7 +4949,8 @@ int main(int argc, char **argv) {
         }
     }
     if (image == NULL) {
-        die("usage: live --image <image.bin> [--game-dir <dir>] [--max-insns <n>] [--trace <n>]");
+        die("usage: live --image <image.bin> [--game-dir <dir>] [--max-insns <n>] [--trace <n>] [--input <events>]\n"
+            INP_USAGE);
     }
     if (GetFullPathNameA(g_game_dir, sizeof path, path, NULL) != 0u) {
         strcpy(g_game_dir, path);
