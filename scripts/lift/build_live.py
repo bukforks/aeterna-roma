@@ -4,12 +4,14 @@
     python scripts/lift/build_live.py --exe-only   rebuild live.exe (loader, dispatch loop, import shims)
     python scripts/lift/build_live.py --run        build, then run; code the run reaches outside the
                                                    inventory is added (live_extra.py) and the run repeated
+    python scripts/lift/build_live.py --log-at 0x100edd70[,...]   also probe these guest addresses (live_probes.py)
 
 Output in generated/lifted/live/ (git-ignored):
 
     core/batch*.c, batch.h   the inventory's lifted functions and thunks (scripts/lift/build_batch.py)
     core/live_extra.c        lifted functions of port/lifted_live/extra_functions.tsv
     core/live_ranges.c       address range -> owning function
+    core/live_probes.c       the probe table and probed copies of inventory functions (live_probes.py)
     lifted.dll               the lifted functions and port/lifted_live/live_rt.c
     live.exe                 port/lifted_live/live_main.c
     image.bin                the mapped image the runner loads
@@ -32,6 +34,7 @@ from pathlib import Path
 
 import live_extra
 import live_ops
+import live_probes
 import toolchain
 from build_batch import _thunk_definition, _write, build_batch
 from image import GENERATED, IMAGE_PATH, ROOT, flat_image_path, load_functions
@@ -48,6 +51,7 @@ EXPORTS = (
     "lift_ctx_create", "lift_set_image", "lift_set_env", "lift_set_thunks",
     "lift_leave", "live_core_get", "live_fp_enter",
     "live_ctx_create_worker", "live_ctx_destroy_worker", "live_native_set",
+    "live_probe_set",
 )
 LIVE_GEN_CFLAGS = ["/nologo", "/std:c17", "/TC", "/W0", "/O2", "/guard:cf-", "/GS-", "/bigobj"]
 EXTRA_SHARD_FUNCS = 600
@@ -133,9 +137,9 @@ def _cleanup_shards(prefix: str, keep_count: int, keep_exact: set[str] = frozens
             old.with_suffix(".obj").unlink(missing_ok=True)
 
 
-def write_extra(functions, extras, atomic, hot_set) -> tuple[int, int]:
-    """Lifts into sharded core/live_extra_NN.c (/Od), core/live_hot_NN.c (/O2 + fast_inc), and live_extra_table.c.
-    Returns (bad_extra_count, hot_count)."""
+def write_extra(functions, extras, atomic, hot_set, probes=()) -> tuple[int, int, dict[int, list[int]]]:
+    """Lifts into sharded core/live_extra_NN.c (/Od), core/live_hot_NN.c (/O2 + fast_inc), live_extra_table.c and
+    live_probes.c (live_probes.py). Returns (bad_extra_count, hot_count, probe address -> entries that hold it)."""
     declared = set(re.findall(r"LIFT_THUNK_DECL\((\w+)\)", (CORE / "batch.h").read_text()))
     inv_map = {f.addr: f for f in functions}
     extra_map = {f.addr: f for f in extras}
@@ -147,22 +151,34 @@ def write_extra(functions, extras, atomic, hot_set) -> tuple[int, int]:
         if a not in inv_map:
             raise toolchain.BuildError(f"live_ops.NATIVE {a:08x} is not an inventory function (or not in --slice)")
         targets[a] = inv_map[a]
+    probed = {f.addr for f in live_probes.holders(list(probes), functions) if f.addr not in targets}
+    for a in probed:
+        targets[a] = inv_map[a]
 
     thunks: dict[str, tuple[bytes, int]] = {}
-    cold_code, hot_code, decls, table, bad = [], [], [], [], 0
+    cold_code, hot_code, probe_code, decls, table, bad = [], [], [], [], [], 0
+    where: dict[int, list[int]] = {}
     for fn in sorted(targets.values(), key=lambda f: f.addr):
         sse_ctx = live_ops.fast_sse() if fn.addr in hot_active else contextlib.nullcontext()
         with live_ops.atomic(), sse_ctx:
             lifted = lift_function(build_meta(fn))
         name, text = function_name(fn.addr), lifted.code
+        text, held = live_probes.insert(text, list(probes))
+        for a in held:
+            where.setdefault(a, []).append(fn.addr)
+        if fn.addr in probed and not held:
+            continue  # the range holds a probe address that is not an instruction of this function
         is_override = fn.addr in inv_map
         if is_override:
-            text = text.replace(f"void {name}(", f"void atomic_{fn.addr:08x}(", 1)
-            name = f"atomic_{fn.addr:08x}"
+            prefix = "probed" if fn.addr in probed else "atomic"
+            text = text.replace(f"void {name}(", f"void {prefix}_{fn.addr:08x}(", 1)
+            name = f"{prefix}_{fn.addr:08x}"
         else:
             bad += bool(lifted.unsupported)
         thunks.update(lifted.thunks)
-        if fn.addr in hot_active:
+        if fn.addr in probed:
+            probe_code.append(text)
+        elif fn.addr in hot_active:
             hot_code.append(text)
         else:
             cold_code.append(text)
@@ -172,6 +188,10 @@ def write_extra(functions, extras, atomic, hot_set) -> tuple[int, int]:
             row_fn = f"live_native_{fn.addr:08x}"
             decls.append(f"void {row_fn}(lift_ctx *c);")
         table.append(f"    {{0x{fn.addr:08x}u, {row_fn}, {lifted.n_insn}u}},")
+    missing = [f"{a:08x}" for a in probes if a not in where]
+    if missing:
+        raise toolchain.BuildError("probes at no instruction of a linked function (not in the inventory, --slice or "
+                                   "port/lifted_live/extra_functions.tsv, or inside an instruction): " + " ".join(missing))
 
     names = sorted(thunks)
     hdr = ["/* Generated by scripts/lift/build_live.py. */", '#include "batch.h"', '#include "live.h"', ""]
@@ -209,11 +229,12 @@ def write_extra(functions, extras, atomic, hot_set) -> tuple[int, int]:
     tbl += [f"    {{{n}, {len(thunks[n][0])}u, 0x{thunks[n][1]:02x}u}}," for n in names] or ["    {0, 0u, 0u},"]
     tbl += ["};", f"const uint32_t live_extra_thunk_count = {len(names)}u;"]
     _write_if_changed(CORE / "live_extra_table.c", "\n".join(tbl) + "\n")
+    _write_if_changed(CORE / "live_probes.c", live_probes.table(list(probes), probe_code))
 
     _cleanup_shards("live_extra", extra_idx, {"live_extra_table.c"})
     _cleanup_shards("live_hot", hot_idx)
     (CORE / "live_extra.obj").unlink(missing_ok=True)
-    return bad, len(hot_code)
+    return bad, len(hot_code), where
 
 
 def _core_cflags_stamp() -> str:
@@ -299,10 +320,11 @@ def build_dll(args, timings) -> None:
     extras = live_extra.load_extra()
     hot_set = load_hot()
     atomic = timed("atomic scan", atomic_functions, functions, extras)
-    bad, n_hot = timed("extra", write_extra, functions, extras, atomic, hot_set)
+    bad, n_hot, where = timed("extra", write_extra, functions, extras, atomic, hot_set, args.probes)
     n_ranges = write_ranges(sorted(functions + extras, key=lambda f: f.addr))
     print(f"{len(extras)} extra functions ({bad} with untranslated instructions), {len(atomic)} atomic, "
-          f"{n_hot} hot (/O2), {n_ranges} ranges", flush=True)
+          f"{n_hot} hot (/O2), {n_ranges} ranges, probes: "
+          + (", ".join(f"{a:08x} (in {' '.join(f'{e:08x}' for e in where[a])})" for a in args.probes) or "none"), flush=True)
     timed("compile", compile_core)
     timed("link", link_dll, sorted(CORE.glob("*.obj")))
     flat_image_path()
@@ -371,8 +393,14 @@ def main(argv=None) -> int:
     ap.add_argument("--max-rounds", type=int, default=200, help="rebuilds a --run may do for missing code")
     ap.add_argument("--survey", action="store_true",
                     help="with --run: imports without a shim return 0 so one run lists many (not execution)")
+    ap.add_argument("--log-at", type=live_probes.parse, default=[], metavar="ADDR[,ADDR...]",
+                    help="also report the first execution of these guest addresses (hex), besides those of "
+                         "port/lifted_live/probes.tsv; built into lifted.dll, so not with --exe-only")
     ap.add_argument("live_args", nargs="*", help="arguments passed to live.exe (after --)")
     args = ap.parse_args(argv)
+    if args.exe_only and args.log_at:
+        ap.error("--log-at builds probes into lifted.dll; --exe-only does not build it")
+    args.probes = live_probes.merge(live_probes.load_defaults(), args.log_at)
     timings: dict[str, float] = {}
     t_start = time.perf_counter()
     try:

@@ -71,6 +71,17 @@ extern const uint32_t live_extra_fn_count;
 extern const lift_thunk_desc live_extra_thunks[];
 extern const uint32_t live_extra_thunk_count;
 
+/* Probes (scripts/lift/live_probes.py): guest instruction addresses the generated code counts. core/live_probes.c
+ * holds the table; the code of the instruction at live_probe_addrs[i] calls live_probe_hit(c, i) as it starts. */
+extern const uint32_t live_probe_addrs[];
+extern const uint32_t live_probe_count;
+extern volatile int64_t live_probe_hits[];
+typedef void (*live_probe_fn)(lift_ctx *c, uint32_t i);
+void live_probe_hit(lift_ctx *c, uint32_t i);
+/* Gives the table (addresses and hit counts; returns their number) and sets the function the thread that hits a
+ * probe first calls, once per probe. */
+uint32_t live_probe_set(live_probe_fn first_hit, const uint32_t **addrs, const volatile int64_t **hits);
+
 const live_core *live_core_get(void);
 /* Makes the host x87 state and MXCSR the guest's: a 32-bit Windows thread's
  * initial state (FCW 0x027f, MXCSR 0x1f80, empty register stack). */
