@@ -17,6 +17,7 @@
 #include "live.h"
 #include "audio_bridge.h"
 
+#include <immintrin.h>
 #include <intrin.h>
 #include <setjmp.h>
 #include <stdarg.h>
@@ -198,7 +199,11 @@ enum { PG_FREE = 0, PG_RESERVED = 1, PG_COMMITTED = 2 };
 #define KEEP_BASE 0xffffffffu
 static uint8_t *g_pstate;  /* per page */
 static uint32_t *g_pbase;  /* per page: first page number of its allocation */
+static uint16_t *g_pprot;  /* per committed page: the guest's protection (PAGE_*), see vm_protect */
+static int g_page_prot = 1; /* --page-protections: image sections and read-only views are protected as on Windows */
+static int g_guest_faults;  /* --guest-faults: see guest_fault */
 static uint64_t g_vm_reserved, g_vm_committed; /* pages */
+static void vm_protect(uint32_t lo, uint32_t hi, uint32_t p);
 
 static void vm_set(uint32_t lo, uint32_t hi, int state, uint32_t base) {
     uint32_t pn;
@@ -206,6 +211,7 @@ static void vm_set(uint32_t lo, uint32_t hi, int state, uint32_t base) {
         return;
     }
     if (state == PG_COMMITTED) {
+        vm_protect(lo, hi, PAGE_READWRITE); /* pages committed already: committing again makes them read-write */
         if (VirtualAlloc(GP(lo), (SIZE_T)hi - lo, MEM_COMMIT, PAGE_READWRITE) == NULL) {
             fprintf(stderr, "live: host cannot commit guest memory %08x-%08x (error %lu)\n", lo, hi, GetLastError());
             exit(2);
@@ -219,6 +225,7 @@ static void vm_set(uint32_t lo, uint32_t hi, int state, uint32_t base) {
             g_vm_committed += (uint64_t)(state == PG_COMMITTED) - (g_pstate[pn] == PG_COMMITTED);
         }
         g_pstate[pn] = (uint8_t)state;
+        g_pprot[pn] = state == PG_COMMITTED ? PAGE_READWRITE : 0u;
         g_pt[pn] = state == PG_COMMITTED ? GP(pn << 12) : NULL;
         if (base != KEEP_BASE) {
             g_pbase[pn] = base;
@@ -229,10 +236,61 @@ static void vm_set(uint32_t lo, uint32_t hi, int state, uint32_t base) {
 /* Pages from pn on that share its state and allocation, up to limit. */
 static uint32_t vm_run(uint32_t pn, uint32_t limit) {
     uint32_t n = 1u;
-    while (pn + n < limit && g_pstate[pn + n] == g_pstate[pn] && (g_pstate[pn] == PG_FREE || g_pbase[pn + n] == g_pbase[pn])) {
+    while (pn + n < limit && g_pstate[pn + n] == g_pstate[pn] && (g_pstate[pn] == PG_FREE || g_pbase[pn + n] == g_pbase[pn])
+           && g_pprot[pn + n] == g_pprot[pn]) {
         ++n;
     }
     return n;
+}
+
+/* Page protections are the guest's: a committed page has the protection the guest gave it (VirtualAlloc,
+ * VirtualProtect), a file view mapped for reading is read-only and the image's pages have their section's
+ * protection, as the loader leaves them (protect_image). VirtualQuery reports it, and the host page gets the host
+ * protection that allows the same accesses, so a lifted access the guest's protection forbids faults on the host
+ * and becomes a guest fault (guest_page_fault). Execute rights are not enforced: lifted code does not run from
+ * guest pages. */
+static int prot_valid(uint32_t p) {
+    uint32_t base = p & 0xffu;
+    return base != 0u && (base & (base - 1u)) == 0u && (p & ~0x7ffu) == 0u && !(base == PAGE_NOACCESS && (p & PAGE_GUARD) != 0u);
+}
+static int prot_writable(uint32_t p) {
+    return (p & PAGE_GUARD) == 0u && (p & (PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) != 0u;
+}
+static DWORD host_prot(uint32_t p) {
+    DWORD guard = p & PAGE_GUARD;
+    if ((p & PAGE_NOACCESS) != 0u) {
+        return PAGE_NOACCESS;
+    }
+    return ((p & (PAGE_READONLY | PAGE_EXECUTE | PAGE_EXECUTE_READ)) != 0u ? PAGE_READONLY : PAGE_READWRITE) | guard;
+}
+/* Committed pages of [lo, hi) get protection p. Called under g_lock, or before guest threads run. */
+static void vm_protect(uint32_t lo, uint32_t hi, uint32_t p) {
+    uint32_t pn = lo >> 12, end = (uint32_t)(((uint64_t)hi + 0xfffu) >> 12), first;
+    DWORD old;
+    while (pn < end) {
+        if (g_pstate[pn] != PG_COMMITTED || g_pprot[pn] == p) {
+            ++pn;
+            continue;
+        }
+        for (first = pn; pn < end && g_pstate[pn] == PG_COMMITTED && g_pprot[pn] != p; ++pn) {
+            g_pprot[pn] = (uint16_t)p;
+        }
+        if (!VirtualProtect(GP(first << 12), (SIZE_T)(pn - first) << 12, host_prot(p), &old)) {
+            fprintf(stderr, "live: host cannot protect guest memory %08x-%08x (error %lu)\n", first << 12, pn << 12,
+                    GetLastError());
+            exit(2);
+        }
+    }
+}
+/* Whether the runner may write [lo, hi) of guest memory for the guest (exception frames). */
+static int guest_writable(uint32_t lo, uint32_t hi) {
+    uint32_t pn;
+    for (pn = lo >> 12; lo < hi && pn <= (hi - 1u) >> 12; ++pn) {
+        if (g_pstate[pn] != PG_COMMITTED || !prot_writable(g_pprot[pn])) {
+            return 0;
+        }
+    }
+    return 1;
 }
 
 static uint32_t vm_alloc_locked(uint32_t addr, uint32_t size, uint32_t type) {
@@ -345,7 +403,7 @@ static void vm_query(uint32_t addr, uint32_t mbi) {
     out[2] = state != PG_FREE ? (image ? PAGE_EXECUTE_WRITECOPY : PAGE_READWRITE) : 0u;
     out[3] = n << 12;
     out[4] = state == PG_COMMITTED ? MEM_COMMIT : state == PG_RESERVED ? MEM_RESERVE : MEM_FREE;
-    out[5] = state == PG_COMMITTED ? (image ? PAGE_EXECUTE_READWRITE : PAGE_READWRITE) : state == PG_FREE ? PAGE_NOACCESS : 0u;
+    out[5] = state == PG_COMMITTED ? g_pprot[pn] : state == PG_FREE ? PAGE_NOACCESS : 0u;
     out[6] = state == PG_FREE ? 0u : image ? MEM_IMAGE : MEM_PRIVATE;
     memcpy(GP(mbi), out, sizeof out);
 }
@@ -611,11 +669,115 @@ static void ctx_restore(lift_ctx *c, uint32_t src) {
     c->of = (uint8_t)((eflags >> 11) & 1u);
 }
 
+/* EXCEPTION_RECORD.ExceptionFlags */
+#define EXC_NONCONTINUABLE 0x01u
+#define EXC_NESTED_CALL 0x10u
+
+/* The dispatcher's own registrations. Windows calls every exception and unwind handler through a helper that links
+ * a registration of three dwords (next, handler, the frame the handler is called for) at fs:[0] for the length of
+ * the call, and the C runtime depends on it: _UnwindNestedFrames (0x116bf033) saves the registration it finds at
+ * fs:[0], calls RtlUnwind and links the saved one back in on top, and _JumpToContinuation (0x116bf003) takes the top
+ * registration off before it jumps behind a catch block. Without the dispatcher's registration, a catch in the
+ * function whose registration is on top (a try block around a call that throws, as in 0x10c93c00) links that
+ * registration to itself, and the next walk of the chain does not end. The handlers of these registrations are
+ * tokens that are never mapped, and the walks act for them: one met by an exception walk means the exception was
+ * raised while a handler ran (ExceptionNestedException; the walk goes on with EXCEPTION_NESTED_CALL set until it has
+ * passed the frame that handler was called for), one met by an unwind walk means the unwind reached an unwind in
+ * progress (ExceptionCollidedUnwind; it goes on from the registration that unwind had reached). */
+#define SEH_END 0xffffffffu
+#define SEH_NESTED 0xffffffe0u   /* around exception handlers */
+#define SEH_COLLIDED 0xffffffe8u /* around unwind handlers */
+static int g_log_exceptions;     /* --log-exceptions: a line per guest exception, fault and unwind */
+static __declspec(thread) uint32_t g_seh_offers; /* exception handlers called on this thread */
+
+/* Whether reg can be a registration of the calling thread: aligned and on its stack, which Windows checks too. */
+static int seh_on_stack(uint32_t reg) {
+    return (reg & 3u) == 0u && reg >= rd32(FS_BASE + 8u) && reg + 8u <= rd32(FS_BASE + 4u);
+}
+
+/* Calls handler(hargs) with the dispatcher's registration (token) linked at rec, which is ESP for the call.
+ * Returns 1 when the run stopped, else 0 with the handler's disposition in *disp. */
+static int seh_call(lift_ctx *c, uint32_t rec, uint32_t token, uint32_t handler, const uint32_t *hargs, uint32_t *disp) {
+    wr32(rec, rd32(FS_BASE));
+    wr32(rec + 4u, token);
+    wr32(rec + 8u, hargs[1]);
+    wr32(FS_BASE, rec);
+    c->r[LM_ESP] = rec;
+    if (guest_call(handler, 4u, hargs)) {
+        return 1;
+    }
+    wr32(FS_BASE, rd32(rec));
+    *disp = c->r[LM_EAX];
+    return 0;
+}
+
+/* RtlDispatchException for the calling thread: the exception record at exc, its context at ctx and the dispatcher
+ * context (a dword) at dc are offered to the handlers on the fs:[0] chain. rec is the lowest dword of the frame
+ * they are in; the dispatcher's registration goes there and the handlers run below it. 0: a handler returned
+ * ExceptionContinueExecution (it may have changed the context); 1: the run stopped; 2: no handler took it. A
+ * handler that resumes somewhere else (behind a catch block, in an __except block) leaves through run's non-local
+ * exit, and then this does not return. */
+static int seh_dispatch(lift_ctx *c, uint32_t exc, uint32_t ctx, uint32_t dc, uint32_t rec) {
+    uint32_t reg = rd32(FS_BASE), nested = 0u;
+    while (reg != SEH_END) {
+        uint32_t next, handler, disp = 1u; /* ExceptionContinueSearch */
+        if (!seh_on_stack(reg)) {
+            if (g_log_exceptions) {
+                printf("exception %08x: registration %08x is not on the thread's stack\n", rd32(exc), reg);
+            }
+            return 2;
+        }
+        handler = rd32(reg + 4u);
+        if (handler == SEH_NESTED) {
+            wr32(dc, rd32(reg + 8u));
+            disp = 2u;
+        } else if (handler != SEH_COLLIDED) {
+            uint32_t hargs[4] = {exc, reg, ctx, dc};
+            ++g_seh_offers;
+            if (seh_call(c, rec, SEH_NESTED, handler, hargs, &disp)) {
+                return 1;
+            }
+        }
+        if (reg == nested) {
+            wr32(exc + 4u, rd32(exc + 4u) & ~EXC_NESTED_CALL);
+            nested = 0u;
+        }
+        if (disp == 0u) {
+            if ((rd32(exc + 4u) & EXC_NONCONTINUABLE) != 0u) {
+                /* Windows raises STATUS_NONCONTINUABLE_EXCEPTION here; not modelled. */
+                stop("SEH handler %08x continued the noncontinuable exception %08x", handler, rd32(exc));
+                return 1;
+            }
+            return 0;
+        }
+        if (disp == 2u) {
+            wr32(exc + 4u, rd32(exc + 4u) | EXC_NESTED_CALL);
+            if (rd32(dc) > nested) {
+                nested = rd32(dc);
+            }
+        } else if (disp != 1u) {
+            stop("SEH handler %08x returned disposition %u for exception %08x", handler, disp, rd32(exc));
+            return 1;
+        }
+        next = rd32(reg); /* after the handler, as Windows reads it */
+        if (next != SEH_END && next <= reg) {
+            stop("guest SEH chain does not ascend: registration %08x links to %08x", reg, next);
+            return 1;
+        }
+        reg = next;
+    }
+    return 2;
+}
+
 SHIM(RaiseException) {
     uint32_t orig_esp = c->r[LM_ESP], ret_ip = rd32(orig_esp), caller_esp = orig_esp + 20u;
     uint32_t frame = (orig_esp - 0x380u) & ~15u;
     uint32_t exc_rec = frame, ctx_addr = frame + 0x60u, disp_ctx = frame + 0x340u;
-    uint32_t n = a[2] > 15u ? 15u : a[2], i, reg;
+    uint32_t n = a[2] > 15u ? 15u : a[2], i, code = a[0];
+    if (!guest_writable(frame - 12u, orig_esp)) {
+        stop("no writable guest stack below %08x for exception %08x", orig_esp, code);
+        return 0u;
+    }
     memset(GP(exc_rec), 0, 80u);
     wr32(exc_rec + 0x00u, a[0]);
     wr32(exc_rec + 0x04u, a[1]);
@@ -628,29 +790,21 @@ SHIM(RaiseException) {
     }
     ctx_save(ctx_addr, c, ret_ip, caller_esp);
     memset(GP(disp_ctx), 0, 16u);
-    c->r[LM_ESP] = frame;
-    reg = rd32(FS_BASE + 0x00u);
-    while (reg != 0xffffffffu && reg != 0u) {
-        uint32_t next = rd32(reg), handler = rd32(reg + 4u);
-        uint32_t hargs[4] = {exc_rec, reg, ctx_addr, disp_ctx};
-        uint32_t disp;
-        if (guest_call(handler, 4u, hargs)) {
-            return 0u;
-        }
-        disp = c->r[LM_EAX];
-        if (disp == 0u) { /* ExceptionContinueExecution */
-            ctx_restore(c, ctx_addr);
-            lift_leave(c);
-            return 0u;
-        }
-        if (disp == 1u) { /* ExceptionContinueSearch */
-            reg = next;
-            continue;
-        }
-        stop("SEH handler %08x returned disposition %u for exception %08x", handler, disp, a[0]);
-        return 0u;
+    if (g_log_exceptions) {
+        printf("exception %08x raised at %08x, registration %08x on top (thread %lu)\n", code, ret_ip, rd32(FS_BASE),
+               GetCurrentThreadId());
     }
-    stop("unhandled guest exception %08x at %08x", a[0], ret_ip);
+    switch (seh_dispatch(c, exc_rec, ctx_addr, disp_ctx, frame - 12u)) {
+    case 0:
+        ctx_restore(c, ctx_addr);
+        lift_leave(c);
+        return 0u;
+    case 1:
+        return 0u;
+    default:
+        break;
+    }
+    stop("unhandled guest exception %08x at %08x", code, ret_ip);
     return 0u;
 }
 
@@ -660,6 +814,10 @@ SHIM(RtlUnwind) {
     uint32_t ebx = c->r[LM_EBX], esi = c->r[LM_ESI], edi = c->r[LM_EDI], ebp = c->r[LM_EBP];
     uint32_t frame = (orig_esp - 0x380u) & ~15u;
     uint32_t ctx_addr = frame + 0x60u, disp_ctx = frame + 0x340u, reg;
+    if (!guest_writable(frame - 12u, orig_esp)) {
+        stop("no writable guest stack below %08x for an unwind", orig_esp);
+        return 0u;
+    }
     if (exc_rec == 0u) {
         exc_rec = frame;
         memset(GP(exc_rec), 0, 80u);
@@ -670,16 +828,48 @@ SHIM(RtlUnwind) {
     ctx_save(ctx_addr, c, target_ip != 0u ? target_ip : caller_ret, orig_esp + 20u);
     wr32(ctx_addr + 0xb0u, ret_val);
     memset(GP(disp_ctx), 0, 16u);
-    c->r[LM_ESP] = frame;
+    if (g_log_exceptions) {
+        printf("unwind to registration %08x (handler %08x) for exception %08x, called from %08x (thread %lu)\n",
+               target_frame, target_frame != 0u ? rd32(target_frame + 4u) : 0u, rd32(exc_rec), caller_ret,
+               GetCurrentThreadId());
+    }
     reg = rd32(FS_BASE + 0x00u);
-    while (reg != 0xffffffffu && reg != 0u && reg != target_frame) {
-        uint32_t next = rd32(reg), handler = rd32(reg + 4u);
-        uint32_t hargs[4] = {exc_rec, reg, ctx_addr, disp_ctx};
-        if (guest_call(handler, 4u, hargs)) {
+    while (reg != SEH_END && reg != target_frame) {
+        uint32_t handler, disp = 1u; /* ExceptionContinueSearch */
+        if (target_frame != 0u && target_frame < reg) {
+            stop("RtlUnwind: target registration %08x is below registration %08x", target_frame, reg);
             return 0u;
         }
-        wr32(FS_BASE + 0x00u, next);
-        reg = next;
+        if (!seh_on_stack(reg)) {
+            stop("RtlUnwind: registration %08x is not on the thread's stack", reg);
+            return 0u;
+        }
+        handler = rd32(reg + 4u);
+        if (handler == SEH_COLLIDED) {
+            wr32(disp_ctx, rd32(reg + 8u));
+            disp = 3u;
+        } else if (handler != SEH_NESTED) {
+            uint32_t hargs[4] = {exc_rec, reg, ctx_addr, disp_ctx};
+            if (seh_call(c, frame - 12u, SEH_COLLIDED, handler, hargs, &disp)) {
+                return 0u;
+            }
+        }
+        if (disp == 3u) { /* ExceptionCollidedUnwind: on from where the outer unwind was */
+            reg = rd32(disp_ctx);
+        } else if (disp != 1u) {
+            stop("unwind handler %08x returned disposition %u", handler, disp);
+            return 0u;
+        }
+        if (rd32(reg) != SEH_END && rd32(reg) <= reg) {
+            stop("guest SEH chain does not ascend: registration %08x links to %08x", reg, rd32(reg));
+            return 0u;
+        }
+        wr32(FS_BASE + 0x00u, rd32(reg));
+        reg = rd32(reg);
+    }
+    if (reg != target_frame && target_frame != 0u) {
+        stop("RtlUnwind: target registration %08x is not on the chain", target_frame);
+        return 0u;
     }
     c->r[LM_EBX] = ebx;
     c->r[LM_ESI] = esi;
@@ -743,8 +933,23 @@ SHIM(HeapReAlloc) {
     }
     return q;
 }
-/* Virtual memory. Page protections are not enforced: a committed page is readable and writable. */
+/* Virtual memory. Committed pages get the protection asked for (see vm_protect). */
+static uint32_t virtual_alloc(const uint32_t *a);
 SHIM(VirtualAlloc) {
+    uint32_t p;
+    if (!prot_valid(a[3])) {
+        wr32(FS_BASE + TEB_LAST_ERROR, ERROR_INVALID_PARAMETER);
+        return 0u;
+    }
+    p = virtual_alloc(a);
+    if (p != 0u && (a[2] & MEM_COMMIT) != 0u && a[3] != PAGE_READWRITE) {
+        EnterCriticalSection(&g_lock);
+        vm_protect(p, (a[0] != 0u ? a[0] : p) + a[1], a[3]);
+        LeaveCriticalSection(&g_lock);
+    }
+    return p;
+}
+static uint32_t virtual_alloc(const uint32_t *a) {
     uint32_t p;
     if (g_place_i < g_place_n) {
         /* --place: the original's calls in order (address, size, type, protection, result). The same request gets
@@ -786,10 +991,33 @@ SHIM(VirtualQuery) {
     vm_query(a[0], a[1]);
     return 28u;
 }
+/* The pages must be committed and of one allocation. Not modelled: a size of 0 (taken as an error here), and that
+ * Windows keeps an image page copy-on-write when it is made read-write. */
 SHIM(VirtualProtect) {
-    if (a[3] != 0u) {
-        wr32(a[3], PAGE_READWRITE);
+    uint32_t lo = a[0] & ~0xfffu, hi = (uint32_t)(((uint64_t)a[0] + a[1] + 0xfffu) & ~0xfffull), pn, err = 0u, old = 0u;
+    if (a[3] == 0u || !guest_writable(a[3], a[3] + 4u)) {
+        err = ERROR_NOACCESS;
+    } else if (!prot_valid(a[2]) || a[1] == 0u || hi <= lo) {
+        err = ERROR_INVALID_PARAMETER;
+    } else {
+        EnterCriticalSection(&g_lock);
+        for (pn = lo >> 12; pn < hi >> 12; ++pn) {
+            if (g_pstate[pn] != PG_COMMITTED || g_pbase[pn] != g_pbase[lo >> 12]) {
+                err = ERROR_INVALID_ADDRESS;
+                break;
+            }
+        }
+        if (err == 0u) {
+            old = g_pprot[lo >> 12];
+            vm_protect(lo, hi, a[2]);
+        }
+        LeaveCriticalSection(&g_lock);
     }
+    if (err != 0u) {
+        wr32(FS_BASE + TEB_LAST_ERROR, err);
+        return 0u;
+    }
+    wr32(a[3], old);
     return 1u;
 }
 
@@ -1776,6 +2004,9 @@ SHIM(MapViewOfFileEx) {
         }
         memcpy(GP(guest), (const uint8_t *)view + delta, size);
         UnmapViewOfFile(view);
+    }
+    if (g_page_prot && (a[1] & (FILE_MAP_WRITE | FILE_MAP_COPY)) == 0u) {
+        vm_protect(guest, guest + size, PAGE_READONLY); /* a view for reading only */
     }
     for (v = 0u; v < 512u; ++v) {
         if (g_views[v].addr == 0u) {
@@ -4241,6 +4472,185 @@ static void describe_stop(const lift_ctx *c) {
     }
 }
 
+/* ---- guest faults ------------------------------------------------------------------------------
+ * A fault of lifted code ends its trial (LIVE_JMP_STOP with LM_T_FAULT): an access to an unmapped page
+ * (live_access_fault), a #GP of a thunk, or an access the guest's page protection forbids, which faults on the
+ * host and is taken here (guest_page_fault). With --guest-faults 1 it is raised to the guest as Windows raises it
+ * (guest_fault); else it stops the run. The game does not need that to run: every SEH filter in it that takes
+ * access violations is the C runtime's probe of a pointer (0x116c223f) or the crash reporter of entry_point
+ * (0x100ee1d0), which would take a fault of the port too and hide it, so it is off by default. */
+
+static uintptr_t g_lifted_lo, g_lifted_hi; /* lifted.dll: lifted code, thunks and the runtime they call */
+/* The protection fault guest_page_fault took last on this thread: exception code, access (0 read, 1 write) and
+ * address. valid is cleared when guest_fault uses it; a fault without it is an access violation of unknown kind. */
+static __declspec(thread) struct {
+    uint32_t code, rw, addr, valid;
+} g_host_fault;
+
+__declspec(noreturn) static void guest_page_fault_landing(lift_ctx *c) {
+    c->status = LM_S_OK;
+    c->tkind = LM_T_FAULT;
+    c->ta = c->eip;
+    c->tb = g_host_fault.addr;
+    c->steps--;
+    /* lift_exit's work, with the guest's x87 state already taken from the host fault (fx_valid). */
+    _mm_setcsr(c->host_mxcsr);
+    _xrstor64(c->host_fx, 1u);
+    c->in_trial = 0u;
+    c->bounce_len = 0u;
+    longjmp(c->jb, LIVE_JMP_STOP);
+}
+
+/* Vectored handler ahead of lift_rt.c's: a host fault of lifted code at a guest page whose guest protection
+ * forbids the access becomes a guest fault, as lift_rt.c's handler ends a thunk's #GP (same register and x87
+ * state recovery). Any other host fault goes on to lift_rt.c's handler. Not modelled: registers the generated
+ * code had not stored when its access faulted. */
+static LONG CALLBACK guest_page_fault(EXCEPTION_POINTERS *ep) {
+    lift_ctx *c = g_c;
+    const EXCEPTION_RECORD *er = ep->ExceptionRecord;
+    CONTEXT *hc = ep->ContextRecord;
+    const lift_thunk_desc *td = NULL;
+    DWORD code = er->ExceptionCode;
+    uint32_t i, pn, p, write;
+    if (c == NULL || !c->in_trial || er->NumberParameters < 2u
+        || (code != EXCEPTION_ACCESS_VIOLATION && code != STATUS_GUARD_PAGE_VIOLATION)
+        || er->ExceptionInformation[1] > 0xffffffffu) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    pn = (uint32_t)er->ExceptionInformation[1] >> 12;
+    p = g_pprot[pn];
+    write = er->ExceptionInformation[0] == 1u;
+    if (g_pstate[pn] != PG_COMMITTED
+        || (code == STATUS_GUARD_PAGE_VIOLATION ? (p & PAGE_GUARD) == 0u
+                                                : (p & PAGE_NOACCESS) == 0u && !(write && !prot_writable(p)))) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    for (i = 0u; i < c->n_thunks; ++i) {
+        if (hc->Rip - (DWORD64)(uintptr_t)c->thunks[i].code < c->thunks[i].size) {
+            td = &c->thunks[i];
+            break;
+        }
+    }
+    if (td == NULL && (hc->Rip < g_lifted_lo || hc->Rip >= g_lifted_hi)) {
+        return EXCEPTION_CONTINUE_SEARCH; /* the runner's own access, in a shim */
+    }
+    if (code == STATUS_GUARD_PAGE_VIOLATION) {
+        g_pprot[pn] = (uint16_t)(p & ~PAGE_GUARD); /* the host page has lost its guard too */
+    }
+    g_host_fault.code = code;
+    g_host_fault.rw = write;
+    g_host_fault.addr = (uint32_t)er->ExceptionInformation[1];
+    g_host_fault.valid = 1u;
+    if (td != NULL) {
+        if (td->flags & LIFT_TF_XMM) {
+            memcpy(&hc->Xmm6, c->save_xmm[0], 16u);
+            memcpy(&hc->Xmm7, c->save_xmm[1], 16u);
+        }
+        if (td->flags & LIFT_TF_RBX) {
+            hc->Rbx = c->save_gpr[0];
+        }
+        if (td->flags & LIFT_TF_RBP) {
+            hc->Rbp = c->save_gpr[1];
+        }
+        if (td->flags & LIFT_TF_RSI) {
+            hc->Rsi = c->save_gpr[2];
+        }
+        if (td->flags & LIFT_TF_RDI) {
+            hc->Rdi = c->save_gpr[3];
+        }
+    } else {
+        hc->Rsp = ((hc->Rsp - 512u) & ~(DWORD64)15) - 8u;
+    }
+    memcpy(c->fx, &hc->FltSave, LM_FX_SIZE);
+    lm_put32(c->fx + LM_FX_MXCSR, hc->MxCsr);
+    memcpy(c->fx + LM_FX_XMM, c->xmm, sizeof c->xmm);
+    c->fx_valid = 1u;
+    hc->FltSave.StatusWord = 0u;
+    hc->FltSave.ControlWord = 0x027fu;
+    hc->FltSave.MxCsr = c->host_mxcsr;
+    hc->MxCsr = c->host_mxcsr;
+    hc->EFlags &= ~0x500u; /* DF, TF */
+    hc->Rcx = (DWORD64)(uintptr_t)c;
+    hc->Rip = (DWORD64)(uintptr_t)guest_page_fault_landing;
+    return EXCEPTION_CONTINUE_EXECUTION;
+}
+
+/* Raises the fault that ended the trial (c->tkind == LM_T_FAULT) to the guest as Windows does: the exception
+ * record and context KiUserExceptionDispatcher gets go on the guest stack below the faulting ESP, and the fs:[0]
+ * handlers are called with them (seh_dispatch). 1: a handler continued execution, c is its context; 2: the run
+ * stopped; 0: not raised (not a fault, no room on the stack, or no handler took it), c as at the fault. Not
+ * modelled: the guest's other exceptions (divide error, breakpoint, x87 and SIMD exceptions; LM_T_EXC), the x87
+ * and SIMD state in the context (a handler that continues execution gets the state of the fault), and whether an
+ * access to an unmapped page was a read or a write (reported as a read). */
+static int guest_fault(lift_ctx *c) {
+    uint32_t esp = c->r[LM_ESP], frame = (esp - 0x380u) & ~15u;
+    uint32_t exc = frame, ctx = frame + 0x60u, dc = frame + 0x340u, eip = c->eip, ta = c->ta, tb = c->tb;
+    uint32_t code = EXCEPTION_ACCESS_VIOLATION, rw = 0u, r[8];
+    uint8_t flags[7] = {c->cf, c->pf, c->af, c->zf, c->sf, c->df, c->of};
+    uint8_t fx[LM_FX_SIZE], xmm[sizeof c->xmm];
+    int how;
+    if (c->status != LM_S_OK || c->tkind != LM_T_FAULT) {
+        return 0;
+    }
+    if (g_host_fault.valid) {
+        code = g_host_fault.code;
+        rw = g_host_fault.rw;
+        g_host_fault.valid = 0u;
+    }
+    if (frame - 12u < rd32(FS_BASE + 8u) || !guest_writable(frame - 12u, esp)) {
+        return 0;
+    }
+    memcpy(r, c->r, sizeof r);
+    memcpy(fx, c->fx, LM_FX_SIZE);
+    memcpy(xmm, c->xmm, sizeof xmm);
+    memset(GP(exc), 0, 80u);
+    wr32(exc + 0x00u, code);
+    wr32(exc + 0x0cu, ta);
+    wr32(exc + 0x10u, 2u);
+    wr32(exc + 0x14u, rw);
+    wr32(exc + 0x18u, tb);
+    ctx_save(ctx, c, ta, esp);
+    memset(GP(dc), 0, 16u);
+    if (g_log_exceptions) {
+        printf("exception %08x (%s %08x) at %08x (thread %lu)\n", code, rw ? "write" : "read", tb, ta, GetCurrentThreadId());
+    }
+    /* Back to the guest's x87 state and MXCSR, as lift_exit left them in c->fx (live_fp_enter's work). */
+    c->host_mxcsr = _mm_getcsr();
+    _fxsave64(c->host_fx);
+    c->fx_valid = 0u;
+    c->in_trial = 1u;
+    _mm_setcsr(lm_get32(c->fx + LM_FX_MXCSR));
+    _xrstor64(c->fx, 1u);
+    how = seh_dispatch(c, exc, ctx, dc, frame - 12u);
+    if (how == 1) {
+        return 2;
+    }
+    memcpy(c->fx, fx, LM_FX_SIZE);
+    memcpy(c->xmm, xmm, sizeof xmm);
+    if (how == 0) {
+        ctx_restore(c, ctx);
+        _mm_setcsr(lm_get32(c->fx + LM_FX_MXCSR));
+        _xrstor64(c->fx, 1u);
+        return 1;
+    }
+    /* No handler: Windows ends the process (the runner's threads have no top-level handler). */
+    memcpy(c->r, r, sizeof r);
+    c->eip = eip;
+    c->cf = flags[0], c->pf = flags[1], c->af = flags[2], c->zf = flags[3], c->sf = flags[4], c->df = flags[5], c->of = flags[6];
+    c->status = LM_S_OK;
+    c->tkind = LM_T_FAULT;
+    c->ta = ta;
+    c->tb = tb;
+    _mm_setcsr(c->host_mxcsr);
+    _xrstor64(c->host_fx, 1u);
+    c->in_trial = 0u;
+    c->fx_valid = 1u;
+    if (g_log_exceptions) {
+        printf("exception %08x at %08x: no handler took it\n", code, ta);
+    }
+    return 0;
+}
+
 /* One dispatch loop on the host stack. A shim may call guest_call, which runs a nested loop; the loops of a
  * thread form a chain. */
 typedef struct run_level {
@@ -4250,6 +4660,117 @@ typedef struct run_level {
 } run_level;
 static __declspec(thread) run_level *g_level;
 static int g_reenter_test; /* --selftest-reenter */
+
+/* --selftest-eh NAME: once, at the first call of the import NAME, real throw and fault paths of the image run
+ * through guest_call and must come back as their code says:
+ *   net_socket_send_seh (0x10c93c00) calls net_socket_send (0x10114740) in a try block with catch (...); send
+ *   (WS2_32 #19) fails offline (WSAENOTSOCK), net_socket_send throws CA::String (ThrowInfo 0x11923db4, destructor
+ *   0x100f1c80), the catch block (0x10c93c4a) sets the result to 0 and the function returns 0 with fs:[0] as it
+ *   was. The try block's registration is the top one when the throw is dispatched, the case that needs the
+ *   dispatcher's registrations (see SEH_NESTED). Then again with a second such call made at the first one's send,
+ *   so the inner throw is dispatched and caught while the outer call is pending in an enclosing loop.
+ *   The C runtime's pointer probe (0x116c223f) returns 1 when it can read the dword and 0 from its __except block
+ *   when the read faults: at a mapped address, at address 0 (unmapped), and at a page VirtualProtect made
+ *   PAGE_NOACCESS (a host fault, guest_page_fault), then 1 again once it is PAGE_READONLY. */
+static const char *g_eh_test_at;
+static volatile LONG g_eh_test_ran;
+static int g_eh_nest; /* the next send runs a nested net_socket_send_seh first */
+#define EH_SEND_SEH 0x10c93c00u
+#define EH_CATCH 0x10c93c4au
+#define EH_STRING_DTOR 0x100f1c80u
+#define EH_PROBE 0x116c223fu
+
+static int eh_check(int ok, const char *what) {
+    if (!ok) {
+        if (g_stop[0] == '\0') {
+            stop("exception self-test failed: %s", what);
+        }
+        return 1;
+    }
+    printf("exception self-test: %s\n", what);
+    return 0;
+}
+
+/* guest_call(entry, nargs, args) with ESP at scratch; 1 when it stopped or broke the calling convention. */
+static int eh_call(lift_ctx *c, uint32_t scratch, uint32_t entry, uint32_t nargs, const uint32_t *args) {
+    uint32_t keep[4] = {c->r[LM_EBX], c->r[LM_ESI], c->r[LM_EDI], c->r[LM_EBP]}, esp = c->r[LM_ESP];
+    uint32_t fs0 = rd32(FS_BASE);
+    run_level *level = g_level;
+    c->r[LM_ESP] = scratch;
+    if (guest_call(entry, nargs, args)) {
+        return 1;
+    }
+    c->r[LM_ESP] = esp;
+    if (eh_check(rd32(FS_BASE) == fs0, "fs:[0] is as it was after the call")
+        || eh_check(keep[0] == c->r[LM_EBX] && keep[1] == c->r[LM_ESI] && keep[2] == c->r[LM_EDI] && keep[3] == c->r[LM_EBP],
+                    "ebx, esi, edi and ebp are as they were after the call")) {
+        return 1;
+    }
+    return eh_check(g_level == level, "the call came back to the loop it was made from");
+}
+
+static int eh_send(lift_ctx *c, uint32_t scratch) {
+    uint32_t args[4] = {scratch + 0x40u, scratch + 0x44u, 4u, 0u};
+    wr32(scratch + 0x40u, 0xffffffffu); /* the socket: INVALID_SOCKET */
+    wr32(scratch + 0x44u, 0u);
+    return eh_call(c, scratch, EH_SEND_SEH, 4u, args) || eh_check(c->r[LM_EAX] == 0u, "net_socket_send_seh returned 0");
+}
+
+static int eh_probe(lift_ctx *c, uint32_t scratch, uint32_t addr, uint32_t want) {
+    char what[96];
+    snprintf(what, sizeof what, "the pointer probe of %08x returned %u", addr, want);
+    return eh_call(c, scratch, EH_PROBE, 1u, &addr) || eh_check(c->r[LM_EAX] == want, what);
+}
+
+static int eh_selftest(lift_ctx *c) {
+    uint32_t esp = c->r[LM_ESP], scratch = (esp - 0x400u) & ~15u, last_error = rd32(FS_BASE + TEB_LAST_ERROR);
+    uint32_t catch_fn = (uint32_t)find_fn(EH_CATCH), dtor_fn = (uint32_t)find_fn(EH_STRING_DTOR), catches, dtors;
+    uint32_t offers = g_seh_offers, page, vp[4];
+    int faults = g_guest_faults, bad;
+    printf("exception self-test at %08x (thread %lu)\n", rd32(esp), GetCurrentThreadId());
+    if (find_fn(EH_SEND_SEH) < 0 || find_fn(EH_PROBE) < 0 || (int)catch_fn < 0 || (int)dtor_fn < 0) {
+        stop("exception self-test: the vehicles are not lifted");
+        return 1;
+    }
+    catches = g_entered[catch_fn];
+    dtors = g_entered[dtor_fn];
+    if (eh_send(c, scratch) || eh_check(g_entered[catch_fn] == catches + 1u, "the catch block ran once")
+        || eh_check(g_entered[dtor_fn] > dtors, "the thrown CA::String was destroyed")
+        || eh_check(g_seh_offers > offers, "the throw went through the SEH handlers")) {
+        return 1;
+    }
+    g_eh_nest = 1;
+    if (eh_send(c, scratch) || eh_check(g_eh_nest == 0, "a second throw ran while the first call was pending")
+        || eh_check(g_entered[catch_fn] == catches + 3u, "both catch blocks ran")) {
+        return 1;
+    }
+    g_guest_faults = 1;
+    bad = eh_probe(c, scratch, LM_IMAGE_BASE, 1u) || eh_probe(c, scratch, 0u, 0u);
+    page = bad ? 0u : vm_alloc(0u, LM_PAGE, MEM_RESERVE | MEM_COMMIT);
+    if (!bad) {
+        vp[0] = page, vp[1] = LM_PAGE, vp[2] = PAGE_NOACCESS, vp[3] = scratch + 0x48u;
+        bad = eh_check(page != 0u && sh_VirtualProtect(c, vp) == 1u && rd32(scratch + 0x48u) == PAGE_READWRITE,
+                       "VirtualProtect made a page PAGE_NOACCESS")
+              || eh_probe(c, scratch, page + 0x10u, 0u);
+    }
+    if (!bad) {
+        vp[2] = PAGE_READONLY;
+        bad = eh_check(sh_VirtualProtect(c, vp) == 1u && rd32(scratch + 0x48u) == PAGE_NOACCESS,
+                       "VirtualProtect made it PAGE_READONLY")
+              || eh_probe(c, scratch, page + 0x10u, 1u);
+    }
+    g_guest_faults = faults;
+    if (page != 0u) {
+        vm_free(page, 0u, MEM_RELEASE);
+    }
+    if (bad) {
+        return 1;
+    }
+    wr32(FS_BASE + TEB_LAST_ERROR, last_error);
+    c->r[LM_ESP] = esp;
+    printf("exception self-test passed\n");
+    return 0;
+}
 
 /* Runs lifted code from c->eip until it returns to RET_SENTINEL (0) or something stops it (1). */
 static int run(uint32_t ceil) {
@@ -4275,8 +4796,13 @@ static int run(uint32_t ceil) {
         last_fn = -1;
     }
     if (jumped == LIVE_JMP_STOP) {
-        describe_stop(c);
-        goto done;
+        int raised = g_guest_faults ? guest_fault(c) : 0;
+        if (raised == 0) {
+            describe_stop(c);
+        }
+        if (raised != 1) {
+            goto done;
+        }
     }
     for (;;) {
         uint32_t eip = c->eip, k = (eip - IMPORT_BASE) / IMPORT_STEP;
@@ -4315,6 +4841,20 @@ static int run(uint32_t ceil) {
                     goto done;
                 }
                 c->eip = eip;
+            }
+            if (g_eh_test_at != NULL) {
+                if (g_eh_nest && strcmp(im->name, "#19") == 0 && _stricmp(im->dll, "WS2_32.dll") == 0) {
+                    g_eh_nest = 0;
+                    if (eh_send(c, (esp - 0x400u) & ~15u)) {
+                        goto done;
+                    }
+                    c->eip = eip;
+                } else if (strcmp(im->name, g_eh_test_at) == 0 && _InterlockedExchange(&g_eh_test_ran, 1) == 0) {
+                    if (eh_selftest(c)) {
+                        goto done;
+                    }
+                    c->eip = eip;
+                }
             }
             if (im->sh == NULL) {
                 int bytes = g_sig != NULL ? sig_bytes(im) : -1;
@@ -4494,7 +5034,8 @@ static uint32_t load_image(const char *path) {
     lift_set_env(g_c, MAIN_TEB, NULL, NULL, 0u);
     g_pstate = calloc(1u << 20, sizeof *g_pstate);
     g_pbase = calloc(1u << 20, sizeof *g_pbase);
-    if (g_pstate == NULL || g_pbase == NULL) {
+    g_pprot = calloc(1u << 20, sizeof *g_pprot);
+    if (g_pstate == NULL || g_pbase == NULL || g_pprot == NULL) {
         die("out of memory");
     }
     reserve_guest_space();
@@ -4510,6 +5051,19 @@ static uint32_t load_image(const char *path) {
     }
     fclose(f);
     return image_size;
+}
+
+/* The image's pages get the protection the Windows loader gives them (from the section's characteristics, the
+ * headers read-only); bind_imports and init_thread have written what the loader writes. */
+static void protect_image(void) {
+    static const uint16_t prot[8] = {PAGE_NOACCESS, PAGE_EXECUTE, PAGE_READONLY, PAGE_EXECUTE_READ,
+                                     PAGE_WRITECOPY, PAGE_EXECUTE_WRITECOPY, PAGE_WRITECOPY, PAGE_EXECUTE_WRITECOPY};
+    uint32_t nt = LM_IMAGE_BASE + rd32(LM_IMAGE_BASE + 0x3cu), sec = nt + 24u + (rd32(nt + 20u) & 0xffffu), i;
+    vm_protect(LM_IMAGE_BASE, LM_IMAGE_BASE + rd32(nt + 84u), PAGE_READONLY); /* SizeOfHeaders */
+    for (i = 0u; i < (rd32(nt + 6u) & 0xffffu); ++i) {
+        uint32_t va = LM_IMAGE_BASE + rd32(sec + 40u * i + 12u);
+        vm_protect(va, va + rd32(sec + 40u * i + 8u), prot[rd32(sec + 40u * i + 36u) >> 29]);
+    }
 }
 
 /* Data directory entry n of the PE32 optional header: address (VA) or 0. */
@@ -4914,6 +5468,14 @@ int main(int argc, char **argv) {
             load_signatures(argv[i + 1]);
         } else if (strcmp(argv[i], "--selftest-reenter") == 0) {
             g_reenter_test = atoi(argv[i + 1]); /* a nested guest call before every import call */
+        } else if (strcmp(argv[i], "--selftest-eh") == 0) {
+            g_eh_test_at = argv[i + 1]; /* import name: the exception self-test runs at its first call */
+        } else if (strcmp(argv[i], "--guest-faults") == 0) {
+            g_guest_faults = atoi(argv[i + 1]);
+        } else if (strcmp(argv[i], "--page-protections") == 0) {
+            g_page_prot = atoi(argv[i + 1]);
+        } else if (strcmp(argv[i], "--log-exceptions") == 0) {
+            g_log_exceptions = atoi(argv[i + 1]);
         } else if (strcmp(argv[i], "--allow-writes") == 0) {
             g_allow_writes = atoi(argv[i + 1]);
         } else if (strcmp(argv[i], "--profile") == 0) {
@@ -4952,6 +5514,21 @@ int main(int argc, char **argv) {
     g_core = live_core_get();
     g_main_ctx = g_c = lift_ctx_create();
     g_pt = g_c->pt;
+    {
+        HMODULE lifted = NULL;
+        const IMAGE_NT_HEADERS64 *nt;
+        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                (LPCWSTR)(uintptr_t)g_core->fns[0].fn, &lifted)) {
+            die("cannot find the lifted code's module");
+        }
+        nt = (const IMAGE_NT_HEADERS64 *)((const uint8_t *)lifted + ((const IMAGE_DOS_HEADER *)lifted)->e_lfanew);
+        g_lifted_lo = (uintptr_t)lifted;
+        g_lifted_hi = g_lifted_lo + nt->OptionalHeader.SizeOfImage;
+        /* Ahead of lift_rt.c's handler, which lift_ctx_create has added. */
+        if (AddVectoredExceptionHandler(1u, guest_page_fault) == NULL) {
+            die("cannot add the guest page fault handler");
+        }
+    }
     lift_set_thunks(g_c, g_core->thunks, g_core->n_thunks);
     load_image(image);
     g_cov_off = calloc(g_core->n_fns + 1u, sizeof *g_cov_off);
@@ -4976,6 +5553,9 @@ int main(int argc, char **argv) {
     g_cmdline_w = gdup(wide, i * (uint32_t)sizeof wide[0]);
     bind_imports();
     init_thread();
+    if (g_page_prot) {
+        protect_image();
+    }
     /* The launcher runs in the game directory; relative paths the engine opens are relative to it. */
     if (!SetCurrentDirectoryA(g_game_dir)) {
         die("cannot enter the game directory");
