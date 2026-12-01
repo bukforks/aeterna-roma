@@ -99,10 +99,9 @@
     {
       "id": "frontend_quit",
       "name": "the front end's Quit",
-      "shows": "the front end's Quit button is taken (probe 0x11049c35), its quit dialog is built (0x11211180), and the game ends itself as in the rung above",
+      "shows": "the front end's Quit button is taken (probe 0x11049c35, where 0x11049b70 goes on to build its quit dialog), and the game ends itself as in the rung above",
       "rule": [
         "REACHED:\\ guest\\ address\\ 11049c35,\\ first\\ at\\ ",
-        "REACHED:\\ guest\\ address\\ 11211180,\\ first\\ at\\ ",
         "\\[quit\\] PostQuitMessage\\(0\\) called from [0-9a-f]{8} ",
         "REACHED: entry_point returned \\d+$",
         "REACHED: DLL entry returned \\d+ for DLL_PROCESS_DETACH ",

@@ -53,9 +53,10 @@ RUNGS = (
      (r"^\*\*\*  TIME TO FIRST FRAME: \d+seconds$",), False),
     ("quit", "the game's own quit", "the game ends itself: it calls PostQuitMessage(0), entry_point returns, the game DLL "
      "gets DLL_PROCESS_DETACH and the process ends with code 0 or the guest's ExitProcess", QUIT, True),
-    ("frontend_quit", "the front end's Quit", "the front end's Quit button is taken (probe 0x11049c35), its quit dialog is "
-     "built (0x11211180), and the game ends itself as in the rung above",
-     (probe(0x11049C35), probe(0x11211180), *QUIT), True),
+    # 0x11049b70 builds the front end's quit dialog itself (quit_game_main in ui\Common UI\dialogue_box, 0x11049c51-
+    # 0x11049c8e) once past the probe; 0x11211180 (another builder of a quit dialog) is not needed on this path.
+    ("frontend_quit", "the front end's Quit", "the front end's Quit button is taken (probe 0x11049c35, where 0x11049b70 "
+     "goes on to build its quit dialog), and the game ends itself as in the rung above", (probe(0x11049C35), *QUIT), True),
     ("battle", "battle conflict", "a battle's conflict phase starts (probe 0x1018583f, milestones.py's battle rung)",
      (probe(0x1018583F),), False),
     ("battle_end", "battle over", "the battle script names the phase Complete (probe 0x102224d8 or 0x10222516)",

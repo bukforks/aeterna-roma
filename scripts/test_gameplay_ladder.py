@@ -63,9 +63,9 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(sorted(found), ["menu"])
 
     def test_the_front_end_s_quit_needs_its_probes(self) -> None:
-        self.assertNotIn("frontend_quit", gameplay_ladder.assess([self.log("a.txt", QUIT_LOG + hit(0x11049C35))]))
-        found = gameplay_ladder.assess([self.log("b.txt", QUIT_LOG + hit(0x11049C35) + hit(0x11211180))])
-        self.assertIn("frontend_quit", found)
+        self.assertNotIn("frontend_quit", gameplay_ladder.assess([self.log("a.txt", QUIT_LOG + hit(0x11211180))]))
+        self.assertNotIn("frontend_quit", gameplay_ladder.assess([self.log("b.txt", hit(0x11049C35))]), "and the quit")
+        self.assertIn("frontend_quit", gameplay_ladder.assess([self.log("c.txt", QUIT_LOG + hit(0x11049C35))]))
 
     def test_a_probe_line_after_guest_output(self) -> None:
         """As in the front-end run of 2026-12-01 02:09: the runner's line glued to the guest's unfinished one."""

@@ -182,6 +182,8 @@ class ImageTests(unittest.TestCase):
         self.assertEqual(text(0x11860068), b"button_quit")
         self.assertEqual((quit_test[0x11049C25].op_str, quit_test[0x11049C2F].mnemonic), ("0x100f28e0", "je"))
         self.assertIn(0x11049C35, quit_test)
+        self.assertEqual([text(int(quit_test[a].op_str, 16)) for a in (0x11049C51, 0x11049C8E)],
+                         [b"quit_game_main", b"ui\\Common UI\\dialogue_box"], "the front end's own quit dialog")
         self.assertIn(0x11211180, functions, "the quit dialog's builder is an inventory function")
         dialog = {ins.address: ins for ins in meta.build_meta(functions[0x11211180]).insns}
         self.assertEqual([text(int(dialog[a].op_str.split(", ")[1], 16)) for a in (0x112111A8, 0x112111B2, 0x112111B7)],
