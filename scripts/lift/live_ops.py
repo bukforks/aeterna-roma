@@ -1,17 +1,17 @@
-"""Atomic forms of LOCK-prefixed instructions / XCHG with memory, plus live-only VEX/AVX2 helpers.
+"""Atomic forms of LOCK-prefixed instructions / XCHG with memory, and the inline leaves.
 
 The trial tier (ops/arith.py, ops/logic.py, ops/move.py) stays untouched because its file hashes key the verified
 ledger (`scripts/test_lift_ledger.py`): `atomic()` swaps wrapped/extra handlers into `ops.REGISTRY` while the live
 build lifts in process.
 
-The C helpers are `live_lock_*` and `live_v*` in port/lifted_live/live_rt.c.
+The C helpers are `live_lock_*` in port/lifted_live/live_rt.c. VEX-encoded and x87 environment instructions keep the
+trial tier's forms (ops/thunks.py), which the ledger and selftest_e2e.py verify.
 """
 from __future__ import annotations
 
 import contextlib
 
 import capstone
-from capstone import x86_const as X
 
 import ops
 from image import IMAGE_BASE, load_image
@@ -20,14 +20,6 @@ from ops.base import GPR, OP_IMM, OP_MEM, OP_REG, XMM, Unsupported, ea, rd, reg_
 from ops.thunks import lift_thunk
 
 PREFIXES = frozenset({0xF0, 0xF2, 0xF3, 0x2E, 0x36, 0x3E, 0x26, 0x64, 0x65, 0x66, 0x67})
-
-
-def _vreg(reg: int) -> int:
-    if X.X86_REG_XMM0 <= reg <= X.X86_REG_XMM7:
-        return reg - X.X86_REG_XMM0
-    if X.X86_REG_YMM0 <= reg <= X.X86_REG_YMM7:
-        return reg - X.X86_REG_YMM0
-    raise Unsupported("vector register >= 8")
 
 
 def _xadd(e, i):
@@ -65,69 +57,6 @@ def _xchg(e, i):
         mem, reg = reg, mem
     e.decl(f"uint32_t x = live_lock_xchg{sz(mem.size)}(c, {ea(i, mem)}, {reg_rd(reg.reg)});")
     e.line(reg_wr(reg.reg, "x"))
-
-
-def _vpxor(e, i):
-    dst, a, b = i.ops
-    if b.type == OP_MEM:
-        e.line(f"live_vpxor_m(c, {_vreg(dst.reg)}u, {_vreg(a.reg)}u, {ea(i, b)}, {dst.size}u);")
-    else:
-        e.line(f"live_vpxor(c, {_vreg(dst.reg)}u, {_vreg(a.reg)}u, {_vreg(b.reg)}u, {dst.size}u);")
-
-
-def _vpcmpeq(elem_bytes: int):
-    def handler(e, i):
-        dst, a, b = i.ops
-        if b.type == OP_MEM:
-            e.line(f"live_vpcmpeq(c, {_vreg(dst.reg)}u, {_vreg(a.reg)}u, 0u, {ea(i, b)}, 1, {elem_bytes}u, {dst.size}u);")
-        else:
-            e.line(f"live_vpcmpeq(c, {_vreg(dst.reg)}u, {_vreg(a.reg)}u, {_vreg(b.reg)}u, 0u, 0, {elem_bytes}u, {dst.size}u);")
-    return handler
-
-
-def _vpmovmskb(e, i):
-    dst, src = i.ops
-    e.line(reg_wr(dst.reg, f"live_vpmovmskb(c, {_vreg(src.reg)}u, {src.size}u)"))
-
-
-def _vzeroupper(e, i):
-    e.line("live_vzeroupper(c);")
-
-
-def _vpermq(e, i):
-    dst, src, imm = i.ops
-    if src.type == OP_MEM:
-        e.line(f"live_vpermq(c, {_vreg(dst.reg)}u, 0u, {ea(i, src)}, 1, 0x{imm.imm & 0xff:02x}u);")
-    else:
-        e.line(f"live_vpermq(c, {_vreg(dst.reg)}u, {_vreg(src.reg)}u, 0u, 0, 0x{imm.imm & 0xff:02x}u);")
-
-
-def _vpshufd(e, i):
-    dst, src, imm = i.ops
-    if src.type == OP_MEM:
-        e.line(f"live_vpshufd(c, {_vreg(dst.reg)}u, 0u, {ea(i, src)}, 1, 0x{imm.imm & 0xff:02x}u, {dst.size}u);")
-    else:
-        e.line(f"live_vpshufd(c, {_vreg(dst.reg)}u, {_vreg(src.reg)}u, 0u, 0, 0x{imm.imm & 0xff:02x}u, {dst.size}u);")
-
-
-def _vmovdqu(e, i):
-    dst, src = i.ops
-    if dst.type == OP_MEM and src.type == OP_REG:
-        e.line(f"live_vmovdqu_store(c, {ea(i, dst)}, {_vreg(src.reg)}u, {dst.size}u);")
-    elif dst.type == OP_REG and src.type == OP_MEM:
-        e.line(f"live_vmovdqu_load(c, {_vreg(dst.reg)}u, {ea(i, src)}, {dst.size}u);")
-    elif dst.type == OP_REG and src.type == OP_REG:
-        e.line(f"live_vmovdqu_rr(c, {_vreg(dst.reg)}u, {_vreg(src.reg)}u, {dst.size}u);")
-    else:
-        raise Unsupported("vmovdqu operands")
-
-
-def _fnstenv(e, i):
-    e.line(f"live_x87_fnstenv(c, {ea(i, i.ops[0])});")
-
-
-def _fldenv(e, i):
-    e.line(f"live_x87_fldenv(c, {ea(i, i.ops[0])});")
 
 
 def _inline_1011fe30(e, i):
@@ -169,19 +98,6 @@ NATIVE = frozenset({0x1156A650, 0x1018CE70})
 
 LOCKED = {"xadd": _xadd, "inc": _unary("inc"), "dec": _unary("dec"), "or": _logic("or"), "and": _logic("and"),
           "cmpxchg": _cmpxchg}
-VEX_OPS = {
-    "vpxor": _vpxor,
-    "vpcmpeqb": _vpcmpeq(1),
-    "vpcmpeqw": _vpcmpeq(2),
-    "vpmovmskb": _vpmovmskb,
-    "vzeroupper": _vzeroupper,
-    "vpermq": _vpermq,
-    "vpshufd": _vpshufd,
-    "vmovdqu": _vmovdqu,
-    "fnstenv": _fnstenv,
-    "fstenv": _fnstenv,
-    "fldenv": _fldenv,
-}
 
 
 def _is_xmm(o) -> bool:
@@ -395,12 +311,11 @@ def _wrap(mnem: str, plain):
 
 @contextlib.contextmanager
 def atomic():
-    """While active, lift_function emits atomic, inline leaf, and live-only VEX/AVX2 helpers."""
-    keys = (*LOCKED, "xchg", "call", *VEX_OPS)
+    """While active, lift_function emits the atomic forms and the inline leaves."""
+    keys = (*LOCKED, "xchg", "call")
     saved = {mnem: ops.REGISTRY.get(mnem) for mnem in keys}
-    for mnem in (*LOCKED, "xchg", "call"):
+    for mnem in keys:
         ops.REGISTRY[mnem] = _wrap(mnem, saved[mnem])
-    ops.REGISTRY.update(VEX_OPS)
     try:
         yield
     finally:
@@ -427,7 +342,7 @@ def scan(functions) -> tuple[list[int], list[str]]:
                     hit = True
                     if name not in LOCKED:
                         unhandled.append(f"{addr:08x} {mnem} {operands}")
-                elif (name == "xchg" and "[" in operands) or name in VEX_OPS or (
+                elif (name == "xchg" and "[" in operands) or (
                     0x112A0000 <= fn.addr <= 0x112F0000
                     and name == "call"
                     and operands.startswith("0x")

@@ -41,11 +41,12 @@ live-gaps  ties a live run's coverage (live.exe --cov-out; build_live.py --run w
     python scripts/lift/live_verify.py live-gaps [--cov generated/lifted/live/live_cov.txt] [--top 40] [--probe]
 
 A hot function that build_live.py lifts with live_ops.atomic() forms (LOCK-prefixed
-instructions, XCHG with memory, VEX, calls to the inlined leafs) is checked without
-them, as the trial tier lifts those instructions: the atomic and VEX forms call
-live_rt.c helpers that assume the live build's contiguous guest memory, and an
-inlined call is no call event, which the trial model stubs. Its row says so
-(`form` no-atomic).
+instructions, XCHG with memory, calls to the inlined leafs) is checked without
+them, as the trial tier lifts those instructions: the atomic forms call live_rt.c
+helpers that assume the live build's contiguous guest memory, and an inlined call
+is no call event, which the trial model stubs. Its row says so (`form` no-atomic).
+VEX-encoded and x87 environment instructions have no live form: the live build
+lifts them as the trial tier does.
 """
 from __future__ import annotations
 

@@ -4,11 +4,13 @@
 
 port/lifted_live/live_rt.c is the code the live build adds to lift_rt.c, and neither ledger runs it
 (docs/lifted_tier.md, "Not covered by either ledger"): the LOCK-prefixed read-modify-writes live_ops.py emits
-(live_lock_*), the VEX/AVX2 helpers (live_v*), lift_leave's real transfer, lift_stub_insn on the host,
-live_access_fault, and, in live_ops.py itself, the inline leaves (INLINE_LEAFS) that replace four calls. The
-differential program port/lifted_live/test_live_rt.c compares each with what it replaces (its header says how):
-the host's own instruction, the AVX2 instruction, the MXCSR and x87 control word, the host's CPUID / RDTSC /
-RDTSCP / XGETBV, the page rule, and the lifted callee entered through its call and left through its ret.
+(live_lock_*), lift_leave's real transfer (live_jump), lift_stub_insn on the host, the page rules
+(live_access_fault, live_env_access_fault) and, in live_ops.py itself, the inline leaves (INLINE_LEAFS) that
+replace four calls. The differential program port/lifted_live/test_live_rt.c compares each with what it replaces
+(its header says how): the host's own instruction, the MXCSR and the x87 control and status words where the runner
+resumes and the registers the jump buffer holds (the CRT's longjmp as the control), the host's CPUID / RDTSC /
+RDTSCP / XGETBV, the page rules on the runner's pages, and the lifted callee entered through its call and left
+through its ret.
 
 The inline leaves need the game image (their callees are lifted from it, lifter.lift_function, the form the ledger
 verified) and are skipped under --quick and without the image. Then the check proves it can fail: each mutant
@@ -42,18 +44,22 @@ MUTANTS = (
     ("lock", "CMPXCHG's flags from the subtraction the other way round",
      "(void)lift_sub##bits(c, acc, old);", "(void)lift_sub##bits(c, old, acc);"),
     ("lock", "OR's flags from the value before the OR", "(S)src) | src);", "(S)src));"),
-    ("vex", "a VEX.128 write leaves bits 255:128", "memset(live_ymm_hi[r], 0, 16u);", "(void)0;"),
-    ("vex", "VPSHUFD's high lane from the low lane's dwords",
-     "dst[base + k] = src[base + ((imm >> (2u * k)) & 3u)];", "dst[base + k] = src[(imm >> (2u * k)) & 3u];"),
-    ("leave", "lift_leave leaves the MXCSR setjmp saved", "jb->MxCsr = _mm_getcsr();", "(void)jb->MxCsr;"),
+    ("leave", "lift_leave transfers with the CRT's longjmp, whose FNCLEX clears the x87 exception flags",
+     "((live_jump_fn)(void *)live_jump)(c->jb, LIVE_JMP_TRANSFER);", "longjmp(c->jb, LIVE_JMP_TRANSFER);"),
+    ("leave", "live_jump does not restore XMM15", "0xf3, 0x44, 0x0f, 0x6f, 0xb9, 0xf0, 0x00, 0x00, 0x00,",
+     "0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,"),
     ("stub", "CPUID's EBX from EDX", "c->r[LM_EBX] = (uint32_t)r[1];", "c->r[LM_EBX] = (uint32_t)r[3];"),
     ("fault", "a straddling access faults at its first byte", "*fault_addr = last & ~(LM_PAGE - 1u);",
      "*fault_addr = addr;"),
+    ("fault", "an x87 environment image faults where the trial model has no page",
+     "return live_access_fault(env, addr, len, fault_addr);", "return lm_access_fault(env, addr, len, fault_addr);"),
+    ("fault", "an x87 environment image straddling into an unmapped page faults at that page's first byte",
+     "*fault_addr = last;", "*fault_addr = last & ~(LM_PAGE - 1u);"),
 )
 # A mutant of the generated snippets: each leaf's result goes to EDX instead of EAX.
 LEAF_MUTANT = ("leaf", "the snippets write EDX where the callee writes EAX", "c->r[LM_EAX] = ", "c->r[LM_EDX] = ")
 
-PART_LINE = re.compile(r"^(lock|vex|leave|stub|fault|leafs)\s+(.*)$")
+PART_LINE = re.compile(r"^(lock|leave|stub|fault|leafs)\s+(.*)$")
 TOTAL = re.compile(r"^test_live_rt: (\d+) cases, (\d+) mismatches$")
 
 

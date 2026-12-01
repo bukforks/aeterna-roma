@@ -10,17 +10,19 @@
  *        flags. Compared: the register the code scripts/lift/live_ops.py emits writes (XADD's and XCHG's register
  *        operand, CMPXCHG's accumulator), the operand's cache line, CF PF AF ZF SF OF. The operand stays inside one
  *        cache line (a split lock can trap). Edge values pairwise, then random ones.
- * vex    live_vpxor(_m), live_vpcmpeq, live_vpmovmskb, live_vpermq, live_vpshufd, live_vmovdqu_{load,store,rr} and
- *        live_vzeroupper against the AVX2 instructions (intrinsics) on random registers and memory, 128 and 256 bits;
- *        a VEX.128 instruction zeroes bits 255:128 of its destination. Memory operands may straddle two guest pages
- *        that are not adjacent in host memory. Skipped without AVX2.
- * leave  lift_leave: the MXCSR and x87 control word in force when control leaves a function are in force where the
- *        runner resumes (longjmp would reload the ones setjmp saved).
+ * leave  lift_leave: the MXCSR, the x87 control word and the x87 status word (exception flags, condition codes,
+ *        TOP) in force when control leaves a function are in force where the runner resumes (longjmp would reload
+ *        the MXCSR and control word setjmp saved and clear the exception flags); and, from a jump buffer filled by
+ *        hand with random values, where it lands (RIP) the registers are the buffer's (RBX RBP RSI RDI R12-R15
+ *        XMM6-XMM15, RSP) and EAX the transfer value, as after the CRT's longjmp, which is run the same way as the
+ *        positive control.
  * stub   lift_stub_insn: CPUID (leaves 0, 1 and 7.0), RDTSC, RDTSCP and XGETBV write the registers the instructions
  *        write, with what the host gives on the same processor; any other kind raises the trap exception.
  * fault  live_access_fault through lift_r8/16/32 and lift_w32: an access inside mapped pages does not fault, one that
  *        straddles into an unmapped page faults at that page's first byte and writes nothing, one inside an
- *        unmapped page faults at its address.
+ *        unmapped page faults at its address. live_env_access_fault through lift_mptr_env (an x87 environment
+ *        image): the same on mapped pages, also outside the trial model's ranges, except that one straddling into
+ *        an unmapped page faults at its last byte (lm_env_access_fault's rule).
  * leafs  each live_ops.INLINE_LEAFS snippet against the lifted callee entered through the call (return address
  *        pushed) and left through its ret, on the same registers, flags and memory: EAX..EDI, the flags image, the
  *        data pages and the stack at and above the final ESP, and that the callee returned to the pushed address.
@@ -64,8 +66,11 @@ extern const uint32_t live_rt_leaf_count;
 
 #define FL_MASK 0xd501u /* lift_flags_pack: SF ZF AF PF CF in bits 15, 14, 12, 10, 8, OF in bit 0 */
 #define DATA_PAGE 0x20000u /* guest page numbers the tests map */
-#define VEX_PAGE 0x20010u
 #define FAULT_PAGE 0x20020u
+/* Above the trial model's arena (LM_ARENA_HI): the page of the menu run's stack where FNSTENV at 116b89e7 stored
+ * its image (ESP 6fffc84c, EBP-20h 6fffc854), which the model's page rule faulted. */
+#define LIVE_STACK_PAGE 0x6fffcu
+#define ENV_IMAGE 28u /* bytes of a 32-bit protected-mode FNSTENV/FLDENV image */
 #define LEAF_PAGE 0x20030u
 #define STACK_PAGE 0x20040u
 #define UNMAPPED 0x30000000u
@@ -301,217 +306,163 @@ static void test_lock(lift_ctx *c, uint32_t cases) {
     }
 }
 
-/* ---- vex -------------------------------------------------------------------------------------------------------- */
-
-#define PERMQ(i) case i: return _mm256_permute4x64_epi64(v, i);
-#define SHUF256(i) case i: return _mm256_shuffle_epi32(v, i);
-#define SHUF128(i) case i: return _mm_shuffle_epi32(v, i);
-#define R4(X, b) X(b) X(b + 1) X(b + 2) X(b + 3)
-#define R16(X, b) R4(X, b) R4(X, b + 4) R4(X, b + 8) R4(X, b + 12)
-#define R64(X, b) R16(X, b) R16(X, b + 16) R16(X, b + 32) R16(X, b + 48)
-#define R256(X) R64(X, 0) R64(X, 64) R64(X, 128) R64(X, 192)
-
-static __m256i ref_permq(__m256i v, uint32_t imm) {
-    switch (imm) { R256(PERMQ) }
-    return v;
-}
-static __m256i ref_shuf256(__m256i v, uint32_t imm) {
-    switch (imm) { R256(SHUF256) }
-    return v;
-}
-static __m128i ref_shuf128(__m128i v, uint32_t imm) {
-    switch (imm) { R256(SHUF128) }
-    return v;
-}
-
-/* What a VEX.128 instruction leaves in the whole register: its result, bits 255:128 zeroed. */
-static __m256i vex128(__m128i x) {
-    return _mm256_zextsi128_si256(x);
-}
-
-static uint32_t vex_addr(uint32_t size) { /* inside VEX_PAGE, or straddling into the next guest page */
-    return (VEX_PAGE << 12) + (rnd() & 1u ? LM_PAGE - (rnd() % size) - 1u : rnd() % (LM_PAGE - size));
-}
-
-static void vex_read(lift_ctx *c, uint32_t addr, uint8_t *out, uint32_t n) {
-    uint32_t k;
-    for (k = 0u; k < n; ++k) {
-        out[k] = c->pt[(addr + k) >> 12][(addr + k) & (LM_PAGE - 1u)];
-    }
-}
-
-static int vex_compare(lift_ctx *c, const __m256i *reg, const char *what, uint32_t size) {
-    uint8_t got[32];
-    uint32_t r;
-    for (r = 0u; r < 8u; ++r) {
-        uint32_t scratch = (VEX_PAGE << 12) + 2u * LM_PAGE - 64u; /* second page, clear of the operands */
-        live_vmovdqu_store(c, scratch, r, 32u);
-        vex_read(c, scratch, got, 32u);
-        if (memcmp(got, &reg[r], 32u) != 0 || memcmp(c->xmm[r], &reg[r], 16u) != 0) {
-            return fail("vex %s (%u bytes): ymm%u differs from the instruction's", what, size, r);
-        }
-    }
-    return 1;
-}
-
-static void test_vex(lift_ctx *c, uint32_t cases) {
-    __m256i reg[8];
-    uint32_t n, r, k;
-    uint64_t failed = g_failed, before = g_cases;
-    int cpu[4];
-    __cpuidex(cpu, 7, 0);
-    if (((cpu[1] >> 5) & 1) == 0 || (_xgetbv(0) & 6u) != 6u) {
-        printf("vex     SKIPPED: the host has no AVX2 the OS has enabled\n");
-        return;
-    }
-    map_pages(c, VEX_PAGE, 2u, 0);
-    fill_page(c, VEX_PAGE);
-    fill_page(c, VEX_PAGE + 1u);
-    for (r = 0u; r < 8u; ++r) { /* full registers from memory */
-        uint32_t a = vex_addr(32u);
-        uint8_t bytes[32];
-        live_vmovdqu_load(c, r, a, 32u);
-        vex_read(c, a, bytes, 32u);
-        reg[r] = _mm256_loadu_si256((const __m256i *)bytes);
-    }
-    for (n = 0u; n < cases; ++n) {
-        uint32_t d = rnd() & 7u, a = rnd() & 7u, b = rnd() & 7u, size = rnd() & 1u ? 32u : 16u, imm = rnd() & 0xffu;
-        uint32_t kind = rnd() % 11u, addr = vex_addr(size);
-        uint8_t bytes[32];
-        __m256i m;
-        const char *what = "";
-        vex_read(c, addr, bytes, 32u);
-        m = size == 32u ? _mm256_loadu_si256((const __m256i *)bytes) : vex128(_mm_loadu_si128((const __m128i *)bytes));
-        ++g_cases;
-        switch (kind) {
-        case 0u:
-            what = "vpxor";
-            live_vpxor(c, d, a, b, size);
-            reg[d] = size == 32u ? _mm256_xor_si256(reg[a], reg[b])
-                                 : vex128(_mm_xor_si128(_mm256_castsi256_si128(reg[a]), _mm256_castsi256_si128(reg[b])));
-            break;
-        case 1u:
-            what = "vpxor m";
-            live_vpxor_m(c, d, a, addr, size);
-            reg[d] = size == 32u ? _mm256_xor_si256(reg[a], m)
-                                 : vex128(_mm_xor_si128(_mm256_castsi256_si128(reg[a]), _mm256_castsi256_si128(m)));
-            break;
-        case 2u:
-        case 3u: {
-            uint32_t elem = kind == 2u ? 1u : 2u;
-            int is_mem = (int)(rnd() & 1u);
-            __m256i y;
-            __m128i x, xa;
-            what = elem == 1u ? "vpcmpeqb" : "vpcmpeqw";
-            if (rnd() & 1u) { /* the comparand: ymm a with a few bytes changed, so that lanes are equal and not */
-                uint8_t alike[32];
-                uint32_t flips = rnd() % 4u;
-                memcpy(alike, &reg[a], 32u);
-                while (flips-- != 0u) {
-                    alike[rnd() % 32u] ^= (uint8_t)(1u + rnd() % 255u);
-                }
-                if (is_mem) {
-                    for (k = 0u; k < size; ++k) {
-                        c->pt[(addr + k) >> 12][(addr + k) & (LM_PAGE - 1u)] = alike[k];
-                    }
-                    m = size == 32u ? _mm256_loadu_si256((const __m256i *)alike) : vex128(_mm_loadu_si128((const __m128i *)alike));
-                } else if (b != a) {
-                    uint32_t scratch = (VEX_PAGE << 12) + 2u * LM_PAGE - 64u;
-                    memcpy(c->pt[VEX_PAGE + 1u] + LM_PAGE - 64u, alike, 32u);
-                    live_vmovdqu_load(c, b, scratch, 32u);
-                    reg[b] = _mm256_loadu_si256((const __m256i *)alike);
-                }
-            }
-            y = is_mem ? m : reg[b];
-            x = _mm256_castsi256_si128(y);
-            xa = _mm256_castsi256_si128(reg[a]);
-            live_vpcmpeq(c, d, a, b, addr, is_mem, elem, size);
-            if (size == 32u) {
-                reg[d] = elem == 1u ? _mm256_cmpeq_epi8(reg[a], y) : _mm256_cmpeq_epi16(reg[a], y);
-            } else {
-                reg[d] = vex128(elem == 1u ? _mm_cmpeq_epi8(xa, x) : _mm_cmpeq_epi16(xa, x));
-            }
-            break;
-        }
-        case 4u: {
-            uint32_t got = live_vpmovmskb(c, a, size);
-            uint32_t want = size == 32u ? (uint32_t)_mm256_movemask_epi8(reg[a])
-                                        : (uint32_t)_mm_movemask_epi8(_mm256_castsi256_si128(reg[a]));
-            if (got != want) {
-                fail("vex vpmovmskb (%u bytes) ymm%u: %08x, the instruction gives %08x", size, a, got, want);
-            }
-            continue;
-        }
-        case 5u:
-            what = "vzeroupper";
-            live_vzeroupper(c);
-            for (r = 0u; r < 8u; ++r) {
-                reg[r] = vex128(_mm256_castsi256_si128(reg[r]));
-            }
-            break;
-        case 6u: {
-            int is_mem = (int)(rnd() & 1u);
-            uint8_t full[32];
-            uint32_t a32 = vex_addr(32u);
-            vex_read(c, a32, full, 32u);
-            what = "vpermq";
-            live_vpermq(c, d, a, a32, is_mem, imm);
-            reg[d] = ref_permq(is_mem ? _mm256_loadu_si256((const __m256i *)full) : reg[a], imm);
-            break;
-        }
-        case 7u: {
-            int is_mem = (int)(rnd() & 1u);
-            __m256i y = is_mem ? m : reg[a];
-            what = "vpshufd";
-            live_vpshufd(c, d, a, addr, is_mem, imm, size);
-            reg[d] = size == 32u ? ref_shuf256(y, imm) : vex128(ref_shuf128(_mm256_castsi256_si128(y), imm));
-            break;
-        }
-        case 8u: {
-            uint8_t got[32], want[32];
-            what = "vmovdqu store";
-            live_vmovdqu_store(c, addr, a, size);
-            vex_read(c, addr, got, size);
-            memcpy(want, &reg[a], 32u);
-            if (memcmp(got, want, size) != 0) {
-                fail("vex vmovdqu store (%u bytes) ymm%u at %08x: memory differs from the instruction's", size, a, addr);
-            }
-            continue;
-        }
-        case 9u:
-            what = "vmovdqu load";
-            live_vmovdqu_load(c, d, addr, size);
-            reg[d] = m;
-            break;
-        default:
-            what = "vmovdqu rr";
-            live_vmovdqu_rr(c, d, a, size);
-            reg[d] = size == 32u ? reg[a] : vex128(_mm256_castsi256_si128(reg[a]));
-            break;
-        }
-        if (!vex_compare(c, reg, what, size)) {
-            /* resynchronise: the next cases compare against the helper's registers again */
-            for (k = 0u; k < 8u; ++k) {
-                uint8_t got[32];
-                live_vmovdqu_store(c, (VEX_PAGE << 12) + 2u * LM_PAGE - 64u, k, 32u);
-                vex_read(c, (VEX_PAGE << 12) + 2u * LM_PAGE - 64u, got, 32u);
-                reg[k] = _mm256_loadu_si256((const __m256i *)got);
-            }
-        }
-    }
-    _mm256_zeroupper();
-    printf("vex     live_v*: %llu cases, %llu mismatches\n", (unsigned long long)(g_cases - before),
-           (unsigned long long)(g_failed - failed));
-}
-
 /* ---- leave ------------------------------------------------------------------------------------------------------ */
 
 LIFT_THUNK(t_fnstcw) = {0xd9, 0x39, 0xc3}; /* fnstcw [rcx]; ret */
 LIFT_THUNK(t_fldcw) = {0xd9, 0x29, 0xc3};  /* fldcw [rcx]; ret */
+LIFT_THUNK(t_fnstsw) = {0xdd, 0x39, 0xc3}; /* fnstsw [rcx]; ret */
+LIFT_THUNK(t_x87_reset) = {0xdb, 0xe3, 0xd9, 0x29, 0xc3}; /* fninit; fldcw [rcx]; ret */
+
+/* x87 code that leaves a status word, stored to [rcx] (fnstsw [rcx]; ret) just before the transfer. */
+LIFT_THUNK(t_x87_inexact) = {0xdb, 0xe2, 0xd9, 0xe8, 0xd9, 0xe8, 0xde, 0xc1, 0xd9, 0xe8, 0xde, 0xc1, 0xd9, 0xe8, 0xde,
+                             0xf1, 0xdd, 0xd8, 0xdd, 0x39, 0xc3}; /* fnclex; 1 / (1 + 1 + 1): PE; fstp st(0) */
+LIFT_THUNK(t_x87_less) = {0xdb, 0xe2, 0xd9, 0xe8, 0xd9, 0xee, 0xde, 0xd9, 0xdd, 0x39, 0xc3};  /* fld1; fldz; fcompp: C0 */
+LIFT_THUNK(t_x87_equal) = {0xdb, 0xe2, 0xd9, 0xee, 0xd9, 0xee, 0xde, 0xd9, 0xdd, 0x39, 0xc3}; /* fldz; fldz; fcompp: C3 */
+LIFT_THUNK(t_x87_pushed) = {0xdb, 0xe2, 0xd9, 0xe8, 0xdd, 0x39, 0xc3};                         /* fld1: TOP 7 */
+LIFT_THUNK(t_x87_both) = {0xdb, 0xe2, 0xd9, 0xe8, 0xd9, 0xe8, 0xde, 0xc1, 0xd9, 0xe8, 0xde, 0xf1, 0xd9, 0xee, 0xd8,
+                          0xd1, 0xdd, 0x39, 0xc3}; /* 1 / 2 exact, fldz, fcom st(1): C0, TOP 6 */
+
+/* Where a hand-made jump buffer lands: k_land_* with three addresses put in between (land_code) store the registers
+ * the jump loaded into g_landed, then the CRT's longjmp goes back to g_host_jb. RSP is the buffer's (g_land_stack). */
+typedef struct regs_snap {
+    uint64_t gpr[8]; /* RBX RBP RSI RDI R12 R13 R14 R15 */
+    uint64_t rsp, rax;
+    uint8_t xmm[10][16]; /* XMM6..XMM15 */
+} regs_snap;
+_Static_assert(offsetof(regs_snap, rsp) == 0x40 && offsetof(regs_snap, rax) == 0x48 && offsetof(regs_snap, xmm) == 0x50,
+               "k_land_body's offsets");
+static const uint8_t k_land_head[] = {
+    0x49, 0x89, 0xc3, /* mov r11, rax */
+    0x48, 0xb8,       /* mov rax, &g_landed */
+};
+static const uint8_t k_land_body[] = {
+    0x48, 0x89, 0x18,                                     /* mov [rax], rbx */
+    0x48, 0x89, 0x68, 0x08,                               /* mov [rax+08h], rbp */
+    0x48, 0x89, 0x70, 0x10,                               /* mov [rax+10h], rsi */
+    0x48, 0x89, 0x78, 0x18,                               /* mov [rax+18h], rdi */
+    0x4c, 0x89, 0x60, 0x20,                               /* mov [rax+20h], r12 */
+    0x4c, 0x89, 0x68, 0x28,                               /* mov [rax+28h], r13 */
+    0x4c, 0x89, 0x70, 0x30,                               /* mov [rax+30h], r14 */
+    0x4c, 0x89, 0x78, 0x38,                               /* mov [rax+38h], r15 */
+    0x48, 0x89, 0x60, 0x40,                               /* mov [rax+40h], rsp */
+    0x4c, 0x89, 0x58, 0x48,                               /* mov [rax+48h], r11 */
+    0xf3, 0x0f, 0x7f, 0xb0, 0x50, 0x00, 0x00, 0x00,       /* movdqu [rax+50h], xmm6 */
+    0xf3, 0x0f, 0x7f, 0xb8, 0x60, 0x00, 0x00, 0x00,       /* movdqu [rax+60h], xmm7 */
+    0xf3, 0x44, 0x0f, 0x7f, 0x80, 0x70, 0x00, 0x00, 0x00, /* movdqu [rax+70h], xmm8 */
+    0xf3, 0x44, 0x0f, 0x7f, 0x88, 0x80, 0x00, 0x00, 0x00, /* movdqu [rax+80h], xmm9 */
+    0xf3, 0x44, 0x0f, 0x7f, 0x90, 0x90, 0x00, 0x00, 0x00, /* movdqu [rax+90h], xmm10 */
+    0xf3, 0x44, 0x0f, 0x7f, 0x98, 0xa0, 0x00, 0x00, 0x00, /* movdqu [rax+0a0h], xmm11 */
+    0xf3, 0x44, 0x0f, 0x7f, 0xa0, 0xb0, 0x00, 0x00, 0x00, /* movdqu [rax+0b0h], xmm12 */
+    0xf3, 0x44, 0x0f, 0x7f, 0xa8, 0xc0, 0x00, 0x00, 0x00, /* movdqu [rax+0c0h], xmm13 */
+    0xf3, 0x44, 0x0f, 0x7f, 0xb0, 0xd0, 0x00, 0x00, 0x00, /* movdqu [rax+0d0h], xmm14 */
+    0xf3, 0x44, 0x0f, 0x7f, 0xb8, 0xe0, 0x00, 0x00, 0x00, /* movdqu [rax+0e0h], xmm15 */
+    0x48, 0xb9,                                           /* mov rcx, &g_host_jb */
+};
+static const uint8_t k_land_call[] = {
+    0xba, 0x01, 0x00, 0x00, 0x00, /* mov edx, 1 */
+    0x48, 0xb8,                   /* mov rax, longjmp */
+};
+static const uint8_t k_land_tail[] = {
+    0x48, 0x83, 0xe4, 0xf0, /* and rsp, -16 */
+    0x48, 0x83, 0xec, 0x20, /* sub rsp, 20h */
+    0xff, 0xd0,             /* call rax */
+    0xcc,                   /* int3 */
+};
+static regs_snap g_landed;
+static jmp_buf g_host_jb;
+static __declspec(align(16)) uint8_t g_land_stack[8192];
+
+static uint8_t *put(uint8_t *p, const void *src, size_t n) {
+    memcpy(p, src, n);
+    return p + n;
+}
+
+static void *land_code(void) {
+    uint8_t *start = g_code + 2048u, *p = start; /* lock_thunk writes the start of g_code */
+    uint64_t landed = (uint64_t)(uintptr_t)&g_landed, host = (uint64_t)(uintptr_t)&g_host_jb;
+    uint64_t jump = (uint64_t)(uintptr_t)&longjmp;
+    p = put(p, k_land_head, sizeof k_land_head);
+    p = put(p, &landed, 8u);
+    p = put(p, k_land_body, sizeof k_land_body);
+    p = put(p, &host, 8u);
+    p = put(p, k_land_call, sizeof k_land_call);
+    p = put(p, &jump, 8u);
+    put(p, k_land_tail, sizeof k_land_tail);
+    FlushInstructionCache(GetCurrentProcess(), start, 1024u);
+    return start;
+}
+
+static uint64_t rnd64(void) {
+    uint64_t hi = rnd();
+    return (hi << 32) | rnd();
+}
+
+/* c->jb filled by hand (random registers, RIP at the landing code), left through the CRT's longjmp (crt) or
+ * lift_leave: 1 when the registers where it lands are the buffer's. */
+static int leave_regs(lift_ctx *c, int crt, char *why, size_t n) {
+    static const char *const k_names[8] = {"rbx", "rbp", "rsi", "rdi", "r12", "r13", "r14", "r15"};
+    _JUMP_BUFFER *jb = (_JUMP_BUFFER *)c->jb;
+    static _JUMP_BUFFER want;
+    volatile uint16_t fcw = 0u;
+    uint64_t gpr[8];
+    uint32_t k;
+    memset(jb, 0, sizeof *jb);
+    jb->Rbx = rnd64(), jb->Rbp = rnd64(), jb->Rsi = rnd64(), jb->Rdi = rnd64();
+    jb->R12 = rnd64(), jb->R13 = rnd64(), jb->R14 = rnd64(), jb->R15 = rnd64();
+    for (k = 0u; k < 40u; ++k) {
+        uint32_t v = rnd();
+        memcpy((uint8_t *)&jb->Xmm6 + 4u * k, &v, 4u);
+    }
+    jb->Rsp = (uint64_t)(uintptr_t)(g_land_stack + sizeof g_land_stack - 64u);
+    jb->Rip = (uint64_t)(uintptr_t)land_code();
+    jb->MxCsr = _mm_getcsr();
+    LIFT_TX(t_fnstcw)((void *)&fcw);
+    jb->FpCsr = fcw;
+    memcpy(&want, jb, sizeof want);
+    memset(&g_landed, 0, sizeof g_landed);
+    c->eip = 0x10001000u;
+    if (setjmp(g_host_jb) == 0) {
+        ((_JUMP_BUFFER *)g_host_jb)->Frame = 0u;
+        if (crt) {
+            longjmp(c->jb, LIVE_JMP_TRANSFER);
+        }
+        lift_leave(c);
+    }
+    gpr[0] = want.Rbx, gpr[1] = want.Rbp, gpr[2] = want.Rsi, gpr[3] = want.Rdi;
+    gpr[4] = want.R12, gpr[5] = want.R13, gpr[6] = want.R14, gpr[7] = want.R15;
+    for (k = 0u; k < 8u; ++k) {
+        if (g_landed.gpr[k] != gpr[k]) {
+            snprintf(why, n, "%s %016llx, the buffer's %016llx", k_names[k], g_landed.gpr[k], gpr[k]);
+            return 0;
+        }
+    }
+    if (g_landed.rsp != want.Rsp || g_landed.rax != LIVE_JMP_TRANSFER) {
+        snprintf(why, n, "rsp %016llx rax %llx, the buffer's rsp %016llx and %d", g_landed.rsp, g_landed.rax,
+                 want.Rsp, LIVE_JMP_TRANSFER);
+        return 0;
+    }
+    if (memcmp(g_landed.xmm, &want.Xmm6, sizeof g_landed.xmm) != 0) {
+        for (k = 0u; k < 10u && memcmp(g_landed.xmm[k], (const uint8_t *)&want.Xmm6 + 16u * k, 16u) == 0; ++k) {
+        }
+        snprintf(why, n, "xmm%u differs from the buffer's", k + 6u);
+        return 0;
+    }
+    return 1;
+}
 
 static void test_leave(lift_ctx *c) {
     static const uint32_t k_mxcsr[] = {0x1f80u, 0x3f80u, 0x5f80u, 0x7f80u, 0x9fc0u, 0x9f80u}; /* exceptions masked */
     static const uint16_t k_fcw[] = {0x027fu, 0x037fu, 0x067fu, 0x0a7fu, 0x0e7fu, 0x007fu};
+    static const struct {
+        const unsigned char *code;
+        const char *what;
+    } k_x87[] = {
+        {t_x87_inexact, "an inexact FDIV (PE)"},
+        {t_x87_less, "FCOMPP of 0 and 1 (C0)"},
+        {t_x87_equal, "FCOMPP of 0 and 0 (C3)"},
+        {t_x87_pushed, "one value pushed (TOP 7)"},
+        {t_x87_both, "FCOM of 0 and 1 over two values (C0, TOP 6)"},
+    };
     uint64_t failed = g_failed, before = g_cases;
     uint32_t i;
     for (i = 0u; i < sizeof k_mxcsr / sizeof k_mxcsr[0]; ++i) {
@@ -531,6 +482,30 @@ static void test_leave(lift_ctx *c) {
         if ((got_mxcsr & ~0x3fu) != k_mxcsr[i] || got_fcw != fcw) {
             fail("leave: MXCSR %08x and FCW %04x before lift_leave, %08x and %04x after it", k_mxcsr[i], fcw,
                  got_mxcsr, got_fcw);
+        }
+    }
+    for (i = 0u; i < sizeof k_x87 / sizeof k_x87[0]; ++i) {
+        volatile uint16_t sw_before = 0u, sw_after = 0u, host_fcw = 0x027fu;
+        c->eip = 0x10001000u;
+        if (setjmp(c->jb) == 0) {
+            ((_JUMP_BUFFER *)c->jb)->Frame = 0u;
+            LIFT_TX(k_x87[i].code)((void *)&sw_before);
+            lift_leave(c);
+        }
+        LIFT_TX(t_fnstsw)((void *)&sw_after);
+        LIFT_TX(t_x87_reset)((void *)&host_fcw);
+        ++g_cases;
+        if (sw_after != sw_before) {
+            fail("leave: x87 status word %04x after %s before lift_leave, %04x after it", sw_before, k_x87[i].what,
+                 sw_after);
+        }
+    }
+    for (i = 0u; i < 2u; ++i) { /* the CRT's longjmp, the control, then lift_leave */
+        char why[160];
+        ++g_cases;
+        if (!leave_regs(c, i == 0u, why, sizeof why)) {
+            fail(i == 0u ? "harness: after the CRT's longjmp: %s (this test cannot judge lift_leave)"
+                         : "leave: where lift_leave lands: %s", why);
         }
     }
     printf("leave   lift_leave: %llu cases, %llu mismatches\n", (unsigned long long)(g_cases - before),
@@ -622,6 +597,7 @@ static int try_access(lift_ctx *c, uint32_t kind, uint32_t addr, uint32_t *at) {
         case 1u: (void)lift_r8(c, addr); break;
         case 2u: (void)lift_r16(c, addr); break;
         case 4u: (void)lift_r32(c, addr); break;
+        case ENV_IMAGE: (void)lift_mptr_env(c, addr, ENV_IMAGE); break;
         default: lift_w32(c, addr, 0x11223344u); break;
         }
         return 0;
@@ -632,7 +608,7 @@ static int try_access(lift_ctx *c, uint32_t kind, uint32_t addr, uint32_t *at) {
 
 static void test_fault(lift_ctx *c) {
     static const struct {
-        uint32_t kind, addr; /* kind 1, 2, 4: read of that size; 0: a 4-byte write */
+        uint32_t kind, addr; /* kind 1, 2, 4: read of that size; 0: a 4-byte write; ENV_IMAGE: lift_mptr_env */
         int faults;
         uint32_t at;
     } k_cases[] = {
@@ -643,10 +619,16 @@ static void test_fault(lift_ctx *c) {
         {1u, ((FAULT_PAGE + 1u) << 12) + 4u, 1, ((FAULT_PAGE + 1u) << 12) + 4u},
         {0u, (FAULT_PAGE << 12) + 0xffdu, 1, (FAULT_PAGE + 1u) << 12},
         {0u, ((FAULT_PAGE + 1u) << 12) - 4u, 0, 0u},
+        {ENV_IMAGE, (FAULT_PAGE << 12) + 0xfe4u, 0, 0u},
+        {ENV_IMAGE, (FAULT_PAGE << 12) + 0xff0u, 1, (FAULT_PAGE << 12) + 0xff0u + ENV_IMAGE - 1u},
+        {ENV_IMAGE, ((FAULT_PAGE + 1u) << 12) + 0x10u, 1, ((FAULT_PAGE + 1u) << 12) + 0x10u},
+        {ENV_IMAGE, (LIVE_STACK_PAGE << 12) + 0x854u, 0, 0u},
+        {4u, (LIVE_STACK_PAGE << 12) + 0x84cu, 0, 0u},
     };
     uint64_t failed = g_failed, before = g_cases;
     uint32_t i;
     map_pages(c, FAULT_PAGE, 1u, 0); /* FAULT_PAGE + 1 stays unmapped */
+    map_pages(c, LIVE_STACK_PAGE, 1u, 0);
     for (i = 0u; i < sizeof k_cases / sizeof k_cases[0]; ++i) {
         uint8_t before_bytes[8];
         uint32_t at = 0u;
@@ -656,14 +638,16 @@ static void test_fault(lift_ctx *c) {
         got = try_access(c, k_cases[i].kind, k_cases[i].addr, &at);
         ++g_cases;
         if (got != k_cases[i].faults || (got && at != k_cases[i].at)) {
-            fail("fault: %s of %u bytes at %08x: %s %08x, expected %s %08x", k_cases[i].kind ? "read" : "write",
+            fail("fault: %s of %u bytes at %08x: %s %08x, expected %s %08x",
+                 k_cases[i].kind == ENV_IMAGE ? "x87 environment image" : k_cases[i].kind ? "read" : "write",
                  k_cases[i].kind ? k_cases[i].kind : 4u, k_cases[i].addr, got ? "fault at" : "no fault", at,
                  k_cases[i].faults ? "a fault at" : "no fault", k_cases[i].at);
         } else if (got && memcmp(before_bytes, c->pt[FAULT_PAGE] + LM_PAGE - 8u, 8u) != 0) {
             fail("fault: the faulting write at %08x changed the mapped page", k_cases[i].addr);
         }
     }
-    printf("fault   live_access_fault: %llu cases, %llu mismatches\n", (unsigned long long)(g_cases - before),
+    printf("fault   live_access_fault, live_env_access_fault: %llu cases, %llu mismatches\n",
+           (unsigned long long)(g_cases - before),
            (unsigned long long)(g_failed - failed));
 }
 
@@ -813,7 +797,6 @@ int main(int argc, char **argv) {
         return 2;
     }
     test_lock(c, cases);
-    test_vex(c, cases * 4u);
     test_leave(c);
     test_stub(c);
     test_fault(c);
