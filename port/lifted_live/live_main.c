@@ -136,6 +136,7 @@ static char g_stop_after_what[192];
 /* Each Present's QueryPerformanceCounter, by frame (the first FRAME_STAMPS frames): [fps] lines and report(). */
 #define FRAME_STAMPS (1u << 18)
 static LONG64 g_frame_qpc[FRAME_STAMPS];
+static RECT g_client_first; /* the game window's client area at the first Present */
 
 typedef struct shot_req {
     uint64_t frame;
@@ -4851,6 +4852,9 @@ static int run(uint32_t ceil) {
                 QueryPerformanceCounter(&now);
                 if ((uint64_t)n <= FRAME_STAMPS) {
                     g_frame_qpc[n - 1] = now.QuadPart;
+                    if (n == 1 && g_main_hwnd != NULL) {
+                        GetClientRect(g_main_hwnd, &g_client_first);
+                    }
                     if (n % 50 == 0) {
                         fps_line((uint64_t)n);
                     }
@@ -5373,6 +5377,12 @@ static void report(int stopped) {
     printf("frames presented:             %llu, %llu of them answered DXGI_STATUS_OCCLUDED (the window's content not "
            "visible)\n", (unsigned long long)g_present_count, (unsigned long long)g_present_occluded);
     report_frame_times();
+    if (g_client_first.right > 0) {
+        RECT now = {0, 0, 0, 0};
+        if (g_main_hwnd != NULL) GetClientRect(g_main_hwnd, &now);
+        printf("client area:                  %ldx%ld at the first Present, %ldx%ld at the end\n", g_client_first.right,
+               g_client_first.bottom, now.right, now.bottom);
+    }
     printf("guest heap:                   %llu allocations, %llu bytes live\n", (unsigned long long)g_heap_allocs,
            (unsigned long long)g_heap_live);
     printf("guest virtual memory:         %llu MiB reserved, %llu MiB committed\n", (unsigned long long)(g_vm_reserved >> 8),

@@ -215,6 +215,36 @@ class RunnerOutputTest(unittest.TestCase):
         self.assertIn("worker_track(g_c, 0);", worker)
 
 
+class CompatLayerTest(unittest.TestCase):
+    """run_log.launcher_line with the registry replaced: the layer a path has, or none."""
+
+    def test_the_launcher_line_shows_the_layer_of_the_path(self):
+        values = {r"X:\with\live.exe": "~ HIGHDPIAWARE"}
+        opened = []
+
+        @contextlib.contextmanager
+        def open_key(hive, path):
+            opened.append(path)
+            yield hive
+
+        def query(key, name):
+            if key == run_log.winreg.HKEY_CURRENT_USER and name in values:
+                return values[name], 1
+            raise FileNotFoundError(name)
+
+        with mock.patch.object(run_log.winreg, "OpenKey", open_key), mock.patch.object(run_log.winreg, "QueryValueEx", query), \
+                mock.patch.dict(os.environ):
+            os.environ.pop("__COMPAT_LAYER", None)
+            self.assertEqual(run_log.launcher_line(Path(r"X:\with\live.exe"), {"A": "1", "B": "2"}),
+                             r"launcher: compatibility layer of X:\with\live.exe: HKCU AppCompatFlags\Layers: ~ HIGHDPIAWARE; "
+                             "2 environment variables handed on (Windows adds __COMPAT_LAYER to them)")
+            self.assertEqual(run_log.launcher_line(Path(r"X:\without\live.exe"), {"A": "1"}),
+                             r"launcher: compatibility layer of X:\without\live.exe: none; 1 environment variables handed on")
+            os.environ["__COMPAT_LAYER"] = "HighDpiAware"
+            self.assertIn("inherited __COMPAT_LAYER=HighDpiAware", run_log.launcher_line(Path(r"X:\without\live.exe")))
+        self.assertEqual(set(opened), {run_log.LAYERS})
+
+
 class LockWaitOptionTest(unittest.TestCase):
     """--lock-wait: build_live.py and gate.py hand the limit to the locks and exit 3 when it passes."""
 
@@ -881,6 +911,8 @@ class RunOutputsTest(unittest.TestCase):
         self.assertEqual(fresh["lifted_dll_sha256"], hashlib.sha256(b"MZ lifted").hexdigest())
         self.assertEqual(fresh["command"], "python scripts/lift/build_live.py --run --max-rounds 5 -- --max-frames 1")
         self.assertNotIn("archive", fresh)
+        self.assertIsNone(fresh["client_area"])  # the log has no client area line
+        self.assertEqual(fresh["compat_layer"], self.build_live.run_log.compat_layer(self.out / "live.exe") or "none")
 
     def test_record_writes_the_committed_status_and_keeps_the_log(self):
         recorded = self.tmp / "recorded_status.json"

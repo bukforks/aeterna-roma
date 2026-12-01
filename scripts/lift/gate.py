@@ -40,7 +40,8 @@ failed:
               exit code is not the verdict: the step fails when a rung of the committed milestone ladder is no
               longer reached.
 
-start-up warns when live.exe runs under a Windows compatibility layer (see compat_layer). start-up and run need the
+start-up says first when live.exe runs under a Windows compatibility layer (run_log.compat_layer): its result is then
+not comparable on that path. start-up and run need the
 game image and the built tier and are skipped, visibly, without them; openssl reads the game's files and is skipped
 under --quick and without them; fast-rt needs neither and is skipped the same way in a checkout that has no such
 header. start-up and run each hold the machine's
@@ -62,6 +63,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_fast_rt  # noqa: E402
 import live_lock  # noqa: E402
 import milestones  # noqa: E402
+import run_log  # noqa: E402
 from image import GENERATED, IMAGE_PATH, ROOT  # noqa: E402
 
 LIFT = Path(__file__).resolve().parent
@@ -124,38 +126,25 @@ def step_sync() -> tuple[bool, str]:
     return ok, text.splitlines()[-1] if ok else "\n".join(line for line in text.splitlines() if not line.startswith(("same", "note", "    info")))[-3000:]
 
 
-def compat_layer(exe: Path) -> str:
-    """The application-compatibility layer Windows gives exe: a value named by its path under the AppCompatFlags
-    Layers keys, or an inherited __COMPAT_LAYER. Windows puts it in the process environment as __COMPAT_LAYER,
-    which the GetEnvironmentStringsW shim hands the guest: one variable more than the original's process has."""
-    import os
-    import winreg
-    found = [f"inherited __COMPAT_LAYER={os.environ['__COMPAT_LAYER']}"] if os.environ.get("__COMPAT_LAYER") else []
-    for hive, name in ((winreg.HKEY_CURRENT_USER, "HKCU"), (winreg.HKEY_LOCAL_MACHINE, "HKLM")):
-        try:
-            with winreg.OpenKey(hive, r"Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers") as key:
-                found.append(f"{name} AppCompatFlags\\Layers: {winreg.QueryValueEx(key, str(exe))[0]}")
-        except OSError:
-            pass
-    return "; ".join(found)
-
-
+compat_layer = run_log.compat_layer  # moved to run_log.py: every launcher prints it (run_log.launcher_line)
 FRESH_STARTUP = GENERATED / "live" / "verify_init.json"  # compare_orig.py's result of this gate's run (--record: also committed)
 LOCK_WAIT: list = [None]  # --lock-wait: seconds the slot is waited for (None: no limit)
 
 
 def step_startup(record: bool) -> tuple[bool, str]:
     FRESH_STARTUP.unlink(missing_ok=True)  # a result an earlier run left is not this run's
+    layer = compat_layer(GENERATED / "live" / "live.exe")
     with live_lock.acquire("gate.py start-up", timeout=LOCK_WAIT[0]):  # compare_orig.py runs in this slot; a wait is shown here
         ok, text = command(str(LIFT / "compare_orig.py"), *(["--record"] if record else []))
-    layer = compat_layer(GENERATED / "live" / "live.exe")
-    note = (f"\nWARNING: live.exe runs with a compatibility layer ({layer}). Its environment then has __COMPAT_LAYER, "
-            "which the guest's CRT copies like any variable: the lifted start-up makes one HeapAlloc (from 0x116ab77b) "
-            "more than the original's. Not a code difference; a renamed copy of live.exe has no layer.") if layer else ""
+    # With a layer the guest's environment has __COMPAT_LAYER, which its CRT copies like any variable: the lifted
+    # start-up makes one HeapAlloc (from 0x116ab77b) more than the original's. Not a code difference.
+    head = (f"NOT COMPARABLE on this path: live.exe runs with a compatibility layer ({layer}), so the lifted start-up "
+            "has one environment variable (and one HeapAlloc, from 0x116ab77b) more than the original's; a renamed copy "
+            "of live.exe has no layer. The comparison:\n") if layer else ""
     if not ok:
-        return False, text[-3000:] + note
+        return False, head + text[-3000:]
     ok, text = milestones.startup_check(ROOT, FRESH_STARTUP)
-    return ok, text + note
+    return ok, head + text
 
 
 def step_run(record: bool) -> tuple[bool, str]:

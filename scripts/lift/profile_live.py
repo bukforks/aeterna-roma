@@ -242,6 +242,7 @@ def main(argv=None) -> int:
     if not (OUT / "profile").exists():  # start from the preferences the build's own runs use
         shutil.copytree(root / "generated" / "lifted" / "live" / "profile", OUT / "profile")
     with live_lock.acquire("live.exe (profile_live.py)"):
+        print(run_log.launcher_line(RUN / "live.exe"), flush=True)
         try:
             run_log.run(command, OUT / "last_run.txt", timeout=args.seconds, times=OUT / "line_times.tsv",
                         started=lambda proc: print(run_log.allow_foreground(proc.pid), flush=True))

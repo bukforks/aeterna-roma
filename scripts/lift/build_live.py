@@ -23,8 +23,10 @@ Output in generated/lifted/live/ (git-ignored):
     image.bin                the mapped image the runner loads
     last_run.txt             output of the last run, written as it comes (run_log.py)
     line_times.tsv           each line of it with the milliseconds since the start (scripts/lift/fps_report.py)
-    status.json              the last run's status: counts, REACHED lines, the log's and binaries' sha256, the command
-                             (the committed port/lifted_live/status.json is written only with --record)
+    status.json              the last run's status: counts, REACHED lines, the log's and binaries' sha256, the command,
+                             the client area and live.exe's compatibility layer (run_log.compat_layer; the launcher
+                             prints it before the run) (the committed port/lifted_live/status.json is written only
+                             with --record)
 
 The inventory's lifted sources are reused while core/.lift_stamp says the tools that wrote them are this checkout's
 (LIFT_SOURCES, the capstone version, the image and the inventory rows read); otherwise, and with --relift, they are
@@ -543,6 +545,7 @@ def run_live(extra_args, lock_wait: float | None = None) -> tuple[int, str]:
     beside it has each line's time (fps_report.py). live.exe is passed this launcher's right to take the foreground
     window, when it has one (run_log.allow_foreground)."""
     with live_lock.acquire("live.exe (build_live.py --run)", timeout=lock_wait):
+        print(run_log.launcher_line(OUT / "live.exe"), flush=True)
         code, out, err = run_log.run([OUT / "live.exe", "--image", OUT / "image.bin", "--game-dir", IMAGE_PATH.parent,
                                       "--profile", OUT / "profile", *extra_args], OUT / "last_run.txt",
                                      started=lambda proc: print(run_log.allow_foreground(proc.pid), flush=True),
@@ -580,6 +583,9 @@ def write_status(text: str, run: dict, record: bool = False, archive: Path = run
     for key, pattern in COUNTERS.items():
         hit = re.search(pattern, text, re.M)
         status[key] = int(hit.group(1)) if hit else None
+    client = re.search(r"^client area:\s+(\d+x\d+) at the first Present", text, re.M)
+    status["client_area"] = client.group(1) if client else None
+    status["compat_layer"] = run_log.compat_layer(OUT / "live.exe") or "none"
     status.update(run)
     if record:
         folder = run_archive.keep(OUT / "last_run.txt", archive, ROOT, f"run: {run['command']}\nrecorded by: the same command",

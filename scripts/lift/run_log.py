@@ -15,16 +15,46 @@ the command was started, "out" or "err", and the line (scripts/lift/profile_live
 
 allow_foreground(pid) passes this launcher's right to take the foreground window on to a process it started
 (AllowSetForegroundWindow), and says whether Windows let it: see port/lifted_live/live_input.c, THE WINDOW IN FRONT.
+
+compat_layer(exe) and launcher_line(exe) say which Windows compatibility layer a run of exe gets (launchers print the
+line before each run).
 """
 from __future__ import annotations
 
 import ctypes
+import os
 import subprocess
 import threading
 import time
+import winreg
 from pathlib import Path
 
 JOIN_SECONDS = 30  # after the command ends: a child of it that keeps the pipes open is not waited for longer
+LAYERS = r"Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers"
+
+
+def compat_layer(exe: Path) -> str:
+    """The application-compatibility layer Windows gives exe: a value named by its path under the AppCompatFlags
+    Layers keys, or an inherited __COMPAT_LAYER ("" when none). Windows puts it in the process environment as
+    __COMPAT_LAYER, which the GetEnvironmentStringsW shim hands the guest: one variable more than the original's
+    process has, and the client area of a DPI-aware run (HIGHDPIAWARE) is not the scaled one. Only read here."""
+    found = [f"inherited __COMPAT_LAYER={os.environ['__COMPAT_LAYER']}"] if os.environ.get("__COMPAT_LAYER") else []
+    for hive, name in ((winreg.HKEY_CURRENT_USER, "HKCU"), (winreg.HKEY_LOCAL_MACHINE, "HKLM")):
+        try:
+            with winreg.OpenKey(hive, LAYERS) as key:
+                found.append(f"{name} AppCompatFlags\\Layers: {winreg.QueryValueEx(key, str(exe))[0]}")
+        except OSError:
+            pass
+    return "; ".join(found)
+
+
+def launcher_line(exe: Path, env: dict | None = None) -> str:
+    """What a launcher prints before it starts exe: its compatibility layer and how many environment variables it
+    hands on (env, or this process's)."""
+    layer = compat_layer(exe)
+    count = len(os.environ if env is None else env)
+    return (f"launcher: compatibility layer of {exe}: {layer or 'none'}; {count} environment variables handed on"
+            + (" (Windows adds __COMPAT_LAYER to them)" if layer and "inherited" not in layer else ""))
 
 
 def kill_tree(proc: subprocess.Popen) -> None:

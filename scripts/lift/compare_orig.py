@@ -491,6 +491,7 @@ def main() -> int:
     for name in ("orig.trace", "orig.mem", "orig.heap", "orig.env", "orig.valloc", "lifted.trace", "lifted.mem", "lifted.heap"):
         (OUT / name).unlink(missing_ok=True)
     slot = live_lock.acquire("orig32.exe, then live.exe (compare_orig.py)")  # released at exit if not before
+    print(run_log.launcher_line(orig32) + "\n" + run_log.launcher_line(OUT / "live.exe"), flush=True)
     started = time.perf_counter()
     ref = subprocess.run([str(orig32), str(game_dir), str(OUT / "orig")], capture_output=True, text=True, errors="replace", timeout=600)
     print((ref.stdout + ref.stderr).strip())
