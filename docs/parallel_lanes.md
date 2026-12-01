@@ -123,9 +123,10 @@ Every tool named here is in `scripts/lift/`; each one's docstring has the detail
       --stop-after 1018583f+10 --input "on:TIME TO FIRST FRAME;250:click:1920,2118@3840x2160;
       300:click:...;...;1500:click:1920,2118@3840x2160"` (a click every 50 frames from frame 300, on
       the loading screen's bar). The click is given for a 3840x2160 client and scaled to the real
-      one. The run the ladder is recorded from (5387eae, a layered path, client 3840x2160) reached
-      the conflict-phase probe `0x1018583f` at 308.9 s; no battle run has been made since the
-      bridge stopped exclusive full-screen.
+      one. The gate's `run` step makes this run. The run the ladder is recorded from is named in
+      `port\lifted_live\milestones.json`: its `run` block gives the commit, client area,
+      compatibility layer and arguments, the `battle` rung's evidence the time the conflict-phase
+      probe `0x1018583f` was first reached.
     - `--stall S` ends a run that prints nothing for S seconds and dumps its guest threads to
       `generated\lifted\live\stall_dump.txt`.
 
