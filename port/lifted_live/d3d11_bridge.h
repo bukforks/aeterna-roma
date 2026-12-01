@@ -152,4 +152,11 @@ uint32_t d3d11_bridge_live_maps(void);
  * also a "[display]" line on stdout (d3d11_bridge.c, above b11_swap_desc_in). */
 uint32_t d3d11_bridge_display_refusals(void);
 
+/* What ID3D11DeviceContext::Map and Unmap copied between the guest's shadows and the host's mappings since the
+ * start, as pairs of (copies, bytes): [0..1] Map filling a shadow from the host mapping, [2..3] Unmap copying a
+ * whole shadow back, [4..5] Unmap copying back only the pages written since the last one (d3d11_bridge.c, above
+ * B11_WATCH_MIN). live.exe's report gives them for the --import-times window. */
+#define D3D11_BRIDGE_COPY_STATS 6u
+void d3d11_bridge_copy_stats(uint64_t out[D3D11_BRIDGE_COPY_STATS]);
+
 #endif /* ROME2_D3D11_BRIDGE_H */

@@ -8,7 +8,9 @@
  * call: every guest thread leaves at its next import call, the report (counts, imports called, probe hits) is printed
  * and the exit code is 0. --stop-after does the same S seconds after a probe address is first executed or the game
  * first logs a line holding a text (INP_STOP_USAGE). The instruction budget (--max-insns, 0 for none) ends it with a
- * STOP line and exit code 1.
+ * STOP line and exit code 1. --import-times F times every import call from the F-th Present on and adds that
+ * window's frames, instructions by thread, import times and Direct3D copies to the report (window_start).
+ * --stop-file PATH ends the run as --max-seconds does once PATH exists (stop_file_thread).
  *
  * Loads the mapped game image into a flat 4 GiB guest address space, binds
  * every import slot to a host implementation (shim) where one exists, and
@@ -2038,26 +2040,48 @@ static void write_teb(uint32_t teb, uint32_t stack_top, uint32_t stack_size, uin
 #define WORKERS_MAX 1024u
 static SRWLOCK g_workers_lock = SRWLOCK_INIT;
 static lift_ctx *g_workers[WORKERS_MAX];
+static DWORD g_worker_tid[WORKERS_MAX];      /* each one's host thread id ("[thread]" lines) */
+static uint32_t g_worker_start[WORKERS_MAX]; /* and the guest thread's start address */
 static uint32_t g_nworkers;
 static uint64_t g_workers_ended;
+static void window_worker_ended(const lift_ctx *c, DWORD tid, uint32_t start);
 
 static void worker_track(lift_ctx *c, int running) {
     uint32_t k;
     AcquireSRWLockExclusive(&g_workers_lock);
     if (running) {
         if (g_nworkers < WORKERS_MAX) {
+            g_worker_tid[g_nworkers] = GetCurrentThreadId();
+            g_worker_start[g_nworkers] = 0u;
             g_workers[g_nworkers++] = c;
         }
     } else {
         for (k = 0u; k < g_nworkers && g_workers[k] != c; ++k) {
         }
         if (k < g_nworkers) {
-            g_workers[k] = g_workers[--g_nworkers];
+            window_worker_ended(c, g_worker_tid[k], g_worker_start[k]);
+            --g_nworkers;
+            g_workers[k] = g_workers[g_nworkers];
+            g_worker_tid[k] = g_worker_tid[g_nworkers];
+            g_worker_start[k] = g_worker_start[g_nworkers];
         }
         _InterlockedExchangeAdd64(&g_other_steps, (LONG64)c->steps);
         ++g_workers_ended;
     }
     ReleaseSRWLockExclusive(&g_workers_lock);
+}
+
+/* The running worker c runs the guest thread that starts at start: a "[thread]" line, and report_window's name. */
+static void worker_named(lift_ctx *c, uint32_t start) {
+    uint32_t k;
+    AcquireSRWLockExclusive(&g_workers_lock);
+    for (k = 0u; k < g_nworkers; ++k) {
+        if (g_workers[k] == c) {
+            g_worker_start[k] = start;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_workers_lock);
+    printf("[thread] host thread %lu runs guest thread %08x\n", GetCurrentThreadId(), start);
 }
 
 static DWORD WINAPI worker_thread_proc(LPVOID raw) {
@@ -2068,6 +2092,7 @@ static DWORD WINAPI worker_thread_proc(LPVOID raw) {
 
     g_c = live_ctx_create_worker(g_pt);
     worker_track(g_c, 1);
+    worker_named(g_c, p->start);
     lift_set_image(g_c, GP(LM_IMAGE_BASE), g_image_size);
     lift_set_thunks(g_c, g_core->thunks, g_core->n_thunks);
     lift_set_env(g_c, p->teb, NULL, NULL, 0u);
@@ -4770,6 +4795,143 @@ static int eh_selftest(lift_ctx *c) {
     return 0;
 }
 
+/* --import-times F: the window from the F-th Present to the report. In it, every import call is timed with
+ * QueryPerformanceCounter before and after its shim (a shim that runs guest code, DispatchMessageW calling the window
+ * procedure among them, includes that code; a shim that leaves by longjmp is not counted; a shim that takes g_lock
+ * includes the wait for it), by import, on the main thread and on the others. report() prints the window's frames,
+ * instructions by thread, import calls and times, and the d3d11 bridge's copies. 0 (the default): nothing is timed. */
+static uint64_t g_window_from;
+static volatile LONG g_window_on;
+static LARGE_INTEGER g_window_t0;
+static volatile LONG64 g_imp_qpc[MAX_IMPORTS][2]; /* [import][0: the main thread, 1: the others] */
+static LONG64 g_imp_calls0[MAX_IMPORTS];
+static uint64_t g_window_main0, g_window_all0, g_window_copies0[D3D11_BRIDGE_COPY_STATS];
+static lift_ctx *g_window_ctx[WORKERS_MAX];
+static uint64_t g_window_steps0[WORKERS_MAX];
+static uint32_t g_window_nctx;
+static struct {
+    DWORD tid;
+    uint32_t start;
+    uint64_t steps;
+} g_window_ended[WORKERS_MAX]; /* the workers that ended in the window, with their instructions in it */
+static uint32_t g_window_nended;
+
+/* Under g_workers_lock (worker_track), as a worker ends: keeps what it ran in the window. A stop ends them all. */
+static void window_worker_ended(const lift_ctx *c, DWORD tid, uint32_t start) {
+    uint32_t j;
+    if (g_window_on == 0 || g_window_nended == WORKERS_MAX) {
+        return;
+    }
+    for (j = 0u; j < g_window_nctx && g_window_ctx[j] != c; ++j) {
+    }
+    g_window_ended[g_window_nended].tid = tid;
+    g_window_ended[g_window_nended].start = start;
+    g_window_ended[g_window_nended].steps = c->steps - (j < g_window_nctx ? g_window_steps0[j] : 0u);
+    ++g_window_nended;
+}
+
+/* On the thread that made the F-th Present: integer arithmetic only (the guest's MXCSR is live). */
+static void window_start(void) {
+    uint32_t i;
+    QueryPerformanceCounter(&g_window_t0);
+    for (i = 0u; i < g_nimp; ++i) {
+        g_imp_calls0[i] = g_imp[i].calls;
+    }
+    d3d11_bridge_copy_stats(g_window_copies0);
+    AcquireSRWLockShared(&g_workers_lock);
+    g_window_main0 = g_main_ctx != NULL ? g_main_ctx->steps : 0u;
+    g_window_all0 = g_window_main0 + (uint64_t)g_other_steps;
+    for (i = 0u; i < g_nworkers; ++i) {
+        g_window_ctx[i] = g_workers[i];
+        g_window_steps0[i] = g_workers[i]->steps;
+        g_window_all0 += g_window_steps0[i];
+    }
+    g_window_nctx = g_nworkers;
+    ReleaseSRWLockShared(&g_workers_lock);
+    _InterlockedExchange(&g_window_on, 1);
+    printf("[window] frame %llu presented: import calls are timed from here to the report\n", (unsigned long long)g_window_from);
+}
+
+static int cmp_window_desc(const void *pa, const void *pb) {
+    const uint32_t a = *(const uint32_t *)pa, b = *(const uint32_t *)pb;
+    const LONG64 x = g_imp_qpc[a][0] + g_imp_qpc[a][1], y = g_imp_qpc[b][0] + g_imp_qpc[b][1];
+    return x < y ? 1 : x > y ? -1 : (a > b) - (a < b);
+}
+
+static void report_window(void) {
+    LARGE_INTEGER now, freq;
+    uint64_t copies[D3D11_BRIDGE_COPY_STATS], main_steps, all_steps, frames;
+    uint32_t i, n = 0u, *idx;
+    double seconds, ms;
+    if (g_window_on == 0) {
+        if (g_window_from != 0u) {
+            printf("window:                       frame %llu was not presented: nothing timed\n", (unsigned long long)g_window_from);
+        }
+        return;
+    }
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&freq);
+    seconds = (double)(now.QuadPart - g_window_t0.QuadPart) / (double)freq.QuadPart;
+    ms = 1000.0 / (double)freq.QuadPart;
+    frames = (uint64_t)g_present_count - g_window_from;
+    printf("window:                       from frame %llu, %.3f s, %llu frames, %.2f fps\n", (unsigned long long)g_window_from,
+           seconds, (unsigned long long)frames, seconds > 0.0 ? (double)frames / seconds : 0.0);
+    AcquireSRWLockShared(&g_workers_lock);
+    main_steps = g_main_ctx->steps - g_window_main0;
+    all_steps = g_main_ctx->steps + (uint64_t)g_other_steps;
+    for (i = 0u; i < g_nworkers; ++i) {
+        all_steps += g_workers[i]->steps;
+    }
+    printf("window instructions:          main thread %llu (%.1f M/s), all threads %llu (%.1f M/s)\n",
+           (unsigned long long)main_steps, (double)main_steps / seconds / 1e6, (unsigned long long)(all_steps - g_window_all0),
+           (double)(all_steps - g_window_all0) / seconds / 1e6);
+    for (i = 0u; i < g_nworkers; ++i) {
+        uint64_t s0, s = g_workers[i]->steps;
+        uint32_t j;
+        for (j = 0u; j < g_window_nctx && g_window_ctx[j] != g_workers[i]; ++j) {
+        }
+        s0 = j < g_window_nctx ? g_window_steps0[j] : 0u;
+        if (s != s0) {
+            printf("window thread:                host thread %lu, guest thread %08x: %llu instructions (%.1f M/s)%s\n",
+                   g_worker_tid[i], g_worker_start[i], (unsigned long long)(s - s0), (double)(s - s0) / seconds / 1e6,
+                   j < g_window_nctx ? "" : ", started in the window");
+        }
+    }
+    for (i = 0u; i < g_window_nended; ++i) {
+        if (g_window_ended[i].steps != 0u) {
+            printf("window thread:                host thread %lu, guest thread %08x: %llu instructions (%.1f M/s), ended "
+                   "before the report\n", g_window_ended[i].tid, g_window_ended[i].start, (unsigned long long)g_window_ended[i].steps,
+                   (double)g_window_ended[i].steps / seconds / 1e6);
+        }
+    }
+    ReleaseSRWLockShared(&g_workers_lock);
+    d3d11_bridge_copy_stats(copies);
+    printf("window d3d11 bridge copies:   Map fills %llu (%llu bytes), Unmap whole %llu (%llu bytes), Unmap written pages %llu "
+           "(%llu bytes)\n", (unsigned long long)(copies[0] - g_window_copies0[0]), (unsigned long long)(copies[1] - g_window_copies0[1]),
+           (unsigned long long)(copies[2] - g_window_copies0[2]), (unsigned long long)(copies[3] - g_window_copies0[3]),
+           (unsigned long long)(copies[4] - g_window_copies0[4]), (unsigned long long)(copies[5] - g_window_copies0[5]));
+    idx = malloc((size_t)g_nimp * sizeof *idx);
+    if (idx == NULL) {
+        return;
+    }
+    for (i = 0u; i < g_nimp; ++i) {
+        if (g_imp[i].calls != g_imp_calls0[i] || g_imp_qpc[i][0] + g_imp_qpc[i][1] != 0) {
+            idx[n++] = i;
+        }
+    }
+    qsort(idx, n, sizeof *idx, cmp_window_desc);
+    printf("window import times:          %u imports called; calls, ms in the shim on the main thread and on the others, us a "
+           "call (a shim's time includes guest code it calls back)\n", n);
+    for (i = 0u; i < n; ++i) {
+        const import *im = &g_imp[idx[i]];
+        const uint64_t calls = (uint64_t)(im->calls - g_imp_calls0[idx[i]]);
+        const double main_ms = (double)g_imp_qpc[idx[i]][0] * ms, others_ms = (double)g_imp_qpc[idx[i]][1] * ms;
+        printf("[import-time] %s!%s calls=%llu main_ms=%.3f others_ms=%.3f us_per_call=%.3f\n", im->dll, im->name,
+               (unsigned long long)calls, main_ms, others_ms, calls != 0u ? (main_ms + others_ms) * 1000.0 / (double)calls : 0.0);
+    }
+    free(idx);
+}
+
 /* [fps] after every 50th Present: the rate from frame a's Present to frame b's, and the run time. On a guest thread,
  * so integer arithmetic only (the guest's MXCSR is live). */
 static void fps_line(uint64_t b) {
@@ -4914,12 +5076,23 @@ static int run(uint32_t ceil) {
                     printf("[frame] %llu\n", (unsigned long long)next_frame);
                 }
             }
-            if ((im->sh->flags & SH_FREE) != 0u) {
-                c->r[LM_EAX] = im->sh->fn(c, (const uint32_t *)GP(esp + 4u));
-            } else {
-                EnterCriticalSection(&g_lock);
-                c->r[LM_EAX] = im->sh->fn(c, (const uint32_t *)GP(esp + 4u));
-                LeaveCriticalSection(&g_lock);
+            {
+                LARGE_INTEGER q0 = {0}, q1;
+                const LONG timed = g_window_on; /* --import-times */
+                if (timed) {
+                    QueryPerformanceCounter(&q0);
+                }
+                if ((im->sh->flags & SH_FREE) != 0u) {
+                    c->r[LM_EAX] = im->sh->fn(c, (const uint32_t *)GP(esp + 4u));
+                } else {
+                    EnterCriticalSection(&g_lock);
+                    c->r[LM_EAX] = im->sh->fn(c, (const uint32_t *)GP(esp + 4u));
+                    LeaveCriticalSection(&g_lock);
+                }
+                if (timed) {
+                    QueryPerformanceCounter(&q1);
+                    _InterlockedExchangeAdd64(&g_imp_qpc[k][c != g_main_ctx], q1.QuadPart - q0.QuadPart);
+                }
             }
             if (g_log_d3d_fail && im->is_d3d && (int32_t)c->r[LM_EAX] < 0) {
                 uint32_t hr = c->r[LM_EAX];
@@ -4955,6 +5128,9 @@ static int run(uint32_t ceil) {
                     if (n % 50 == 0) {
                         fps_line((uint64_t)n);
                     }
+                }
+                if (g_window_from != 0u && (uint64_t)n == g_window_from) {
+                    window_start();
                 }
                 if (c->r[LM_EAX] == 0x087a0001u) { /* DXGI_STATUS_OCCLUDED */
                     _InterlockedIncrement64(&g_present_occluded);
@@ -5380,6 +5556,24 @@ static DWORD WINAPI time_limit_thread(LPVOID unused) {
     return 0u;
 }
 
+/* --stop-file PATH: a host thread that ends the run the way --max-seconds does once PATH exists (it looks every
+ * 250 ms), so that a launcher watching what live.exe cannot see (battle_ticks.py: the battle's last tick log) can end
+ * the run with its report. */
+static char g_stop_file[MAX_PATH];
+static volatile LONG g_file_stop_hit = 0;
+static DWORD WINAPI stop_file_thread(LPVOID unused) {
+    (void)unused;
+    while (WaitForSingleObject(g_stop_event, 250u) == WAIT_TIMEOUT) {
+        if (GetFileAttributesA(g_stop_file) != INVALID_FILE_ATTRIBUTES) {
+            _InterlockedExchange(&g_file_stop_hit, 1);
+            _InterlockedExchange(&g_stopping, 1);
+            SetEvent(g_stop_event);
+            break;
+        }
+    }
+    return 0u;
+}
+
 static int cmp_u64(const void *pa, const void *pb) {
     uint64_t a = *(const uint64_t *)pa, b = *(const uint64_t *)pb;
     return a < b ? -1 : (a > b);
@@ -5437,6 +5631,9 @@ static void report(int stopped) {
     } else if (g_time_limit_hit != 0 && g_stop[0] == '\0') {
         printf("REACHED: ran %llu s, %llu frames presented (stopped at --max-seconds %llu)\n",
                (unsigned long long)g_max_seconds, (unsigned long long)g_present_count, (unsigned long long)g_max_seconds);
+    } else if (g_file_stop_hit != 0 && g_stop[0] == '\0') {
+        printf("REACHED: stopped when %s appeared, %llu frames presented (--stop-file)\n", g_stop_file,
+               (unsigned long long)g_present_count);
     } else if (g_event_stop_hit != 0 && g_stop[0] == '\0') {
         printf("REACHED: stopped %u s after %s, %llu frames presented (--stop-after)\n", g_stop_after.seconds,
                g_stop_after_what, (unsigned long long)g_present_count);
@@ -5518,6 +5715,7 @@ static void report(int stopped) {
         }
     }
     printf("\n");
+    report_window();
     if (g_probe_addrs != NULL) {
         printf("probe hits:                  %s", g_probe_n == 0u ? " none built in" : "");
         for (i = 0u; i < g_probe_n; ++i) {
@@ -5645,6 +5843,10 @@ int main(int argc, char **argv) {
             g_log_d3d_fail = atoi(argv[i + 1]);
         } else if (strcmp(argv[i], "--profile-top") == 0) {
             g_profile_top = (uint32_t)strtoul(argv[i + 1], NULL, 0);
+        } else if (strcmp(argv[i], "--import-times") == 0) {
+            g_window_from = strtoull(argv[i + 1], NULL, 0);
+        } else if (strcmp(argv[i], "--stop-file") == 0) {
+            GetFullPathNameA(argv[i + 1], sizeof g_stop_file, g_stop_file, NULL);
         } else if (strcmp(argv[i], "--trace") == 0) {
             g_trace = strtoull(argv[i + 1], NULL, 0);
         } else if (strcmp(argv[i], "--survey") == 0) {
@@ -5772,6 +5974,7 @@ int main(int argc, char **argv) {
            g_core->n_atomic, g_dll_entry);
     printf("display: %s at the start; DPI-aware: SetProcessDPIAware %s, the process %s DPI-aware before it\n",
            g_display_at_start, g_dpi_declared ? "succeeded" : "failed", g_dpi_aware_before ? "was already" : "was not");
+    printf("[thread] host thread %lu is the main thread\n", GetCurrentThreadId());
     if (record[0] != '\0') {
         snprintf(path, sizeof path, "%s.trace", record);
         if ((g_rec = fopen(path, "wb")) == NULL) {
@@ -5784,6 +5987,11 @@ int main(int argc, char **argv) {
         HANDLE timer = CreateThread(NULL, 0u, time_limit_thread, NULL, 0u, NULL);
         if (timer == NULL) die("cannot start the --max-seconds thread");
         CloseHandle(timer);
+    }
+    if (g_stop_file[0] != '\0') {
+        HANDLE watch = CreateThread(NULL, 0u, stop_file_thread, NULL, 0u, NULL);
+        if (watch == NULL) die("cannot start the --stop-file thread");
+        CloseHandle(watch);
     }
     stopped = guest_call(g_dll_entry, 3u, args);
     if (g_rec != NULL && record_stop == 0u) {
@@ -5810,5 +6018,6 @@ int main(int argc, char **argv) {
         return 1; /* the desktop's display mode changed while the run lasted: no run may (report()'s line) */
     }
     return (stopped || g_stopping != 0)
-           && !((g_frame_limit_hit != 0 || g_time_limit_hit != 0 || g_event_stop_hit != 0) && g_stop[0] == '\0');
+           && !((g_frame_limit_hit != 0 || g_time_limit_hit != 0 || g_event_stop_hit != 0 || g_file_stop_hit != 0)
+                && g_stop[0] == '\0');
 }
