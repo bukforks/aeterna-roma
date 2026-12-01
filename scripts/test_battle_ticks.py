@@ -310,6 +310,14 @@ class SummaryTests(unittest.TestCase):
                           ("The Creative Assembly/Rome2/scripts/preferences.script.txt", 2, False)])
         self.assertIsNone(self.summary("")["profile_written"], "not read")
 
+    def test_the_saves_a_run_starts_from(self) -> None:
+        """--profile-from: the save_games files of the copy at the start, by SHA-256; other files are not saves."""
+        before = {"The Creative Assembly/Rome2/save_games/a.save": "11", "The Creative Assembly/Rome2/save_games/sub/b.save": "22",
+                  "The Creative Assembly/Rome2/scripts/user.script.txt": "33", "save_games": "44"}
+        self.assertEqual(battle_ticks.profile_from("t1", before),
+                         {"run": "t1", "save_games": {"The Creative Assembly/Rome2/save_games/a.save": "11",
+                                                      "The Creative Assembly/Rome2/save_games/sub/b.save": "22"}})
+
     def test_the_game_s_quit(self) -> None:
         out = ("[module] GetModuleHandleW(\"mscoree.dll\") from 1168d2ff: not loaded, NULL\nREACHED: guest address 10eba53b, first at 1 s\n"
                "REACHED: entry_point returned 0\n[launcher] WinMain returns 0\nREACHED: process exit, code 0\n"

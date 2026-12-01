@@ -4,7 +4,8 @@
 The text tests need neither the game nor capstone nor a compiler. The lifter tests lift a few instructions written
 here (a test input, not code of the game) and are skipped without capstone. The image tests, skipped without
 capstone or the game's DLL, lift the functions that hold the default probes and read the code of the battle
-probes and of the gameplay probes (events, the battle script's phase names, the front end's Quit). Building and running are not tested here: the commit that added this file records a short functional run.
+probes and of the gameplay probes (events, the battle script's phase names, the front end's Quit, the campaign turn's
+sync logger call and end-turn warning dialog). Building and running are not tested here: the commit that added this file records a short functional run.
 """
 from __future__ import annotations
 
@@ -189,6 +190,41 @@ class ImageTests(unittest.TestCase):
         self.assertEqual([text(int(dialog[a].op_str.split(", ")[1], 16)) for a in (0x112111A8, 0x112111B2, 0x112111B7)],
                          [b"quit_warning", b"quit_battle", b"quit_game_main"])
         self.assertEqual(text(0x1186022C), b"ui\\Common UI\\dialogue_box")
+
+    SYNC_ROW = re.compile(r"^the sync logger call \(0x10c87f30, ecx 0x11f843f4\) in 0x([0-9a-f]{8}) with the label (\S+) "
+                          r"\(push 0x([0-9a-f]{8})\) and LINE 0x([0-9a-f]+)$")
+
+    def test_the_campaign_turn_probes_are_what_probes_tsv_says(self) -> None:
+        """The sync logger row (scripts/test_sync_logger_sites.py has the logger's twelve calls): the call of the entry
+        in that function, the label pushed last and its text, the line pushed. The end-turn warning row: the
+        instruction after 0x111b2a20's 0x107aa0d0 test, in a function that pushes the dialog's strings it names."""
+        image = load_image()
+        text = lambda a: image[a - IMAGE_BASE:].split(b"\0", 1)[0]  # noqa: E731
+        functions = {f.addr: f for f in load_functions()}
+        rows = dict(row.split("\t", 1) for row in live_probes.DEFAULTS.read_text(encoding="utf-8").splitlines()[1:])
+        m = self.SYNC_ROW.match(rows["10774150"])
+        self.assertIsNotNone(m, rows["10774150"])
+        fn, name, label, line = int(m.group(1), 16), m.group(2), int(m.group(3), 16), int(m.group(4), 16)
+        insns = meta.build_meta(functions[fn]).insns
+        k = next(i for i, ins in enumerate(insns) if ins.address == 0x10774150)
+        self.assertEqual((insns[k].mnemonic, insns[k].op_str), ("call", "0x10c87f30"))
+        self.assertEqual([(i.mnemonic, i.op_str) for i in (insns[k - 1], insns[k - 2])],
+                         [("mov", "ecx, 0x11f843f4"), ("push", f"0x{label:08x}")])
+        self.assertIn(("push", f"0x{line:x}"), [(i.mnemonic, i.op_str) for i in insns[k - 8:k]])
+        self.assertEqual(text(label), name.encode())
+        self.assertIn("111b2a4a", rows)
+        warn = meta.build_meta(functions[0x111B2A20]).insns
+        at = {ins.address: ins for ins in warn}
+        self.assertEqual((at[0x111B2A3A].mnemonic, at[0x111B2A3A].op_str), ("call", "0x107aa0d0"))
+        self.assertEqual((at[0x111B2A44].mnemonic, at[0x111B2A44].op_str), ("je", "0x111b2be8"))
+        self.assertEqual(warn[warn.index(at[0x111B2A44]) + 1].address, 0x111B2A4A)
+        pushed = {int(i.op_str, 16) for i in warn if i.mnemonic == "push" and i.op_str.startswith("0x1")}
+        for addr, want in ((0x1187F278, b"campaign_localised_strings_string_end_turn_warning_dialog_title"),
+                           (0x1187F2B8, b"campaign_localised_strings_string_end_turn_warning_dialog_message"),
+                           (0x1186021C, b"dialogue_box")):
+            self.assertIn(addr, pushed, f"{addr:08x}")
+            self.assertEqual(text(addr), want)
+            self.assertIn(f"push 0x{addr:08x}", rows["111b2a4a"])
 
 
 if __name__ == "__main__":

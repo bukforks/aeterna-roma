@@ -21,3 +21,5 @@ address	what (scripts/lift/live_probes.py: every live build reports the first ex
 107c3faf	0x107c3670 passes the FactionTurnStart event (vtable 0x1179fea0) to 0x10cb8880
 107e6da0	0x107e5c40 passes the SavingGame event (vtable 0x117a3f28) to 0x10cb8880
 107e4301	0x107e15f0 passes the LoadingGame event (vtable 0x117a3e68) to 0x10cb8880
+10774150	the sync logger call (0x10c87f30, ecx 0x11f843f4) in 0x107740f0 with the label CAMPAIGN_MODEL::advance_turn_after_all_end_turn_phases_handled (push 0x1179e118) and LINE 0xc56
+111b2a4a	0x111b2a20 goes on past its 0x107aa0d0 test (call at 0x111b2a3a, je 0x111b2be8) to the end-turn warning dialog: the localised strings campaign_localised_strings_string_end_turn_warning_dialog_title (push 0x1187f278) and _message (push 0x1187f2b8), then "dialogue_box" (push 0x1186021c) passed to 0x110ca4f0
