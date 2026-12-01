@@ -1,7 +1,7 @@
 {
   "tool": "scripts/lift/gameplay_ladder.py --record",
   "about": "what scripted sessions of the lifted x64 build have done in the game; compared with nothing (the start-up ladder is port/lifted_live/milestones.json)",
-  "reached": 2,
+  "reached": 3,
   "rungs": 10,
   "rung": [
     {
@@ -121,7 +121,46 @@
         "\\[input\\] frame=\\d+ msg=0x10 "
       ],
       "run": [],
-      "status": "not established"
+      "status": "REACHED",
+      "evidence": [
+        "REACHED: guest address 11049c35, first at 203.408 s, thread 3908 (main)",
+        "[quit] PostQuitMessage(0) called from 100ed7d4 on thread 3908 at frame 407",
+        "REACHED: entry_point returned 0",
+        "REACHED: DLL entry returned 1 for DLL_PROCESS_DETACH (process exit, lpReserved 1)",
+        "REACHED: process exit, code 0"
+      ],
+      "archive": "20261201-034239-11c8c69134",
+      "log_sha256": "ed9ef8e1d655833cbe6aa88893cff45d2f76c6f5cb79ba559835f2e75ce7e930",
+      "log": "generated/lifted/battle_ticks/m_fe_tick/run.txt",
+      "build": {
+        "live_exe_sha256": "c60f55492abcb298bbeb723cf596e49d181fb538c803a1c23ebd2b8f7b68abe3",
+        "lifted_dll_sha256": "6a1cb2989b1194602183407f5138f15ff466d4b82fcf93a486a68b4272e1493c",
+        "source_commit": "11c8c691341fadbd1af17cf0cb6002b1a1c7d053",
+        "source_changed": false,
+        "mode": "front_end",
+        "switches": [],
+        "arguments": [
+          "--image",
+          "generated\\lifted\\live\\image.bin",
+          "--game-dir",
+          "Total War Rome II",
+          "--profile",
+          "generated\\lifted\\battle_ticks\\m_fe_tick\\profile",
+          "--max-insns",
+          "0",
+          "--max-frames",
+          "0",
+          "--max-seconds",
+          "900",
+          "--stop-file",
+          "generated\\lifted\\battle_ticks\\m_fe_tick\\stop.request",
+          "--input",
+          "on:TIME TO FIRST FRAME;250:click:32,2115@3840x2160;370:click:1882,1177@3840x2160;1400:close",
+          "--screenshots",
+          "340:generated\\lifted\\battle_ticks\\m_fe_tick\\shots\\frame_340.bmp;420:generated\\lifted\\battle_ticks\\m_fe_tick\\shots\\frame_420.bmp;600:generated\\lifted\\battle_ticks\\m_fe_tick\\shots\\frame_600.bmp"
+        ]
+      },
+      "recorded": "2026-12-01"
     },
     {
       "id": "battle",
