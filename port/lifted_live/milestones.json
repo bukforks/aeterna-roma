@@ -1,7 +1,26 @@
 {
   "run": {
-    "instructions_executed": 779479730303,
-    "stopped_at": null
+    "instructions_executed": 262097749645,
+    "stopped_at": null,
+    "log_sha256": "bac90860384872e1a568e25681d3c55d19dfd4019ff3495ce57d32e5798fa402",
+    "archive": "20261130-234244-5387eaef8b",
+    "command": "python scripts/lift/build_live.py --run --run-only -- --max-insns 0 --max-seconds 900 --stop-after 1018583f+10 --input \"on:TIME TO FIRST FRAME;250:click:1920,2118@3840x2160;300:click:1920,2118@3840x2160;350:click:1920,2118@3840x2160;400:click:1920,2118@3840x2160;450:click:1920,2118@3840x2160;500:click:1920,2118@3840x2160;550:click:1920,2118@3840x2160;600:click:1920,2118@3840x2160;650:click:1920,2118@3840x2160;700:click:1920,2118@3840x2160;750:click:1920,2118@3840x2160;800:click:1920,2118@3840x2160;850:click:1920,2118@3840x2160;900:click:1920,2118@3840x2160;950:click:1920,2118@3840x2160;1000:click:1920,2118@3840x2160;1050:click:1920,2118@3840x2160;1100:click:1920,2118@3840x2160;1150:click:1920,2118@3840x2160;1200:click:1920,2118@3840x2160;1250:click:1920,2118@3840x2160;1300:click:1920,2118@3840x2160;1350:click:1920,2118@3840x2160;1400:click:1920,2118@3840x2160;1450:click:1920,2118@3840x2160;1500:click:1920,2118@3840x2160\"",
+    "live_exe_sha256": "bba1ba9e431155c19583836bd5b0bc021c733591935890ec5ef743903a7b3a52",
+    "lifted_dll_sha256": "6dbc0713cf727d5b7c9b44557549b8abf035cfb6687d47ff39b60ad8d9f2397d",
+    "live_args": [
+      "--max-insns",
+      "0",
+      "--max-seconds",
+      "900",
+      "--stop-after",
+      "1018583f+10",
+      "--input",
+      "on:TIME TO FIRST FRAME;250:click:1920,2118@3840x2160;300:click:1920,2118@3840x2160;350:click:1920,2118@3840x2160;400:click:1920,2118@3840x2160;450:click:1920,2118@3840x2160;500:click:1920,2118@3840x2160;550:click:1920,2118@3840x2160;600:click:1920,2118@3840x2160;650:click:1920,2118@3840x2160;700:click:1920,2118@3840x2160;750:click:1920,2118@3840x2160;800:click:1920,2118@3840x2160;850:click:1920,2118@3840x2160;900:click:1920,2118@3840x2160;950:click:1920,2118@3840x2160;1000:click:1920,2118@3840x2160;1050:click:1920,2118@3840x2160;1100:click:1920,2118@3840x2160;1150:click:1920,2118@3840x2160;1200:click:1920,2118@3840x2160;1250:click:1920,2118@3840x2160;1300:click:1920,2118@3840x2160;1350:click:1920,2118@3840x2160;1400:click:1920,2118@3840x2160;1450:click:1920,2118@3840x2160;1500:click:1920,2118@3840x2160"
+    ],
+    "client_area": "3840x2160",
+    "compat_layer": "HKCU AppCompatFlags\\Layers: HIGHDPIAWARE",
+    "source_commit": "5387eaef8b8f87ea711121a8119b01af2f204c3a",
+    "source_changed": false
   },
   "rungs": [
     {
@@ -12,7 +31,7 @@
       "reached": true,
       "evidence": "REACHED: DLL entry returned 1 for DLL_PROCESS_ATTACH (CRT start-up and static initializers ran)",
       "compared": true,
-      "comparison": "compare_orig.py: 10,922 import calls against the original's 10,922, identical; DLL entry result 1 against 1; 0 of 2,098,567 dwords of the writable sections differ unexplained"
+      "comparison": "compare_orig.py: 10,916 import calls against the original's 10,916, identical; DLL entry result 1 against 1; 0 of 2,098,567 dwords of the writable sections differ unexplained"
     },
     {
       "id": "entry_point",
@@ -22,7 +41,7 @@
       "reached": true,
       "evidence": "launcher: blocks 12240000 (0x14a00000 bytes), 26c40000 (0x392c0000 bytes)",
       "compared": true,
-      "comparison": "compare_orig.py --entry, to 0x100ed3c0 (called from 0x100edf2d) on both sides: 61,263 import calls against the original's 61,263, identical; 0 of 2,098,567 dwords of the writable sections and 0 of 966,656 of the VirtualAlloc regions differ unexplained; files written to the profile folder the same"
+      "comparison": "compare_orig.py --entry, to 0x100ed3c0 (called from 0x100edf2d) on both sides: 61,257 import calls against the original's 61,257, identical; 0 of 2,098,567 dwords of the writable sections and 0 of 966,656 of the VirtualAlloc regions differ unexplained; files written to the profile folder the same"
     },
     {
       "id": "vfs",
@@ -30,7 +49,7 @@
       "means": "the game logs \"Finished VFS load_release\" (its own wording)",
       "rule": "see scripts/lift/milestones.py",
       "reached": true,
-      "evidence": "guest: PRE_DB_APP_INIT: Done Finished VFS load_release (29514ms delta, 29575ms total, 0MB allocated total, 0 bytes delta allocated, total UniStrings:0)",
+      "evidence": "guest: PRE_DB_APP_INIT: Done Finished VFS load_release (27287ms delta, 27319ms total, 0MB allocated total, 0 bytes delta allocated, total UniStrings:0)",
       "compared": false,
       "comparison": "not compared: no copy of the mods.log.txt of the original game (original_mods.log.txt); to make one, after a run: python scripts/lift/watch_rungs.py vfs-log; no copy of the mods.log.txt of the lifted run (lifted_mods.log.txt); to make one, after a run: python scripts/lift/watch_rungs.py vfs-log --exe live.exe; no record of the files opened by the original game (original_files.txt); to make one, python scripts/lift/watch_game.py wait; no record of the files opened by the lifted run (lifted_files.txt); to make one, python scripts/lift/watch_game.py wait --exe live.exe"
     },
@@ -62,7 +81,7 @@
       "reached": true,
       "evidence": "CreateWindowExW called 1 times",
       "compared": false,
-      "comparison": "not compared: no record of the windows of the original game (original_windows.txt); to record one: python scripts/lift/watch_rungs.py watch --windows"
+      "comparison": "not compared: no record of the windows of the original game (original_windows.txt) or of the lifted run (lifted_windows.txt); to record one: python scripts/lift/watch_rungs.py watch --windows"
     },
     {
       "id": "present",
@@ -70,7 +89,7 @@
       "means": "the game presents a frame (IDXGISwapChain::Present, slot 8)",
       "rule": "see scripts/lift/milestones.py",
       "reached": true,
-      "evidence": "IDXGISwapChain#8 called 5,960 times",
+      "evidence": "IDXGISwapChain#8 called 420 times",
       "compared": false,
       "comparison": "not compared: no watched record of the original game (original.txt) or of the lifted run (lifted.txt); to record one: python scripts/lift/watch_game.py"
     },
@@ -80,7 +99,7 @@
       "means": "the front end is up",
       "rule": "see scripts/lift/milestones.py",
       "reached": true,
-      "evidence": "***  TIME TO FIRST FRAME: 147seconds",
+      "evidence": "***  TIME TO FIRST FRAME: 133seconds",
       "compared": false,
       "comparison": "not compared: no record of the original game's log (original_log.txt); to record one: python scripts/lift/watch_rungs.py watch --log"
     },
@@ -90,7 +109,7 @@
       "means": "the battle's conflict phase starts: 0x10185780 passes the game's BattleConflictPhaseCommenced event on (the call at 0x1018583f)",
       "rule": "see scripts/lift/milestones.py",
       "reached": true,
-      "evidence": "REACHED: guest address 1018583f, first at 359.830 s, thread 44576",
+      "evidence": "REACHED: guest address 1018583f, first at 308.906 s, thread 24016",
       "compared": false,
       "comparison": "none yet"
     }
