@@ -1116,8 +1116,11 @@ SHA-256 of each record read and the builds the provenances name, to
 whenever it writes the ladder. `scripts/lift/watch_lifted.py` makes the lifted
 side's records in one slot (the Direct3D, file and window watchers, the profile's
 logs), next to the original's, and keeps each run's under
-`generated/lifted/d3d_watch/runs/<stamp>/records`; `docs/live_import_policy.md`
-is the ledger of live.exe's answers that differ from the original's.
+`generated/lifted/d3d_watch/runs/<stamp>/records`: only the records a provenance
+written in that run vouches for, and it exits 1 naming each record the run did
+not write; `docs/live_import_policy.md` is the ledger of live.exe's answers
+that differ from the original's (`scripts/test_live_import_policy.py` holds it
+to the shim table).
 
 `scripts/lift/run_original.py menu` makes the original's records. It refuses any
 build but the pinned one, takes the live-run slot, exports
@@ -1195,7 +1198,8 @@ of the same build as the rungs compare them, classing each difference (order
 only, thread numbering or assignment, a repeated line's count, content): the
 noise floor below which an original-against-lifted difference says nothing of
 the lifting. It refuses two runs whose provenances name different launches
-(mode, arguments, switches, replay). `run_original.py manifest` (and every launch) rewrites
+(mode, arguments, switches, replay), and two folders whose provenances name the
+same process (one run's records twice). `run_original.py manifest` (and every launch) rewrites
 `MANIFEST.tsv` in the records folder: each file's SHA-256, run, build and the
 run's conditions.
 
