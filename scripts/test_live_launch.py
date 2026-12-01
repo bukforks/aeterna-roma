@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""The live runner's launch tools: run_log.py (a log that survives a kill), live_lock.py (one live run at a time on the
-machine), live_deps.py (core objects recompiled when a header they include changes) and build_live.py's lift stamp
-(core/ lifted again when the lifting tools change, recompiling only the shards whose text changed).
+"""The live runner's launch tools: run_log.py (a log that survives a kill, a stall limit, the compatibility-layer line),
+live_lock.py (one live run at a time on the machine, a kill-on-close job per holder, waits for strays, listed waiters),
+live_deps.py (core objects recompiled when a header they include changes), build_live.py's lift stamp (core/ lifted
+again when the lifting tools change, recompiling only the shards whose text changed), lock coverage of every launcher,
+fps_report.py, and source checks of live_main.c's --stop-after, [fps], [quit] and [wm] output.
 
 Needs neither the game nor a compiler. The children are small Python programs; the lock tests use a mutex name and a
 record folder of their own (AETERNA_LIVE_LOCK_NAME, AETERNA_LIVE_LOCK_DIR), so they neither wait for nor block a real
@@ -359,6 +361,33 @@ class LockCoverageTest(unittest.TestCase):
         for known in ("build_live.py:run_live", "compare_orig.py:run_entry", "compare_orig.py:main", "profile_live.py:main",
                       "battle_ticks.py:run"):
             self.assertIn(known, found)  # the scan sees the launchers there are
+
+
+class StallTest(unittest.TestCase):
+    """run_log.run(stall=...): no line for that long calls on_stall once with the pid, ends the run, raises Stalled."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.log = self.tmp / "last_run.txt"
+
+    def test_a_silent_child_is_dumped_once_and_ended(self):
+        calls: list[int] = []
+        t0 = time.monotonic()
+        with self.assertRaises(run_log.Stalled) as caught:
+            run_log.run([sys.executable, "-c", "import os, time; print(os.getpid(), flush=True); time.sleep(60)"], self.log,
+                        stall=2, on_stall=calls.append)
+        took = time.monotonic() - t0
+        pid = int(read(self.log).split()[0])
+        self.assertEqual(calls, [pid])
+        self.assertFalse(alive(pid))
+        self.assertTrue(2 <= took < 30, took)
+        self.assertEqual((caught.exception.out, caught.exception.seconds), (f"{pid}\n", 2))
+
+    def test_a_child_that_keeps_printing_is_not_stalled(self):
+        code, out, _ = run_log.run([sys.executable, "-c", "import time\nfor k in range(8):\n    print(k, flush=True)\n    time.sleep(0.5)"],
+                                   self.log, stall=2, on_stall=lambda pid: self.fail("stalled"))
+        self.assertEqual((code, out.split()), (0, [str(k) for k in range(8)]))
 
 
 class LockWaitOptionTest(unittest.TestCase):
@@ -994,7 +1023,7 @@ class RunOutputsTest(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
 
-    def fake_run(self, extra_args, lock_wait=None):
+    def fake_run(self, extra_args, lock_wait=None, stall=None):
         self.runs.append(list(extra_args))
         (self.out / "last_run.txt").write_text(self.LOG + f"run {len(self.runs)}\n", encoding="utf-8", newline="\n")
         return 3, self.LOG

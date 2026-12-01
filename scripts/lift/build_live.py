@@ -11,6 +11,8 @@
     python scripts/lift/build_live.py --log-at 0x100edd70[,...]   also probe these guest addresses (live_probes.py)
     python scripts/lift/build_live.py --run --lock-wait 600   wait at most 600 s for this checkout's lock and the
                                                    live-run slot; exit code 3 when one is not free by then
+    python scripts/lift/build_live.py --run --stall 900  no line from live.exe for 900 s: its guest threads are
+                                                   dumped (guest_threads.py) and the run ended
 
 Output in generated/lifted/live/ (git-ignored):
 
@@ -23,6 +25,7 @@ Output in generated/lifted/live/ (git-ignored):
     image.bin                the mapped image the runner loads
     last_run.txt             output of the last run, written as it comes (run_log.py)
     line_times.tsv           each line of it with the milliseconds since the start (scripts/lift/fps_report.py)
+    stall_dump.txt           with --stall, the guest threads of a run that stalled
     status.json              the last run's status: counts, REACHED lines, the log's and binaries' sha256, the command,
                              the client area and live.exe's compatibility layer (run_log.compat_layer; the launcher
                              prints it before the run) (the committed port/lifted_live/status.json is written only
@@ -540,16 +543,35 @@ def stack_bytes_table() -> Path:
     return path
 
 
-def run_live(extra_args, lock_wait: float | None = None) -> tuple[int, str]:
+def dump_threads(pid: int) -> None:
+    """--stall: every guest thread of the stalled live.exe (guest_threads.py), three times 5 s apart (which threads
+    move), into OUT/stall_dump.txt beside the run's log."""
+    parts = []
+    for k in range(3):
+        dump = subprocess.run([sys.executable, str(LIFT / "guest_threads.py"), str(pid), "24"], capture_output=True,
+                              text=True, errors="replace")
+        parts.append(f"== dump {k + 1} of 3, {time.strftime('%H:%M:%S')}\n{dump.stdout}{dump.stderr}")
+        if k < 2:
+            time.sleep(5)
+    (OUT / "stall_dump.txt").write_text("\n".join(parts), encoding="utf-8", newline="\n")
+    print(f"guest threads dumped to {OUT / 'stall_dump.txt'}", flush=True)
+
+
+def run_live(extra_args, lock_wait: float | None = None, stall: float | None = None) -> tuple[int, str]:
     """last_run.txt grows as live.exe prints (run_log.py) and is stdout then stderr once it ends; line_times.tsv
     beside it has each line's time (fps_report.py). live.exe is passed this launcher's right to take the foreground
-    window, when it has one (run_log.allow_foreground)."""
+    window, when it has one (run_log.allow_foreground). stall: no line for that long ends the run (dump_threads)."""
+    (OUT / "stall_dump.txt").unlink(missing_ok=True)
     with live_lock.acquire("live.exe (build_live.py --run)", timeout=lock_wait):
         print(run_log.launcher_line(OUT / "live.exe"), flush=True)
-        code, out, err = run_log.run([OUT / "live.exe", "--image", OUT / "image.bin", "--game-dir", IMAGE_PATH.parent,
-                                      "--profile", OUT / "profile", *extra_args], OUT / "last_run.txt",
-                                     started=lambda proc: print(run_log.allow_foreground(proc.pid), flush=True),
-                                     times=OUT / "line_times.tsv")
+        try:
+            code, out, err = run_log.run([OUT / "live.exe", "--image", OUT / "image.bin", "--game-dir", IMAGE_PATH.parent,
+                                          "--profile", OUT / "profile", *extra_args], OUT / "last_run.txt",
+                                         started=lambda proc: print(run_log.allow_foreground(proc.pid), flush=True),
+                                         times=OUT / "line_times.tsv", stall=stall, on_stall=dump_threads)
+        except run_log.Stalled as stalled:
+            print(f"live.exe printed nothing for {stalled.seconds:.0f} s (--stall): it was ended", flush=True)
+            code, out, err = 1, stalled.out, stalled.err
     return code, out + err
 
 
@@ -618,6 +640,10 @@ def main(argv=None) -> int:
     ap.add_argument("--lock-wait", type=float, default=None, metavar="SECONDS",
                     help="wait at most this long for this checkout's lock and for a live-run slot (exit 3 after); "
                          "default: no limit")
+    ap.add_argument("--stall", type=float, default=None, metavar="SECONDS",
+                    help="with --run: when live.exe prints nothing for this long, dump its guest threads to "
+                         "generated/lifted/live/stall_dump.txt and end the run (off by default; long silent load "
+                         "steps exist, so give minutes)")
     ap.add_argument("--adopt-headers", action="store_true",
                     help="core objects without a record of their headers (core/.live_deps.json) are taken to match "
                          "the headers there are now, not recompiled when one is newer: for a generated/ folder copied "
@@ -660,7 +686,7 @@ def build_and_run(args, argv) -> int:
             args.live_args += ["--survey", str(stack_bytes_table())]
         code, text, found, run, missing = 0, "", [], {}, None
         for _ in range(args.max_rounds if args.run else 0):
-            code, text = run_live(args.live_args, args.lock_wait)
+            code, text = run_live(args.live_args, args.lock_wait, args.stall)
             if not args.survey:
                 run = run_record(sys.argv[1:] if argv is None else list(argv))
             hit = MISSING_CODE.search(text)
