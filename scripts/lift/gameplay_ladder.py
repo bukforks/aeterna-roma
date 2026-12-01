@@ -78,8 +78,11 @@ QUIT = (r"\[quit\] PostQuitMessage\(0\) called from [0-9a-f]{8} ",
 CLOSES = (r"\[wm\] WM_CLOSE for the game's window ", r"\[input\] frame=\d+ msg=0x10 ")
 # (id, name, what it shows, rule lines in order, absent lines, run conditions)
 RUNGS = (
-    ("menu", "menu", "the front end is up: the game logs its TIME TO FIRST FRAME banner",
-     (r"^\*\*\*  TIME TO FIRST FRAME: \d+seconds$",), (), ()),
+    # The banner alone is not the front end: a battle or battle_logger start-up mode logs it too and never loads a
+    # front end (m_sess2, m_logger: 11056dba=0). Front-end runs pass FrontendScreenTransition first (m_rec_quit at
+    # 134.395 s, banner 135 s; m_fe_tick at 200.166 s, banner 201 s).
+    ("menu", "menu", "the front end is up: the game passes its FrontendScreenTransition event (probe 0x11056dba) and "
+     "then logs its TIME TO FIRST FRAME banner", (probe(0x11056DBA), r"^\*\*\*  TIME TO FIRST FRAME: \d+seconds$"), (), ()),
     ("quit", "the game's own quit", "the game ends itself: it calls PostQuitMessage(0), entry_point returns 0, the game "
      "DLL gets DLL_PROCESS_DETACH and the process ends with code 0, with no STOP", QUIT, (STOP,), ()),
     # 0x11049b70 builds the front end's quit dialog itself (quit_game_main in ui\Common UI\dialogue_box, 0x11049c51-

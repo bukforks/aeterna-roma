@@ -40,11 +40,15 @@ REACHED: entry_point returned 0
 REACHED: DLL entry returned 1 for DLL_PROCESS_DETACH (process exit, lpReserved 1)
 REACHED: process exit, code 0
 """
-MENU = """\
+BANNER = """\
 guest: \n\n*******************************************
 ***  TIME TO FIRST FRAME: 135seconds
 *******************************************
 """
+# m_rec_quit's line 1405: the probe's runner line glued to the guest's unfinished one, before the banner.
+FRONTEND = ("Opening database: Done Recruitable unit fixups (9ms delta, 78878ms total, 0MB allo"
+            "REACHED: guest address 11056dba, first at 134.395 s, thread 19884 (main)\n")
+MENU = FRONTEND + BANNER
 START = "REACHED: DLL entry returned 1 for DLL_PROCESS_ATTACH (CRT start-up and static initializers ran)\n"
 QUIT_LOG = START + CLOSE + GAME_END + MENU
 QUIT_EVIDENCE = ["[quit] PostQuitMessage(0) called from 100ed7d4 on thread 14268 at frame 628", "REACHED: entry_point returned 0",
@@ -80,6 +84,15 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(sorted(found), ["menu", "quit"])
         self.assertEqual(found["quit"]["evidence"], QUIT_EVIDENCE)
         self.assertIsNone(found["quit"]["build"], "no status.json or summary.json beside the log")
+
+    def test_the_menu_needs_the_front_end(self) -> None:
+        self.assertEqual(gameplay_ladder.assess([self.log("a.txt", START + MENU)])["menu"]["evidence"],
+                         [FRONTEND.rstrip("\n"), "***  TIME TO FIRST FRAME: 135seconds"])
+        for name, text, why in (
+                ("b.txt", START + BANNER + GAME_END, "the banner alone: a battle start-up mode logs it with no front end"),
+                ("c.txt", START + BANNER + FRONTEND, "the front end's event after the banner"),
+                ("d.txt", START + FRONTEND, "no banner")):
+            self.assertNotIn("menu", gameplay_ladder.assess([self.log(name, text)]), why)
 
     def test_the_quit_s_lines_in_order(self) -> None:
         lines = GAME_END.splitlines(keepends=True)
