@@ -41,6 +41,7 @@
 #include <mmsystem.h>
 #include <objbase.h>
 #include <oleauto.h>
+#include <psapi.h>
 #include <gameux.h>
 #include <rpc.h>
 #include <shlobj.h>
@@ -264,6 +265,7 @@ static uint16_t *g_pprot;  /* per committed page: the guest's protection (PAGE_*
 static int g_page_prot = 1; /* --page-protections: image sections and read-only views are protected as on Windows */
 static int g_guest_faults;  /* --guest-faults: see guest_fault */
 static uint64_t g_vm_reserved, g_vm_committed; /* pages */
+static uint64_t g_vm_reserved_peak, g_vm_committed_peak; /* pages: the most at any time (mem_line, report) */
 static void vm_protect(uint32_t lo, uint32_t hi, uint32_t p);
 
 static void vm_set(uint32_t lo, uint32_t hi, int state, uint32_t base) {
@@ -292,6 +294,8 @@ static void vm_set(uint32_t lo, uint32_t hi, int state, uint32_t base) {
             g_pbase[pn] = base;
         }
     }
+    g_vm_reserved_peak = g_vm_reserved > g_vm_reserved_peak ? g_vm_reserved : g_vm_reserved_peak;
+    g_vm_committed_peak = g_vm_committed > g_vm_committed_peak ? g_vm_committed : g_vm_committed_peak;
 }
 
 /* Pages from pn on that share its state and allocation, up to limit. */
@@ -476,9 +480,12 @@ static void vm_query(uint32_t addr, uint32_t mbi) {
 
 #define BLK_LIVE 0xa110c000u
 #define BLK_FREE 0xf4ee0000u
-static uint32_t g_heap_top = HEAP_LO;
+static uint32_t g_heap_top = HEAP_LO; /* its high-water mark: a freed block stays in its class's free list */
 static uint32_t g_free[32];
 static uint64_t g_heap_live, g_heap_allocs;
+/* For the report: the most bytes the guest held at once, and the blocks of each class in use and in free lists. */
+static uint64_t g_heap_live_peak;
+static uint32_t g_heap_used_n[32], g_heap_free_n[32];
 
 static uint32_t galloc(uint32_t size, int zero) {
     uint32_t cls = 4u, a = 0u;
@@ -492,6 +499,7 @@ static uint32_t galloc(uint32_t size, int zero) {
     a = g_free[cls];
     if (a != 0u) {
         g_free[cls] = rd32(a + 8u);
+        --g_heap_free_n[cls];
     } else if ((1u << cls) <= HEAP_HI - g_heap_top) {
         a = g_heap_top;
         g_heap_top += 1u << cls;
@@ -500,7 +508,9 @@ static uint32_t galloc(uint32_t size, int zero) {
         wr32(a, size);
         wr32(a + 4u, BLK_LIVE | cls);
         g_heap_live += size;
+        g_heap_live_peak = g_heap_live > g_heap_live_peak ? g_heap_live : g_heap_live_peak;
         ++g_heap_allocs;
+        ++g_heap_used_n[cls];
     }
     LeaveCriticalSection(&g_heap_lock);
     if (a == 0u) {
@@ -529,6 +539,8 @@ static void gfree(uint32_t p) {
     wr32(p - 4u, BLK_FREE | cls);
     wr32(p, g_free[cls]);
     g_free[cls] = p - 8u;
+    --g_heap_used_n[cls];
+    ++g_heap_free_n[cls];
     LeaveCriticalSection(&g_heap_lock);
 }
 static uint32_t gdup(const void *src, uint32_t n) {
@@ -559,6 +571,7 @@ typedef struct import {
     uint32_t iat; /* RVA of the import-table slot; 0 for an address handed out by GetProcAddress or a COM bridge */
     uint8_t is_d3d;
     uint8_t is_present;
+    uint8_t looked_up; /* GetProcAddress handed it out without a shim (lookup_without_shim) */
 } import;
 
 static import g_imp[MAX_IMPORTS];
@@ -715,8 +728,13 @@ static void stop_after_arm(const char *kind, const char *what) {
 }
 
 /* A line of the game's log: the next --input on: entry waits for it, and --stop-after log:TEXT. */
+static void mem_line(const char *where);
+static volatile LONG g_menu_memory; /* the [memory] line at the game's first TIME TO FIRST FRAME line is printed */
 static void input_log(const char *text) {
     const char *hit;
+    if (g_menu_memory == 0 && strstr(text, "TIME TO FIRST FRAME") != NULL && _InterlockedExchange(&g_menu_memory, 1) == 0) {
+        mem_line("menu (the game's TIME TO FIRST FRAME line)");
+    }
     if (g_stop_after_on && g_stop_after.is_log && g_stop_after_armed == 0
         && (hit = strstr(text, g_stop_after.text)) != NULL) {
         char line[160];
@@ -1047,6 +1065,7 @@ SHIM(HeapReAlloc) {
     if (size + 8u <= (1u << cls) && size <= 0x20000000u) {
         wr32(p - 8u, size);
         g_heap_live += (uint64_t)size - old;
+        g_heap_live_peak = g_heap_live > g_heap_live_peak ? g_heap_live : g_heap_live_peak;
         LeaveCriticalSection(&g_heap_lock);
         q = p;
     } else {
@@ -1333,6 +1352,19 @@ SHIM(LoadLibraryW) {
 SHIM(LoadLibraryExA) { return sh_LoadLibraryA(c, a); }
 SHIM(LoadLibraryExW) { return sh_LoadLibraryW(c, a); }
 SHIM(FreeLibrary) { return 1u; }
+/* Every name GetProcAddress finds gets an address, shim or not: a null answer would send the caller (the CRT's table
+ * of newer Windows functions, for one) down another path than the original's, and a call of a name without a shim
+ * stops the run. Each name handed out without a shim is one "[getprocaddress]" line, the first time, and a row of the
+ * report: the names a shim may be needed for. Under g_lock (GetProcAddress is not SH_FREE). */
+static uint32_t lookup_without_shim(uint32_t addr, uint32_t caller) {
+    import *im = &g_imp[(addr - IMPORT_BASE) / IMPORT_STEP];
+    if (im->sh == NULL && !im->looked_up) {
+        im->looked_up = 1u;
+        printf("[getprocaddress] %s!%s has no shim: looked up from %08x (a call would stop the run)\n", im->dll, im->name,
+               caller);
+    }
+    return addr;
+}
 SHIM(GetProcAddress) {
     const char *dll = module_name(a[0]);
     char ordinal[16];
@@ -1345,9 +1377,9 @@ SHIM(GetProcAddress) {
     }
     if (a[1] < 0x10000u) {
         snprintf(ordinal, sizeof ordinal, "#%u", a[1]);
-        return import_addr(dll, ordinal, 0u);
+        return lookup_without_shim(import_addr(dll, ordinal, 0u), a[-1]);
     }
-    return import_addr(dll, (const char *)GP(a[1]), 0u);
+    return lookup_without_shim(import_addr(dll, (const char *)GP(a[1]), 0u), a[-1]);
 }
 static void module_path(uint32_t h, char *out, size_t cap) {
     const char *name = h == 0u || h == FAKE_EXE ? "Rome2.exe" : module_name(h);
@@ -1867,6 +1899,10 @@ static struct {
 static struct {
     uint32_t addr, size;
 } g_views[512];
+/* For the report: a view is a copy of the file's bytes in guest memory, made in the shim, under g_lock. Views mapped,
+ * bytes copied, the time of the copies (the host's MapViewOfFile, memcpy and UnmapViewOfFile) and of the whole shim,
+ * in performance-counter ticks, and the bytes of views mapped now and at most. */
+static uint64_t g_view_n, g_view_copied, g_view_copy_ticks, g_view_shim_ticks, g_view_bytes, g_view_bytes_peak;
 
 static uint32_t map_create(HANDLE hfile, uint32_t protect, uint32_t max_hi, uint32_t max_lo, int is_wide, uint32_t name) {
     uint64_t size = ((uint64_t)max_hi << 32) | max_lo;
@@ -1912,7 +1948,7 @@ static uint32_t map_create(HANDLE hfile, uint32_t protect, uint32_t max_hi, uint
 }
 SHIM(CreateFileMappingA) { return map_create(H(a[0]), a[2], a[3], a[4], 0, a[5]); }
 SHIM(CreateFileMappingW) { return map_create(H(a[0]), a[2], a[3], a[4], 1, a[5]); }
-SHIM(MapViewOfFileEx) {
+static uint32_t map_view(const uint32_t *a) {
     uint32_t i = (a[0] - 0x00e00000u) >> 2, size, guest;
     uint64_t off = ((uint64_t)a[2] << 32) | a[3], size64 = a[4];
     uint32_t v;
@@ -1940,8 +1976,11 @@ SHIM(MapViewOfFileEx) {
     if (g_maps[i].hmap != NULL) {
         uint64_t base_off = off & ~0xffffull;
         uint32_t delta = (uint32_t)(off - base_off);
-        void *view = MapViewOfFile(g_maps[i].hmap, FILE_MAP_READ, (DWORD)(base_off >> 32), (DWORD)base_off,
-                                   (SIZE_T)delta + (SIZE_T)size);
+        LARGE_INTEGER t0, t1;
+        void *view;
+        QueryPerformanceCounter(&t0);
+        view = MapViewOfFile(g_maps[i].hmap, FILE_MAP_READ, (DWORD)(base_off >> 32), (DWORD)base_off,
+                             (SIZE_T)delta + (SIZE_T)size);
         if (view == NULL) {
             LAST_ERROR();
             vm_free(guest, 0u, MEM_RELEASE);
@@ -1949,17 +1988,33 @@ SHIM(MapViewOfFileEx) {
         }
         memcpy(GP(guest), (const uint8_t *)view + delta, size);
         UnmapViewOfFile(view);
+        QueryPerformanceCounter(&t1);
+        g_view_copy_ticks += (uint64_t)(t1.QuadPart - t0.QuadPart);
+        g_view_copied += size;
     }
     if (g_page_prot && (a[1] & (FILE_MAP_WRITE | FILE_MAP_COPY)) == 0u) {
         vm_protect(guest, guest + size, PAGE_READONLY); /* a view for reading only */
     }
+    ++g_view_n;
     for (v = 0u; v < 512u; ++v) {
         if (g_views[v].addr == 0u) {
             g_views[v].addr = guest;
             g_views[v].size = size;
+            g_view_bytes += size;
+            g_view_bytes_peak = g_view_bytes > g_view_bytes_peak ? g_view_bytes : g_view_bytes_peak;
             break;
         }
     }
+    return guest;
+}
+SHIM(MapViewOfFileEx) {
+    LARGE_INTEGER t0, t1;
+    uint32_t guest;
+    (void)c;
+    QueryPerformanceCounter(&t0);
+    guest = map_view(a);
+    QueryPerformanceCounter(&t1);
+    g_view_shim_ticks += (uint64_t)(t1.QuadPart - t0.QuadPart);
     return guest;
 }
 SHIM(MapViewOfFile) {
@@ -1970,6 +2025,7 @@ SHIM(UnmapViewOfFile) {
     uint32_t v;
     for (v = 0u; v < 512u; ++v) {
         if (g_views[v].addr == a[0]) {
+            g_view_bytes -= g_views[v].size;
             g_views[v].addr = 0u;
             g_views[v].size = 0u;
             return (uint32_t)vm_free(a[0], 0u, MEM_RELEASE);
@@ -4019,8 +4075,8 @@ static const shim g_shims[] = {
     {NULL, "WakeAllConditionVariable", 1, sh_WakeConditionVariable, SH_FREE},
     SF(SleepConditionVariableCS, 3), {NULL, "InitializeSRWLock", 1, sh_InitializeConditionVariable, SH_FREE},
     {NULL, "AcquireSRWLockExclusive", 1, sh_AcquireSRWLock, SH_FREE},
-    {NULL, "ReleaseSRWLockExclusive", 1, sh_ReleaseSRWLock, SH_FREE},
-    SF(InitializeSListHead, 1), SF(InterlockedPushEntrySList, 2), SF(InterlockedPopEntrySList, 1),
+    {NULL, "ReleaseSRWLockExclusive", 1, sh_ReleaseSRWLock, SH_FREE}, SF(TryAcquireSRWLockExclusive, 1),
+    SF(SleepConditionVariableSRW, 4), SF(InitializeSListHead, 1), SF(InterlockedPushEntrySList, 2), SF(InterlockedPopEntrySList, 1),
     SF(InterlockedFlushSList, 1), SF(QueryDepthSList, 1),
     {NULL, "GetStartupInfoW", 1, sh_GetStartupInfoA, SH_FREE}, SF(GetStdHandle, 1), SF(GetFileType, 1), SF(SetHandleCount, 1),
     SF(GetCommandLineA, 0), SF(GetCommandLineW, 0), SF(GetEnvironmentStringsW, 0), SF(FreeEnvironmentStringsW, 1),
@@ -5344,15 +5400,59 @@ static const uint32_t *g_probe_addrs;
 static const volatile int64_t *g_probe_hits;
 static uint32_t g_probe_n;
 
+/* ---- guest memory against the 4 GiB ceiling -----------------------------------------------------------------------
+ * mem_line prints one "[memory]" line: at each probe's first hit and at the game's first TIME TO FIRST FRAME line
+ * (input_log). The guest's pages of its user range [VM_LO, g_vm_hi) reserved and committed now; the part of that range
+ * still free and its largest free run (the largest block a VirtualAlloc can still get); the runner's process heap:
+ * what is carved from [HEAP_LO, HEAP_HI) so far (its high-water mark: freed blocks stay in their class's free list)
+ * and the bytes the guest holds in it; and the Direct3D bridge's shadow blocks in that heap. Read without g_lock or
+ * g_heap_lock (a page or block another thread takes meanwhile may or may not be in it) and without floating point (on
+ * a guest thread MXCSR is the guest's): MiB with one decimal, rounded. */
+static const char *mib(char *buf, uint64_t bytes) {
+    uint64_t tenths = (bytes * 10u + (1u << 19)) >> 20;
+    snprintf(buf, 24u, "%llu.%llu", (unsigned long long)(tenths / 10u), (unsigned long long)(tenths % 10u));
+    return buf;
+}
+/* Free pages of [VM_LO, g_vm_hi) and the longest run of them. */
+static void vm_free_pages(uint32_t *free_pages, uint32_t *largest) {
+    uint32_t pn, run = 0u;
+    *free_pages = *largest = 0u;
+    for (pn = VM_LO >> 12; pn < g_vm_hi >> 12; ++pn) {
+        run = g_pstate[pn] == PG_FREE ? run + 1u : 0u;
+        *free_pages += run != 0u;
+        *largest = run > *largest ? run : *largest;
+    }
+}
+static void mem_line(const char *where) {
+    char b[10][24];
+    uint32_t free_pages, largest;
+    d3d11_bridge_shadows_t sh;
+    LARGE_INTEGER freq;
+    vm_free_pages(&free_pages, &largest);
+    d3d11_bridge_shadows(&sh);
+    QueryPerformanceFrequency(&freq);
+    printf("[memory] %s: guest %s MiB reserved, %s MiB committed; %s MiB of %s MiB free, the largest free run %s MiB; "
+           "runner heap %s MiB carved of %s MiB, %s MiB held; Direct3D shadows %s MiB; file views %llu, %s MiB copied, "
+           "%llu ms in MapViewOfFile(Ex) under g_lock\n", where,
+           mib(b[0], g_vm_reserved << 12), mib(b[1], g_vm_committed << 12), mib(b[2], (uint64_t)free_pages << 12),
+           mib(b[3], (uint64_t)(g_vm_hi - VM_LO)), mib(b[4], (uint64_t)largest << 12), mib(b[5], g_heap_top - HEAP_LO),
+           mib(b[6], HEAP_HI - HEAP_LO), mib(b[7], g_heap_live), mib(b[8], sh.mirror_bytes + sh.map_bytes),
+           (unsigned long long)g_view_n, mib(b[9], g_view_copied),
+           (unsigned long long)(g_view_shim_ticks * 1000u / (uint64_t)freq.QuadPart));
+}
+
 static void probe_first_hit(lift_ctx *c, uint32_t i) {
     LARGE_INTEGER now, freq;
     uint64_t ms;
+    char where[32];
     QueryPerformanceCounter(&now);
     QueryPerformanceFrequency(&freq);
     ms = (uint64_t)(now.QuadPart - g_started.QuadPart) * 1000u / (uint64_t)freq.QuadPart; /* no FPU: the guest's MXCSR */
     printf("REACHED: guest address %08x, first at %llu.%03llu s, thread %lu%s\n", g_probe_addrs[i],
            (unsigned long long)(ms / 1000u), (unsigned long long)(ms % 1000u), GetCurrentThreadId(),
            c == g_main_ctx ? " (main)" : "");
+    snprintf(where, sizeof where, "probe %08x", g_probe_addrs[i]);
+    mem_line(where);
     fflush(stdout);
     if (g_stop_after_on && !g_stop_after.is_log && g_probe_addrs[i] == g_stop_after.addr) {
         char what[32];
@@ -5407,6 +5507,62 @@ static void report_frame_times(void) {
                (double)d[(m * 95u + 99u) / 100u - 1u] * 1000.0 / (double)freq.QuadPart);
     }
     free(d);
+}
+
+/* report()'s memory lines (see mem_line): the peaks of the run, what is left of the guest's range, the runner heap by
+ * size class, the Direct3D shadows, the file views and the host process; and the names GetProcAddress handed out
+ * without a shim. */
+static void report_memory(void) {
+    char b[8][24];
+    uint32_t free_pages, largest, cls, i, n = 0u, free_blocks = 0u;
+    uint64_t parked = 0u;
+    LARGE_INTEGER freq;
+    d3d11_bridge_shadows_t sh;
+    PROCESS_MEMORY_COUNTERS_EX pmc;
+    vm_free_pages(&free_pages, &largest);
+    printf("guest virtual memory peak:    %llu MiB reserved, %llu MiB committed (the most at any time)\n",
+           (unsigned long long)(g_vm_reserved_peak >> 8), (unsigned long long)(g_vm_committed_peak >> 8));
+    printf("guest address space free:     %s MiB of %s MiB (%08x-%08x), the largest free run %s MiB\n",
+           mib(b[0], (uint64_t)free_pages << 12), mib(b[1], (uint64_t)(g_vm_hi - VM_LO)), VM_LO, g_vm_hi,
+           mib(b[2], (uint64_t)largest << 12));
+    EnterCriticalSection(&g_heap_lock);
+    printf("runner heap:                  %s MiB carved of %s MiB (%08x-%08x), %s MiB never carved; %s MiB held at the "
+           "end, %s MiB at most\n", mib(b[0], g_heap_top - HEAP_LO), mib(b[1], HEAP_HI - HEAP_LO), HEAP_LO, HEAP_HI,
+           mib(b[2], HEAP_HI - g_heap_top), mib(b[3], g_heap_live), mib(b[4], g_heap_live_peak));
+    printf("runner heap blocks:           ");
+    for (cls = 0u; cls < 32u; ++cls) {
+        if (g_heap_used_n[cls] != 0u || g_heap_free_n[cls] != 0u) {
+            printf("%s2^%u %u in use, %u free", n++ != 0u ? "; " : "", cls, g_heap_used_n[cls], g_heap_free_n[cls]);
+            free_blocks += g_heap_free_n[cls];
+            parked += (uint64_t)g_heap_free_n[cls] << cls;
+        }
+    }
+    printf("%s\nrunner heap free lists:       %s MiB in %u blocks\n", n != 0u ? "" : "none", mib(b[0], parked), free_blocks);
+    LeaveCriticalSection(&g_heap_lock);
+    d3d11_bridge_shadows(&sh);
+    printf("Direct3D shadows:             %u mirrors %s MiB, at most %s MiB; maps' own %s MiB, at most %s MiB\n", sh.mirrors,
+           mib(b[0], sh.mirror_bytes), mib(b[1], sh.mirror_peak), mib(b[2], sh.map_bytes), mib(b[3], sh.map_peak));
+    QueryPerformanceFrequency(&freq);
+    printf("file views:                   %llu mapped, %s MiB copied in %llu ms; MapViewOfFile(Ex) %llu ms in all, under "
+           "g_lock; %s MiB mapped at the end, %s MiB at most\n", (unsigned long long)g_view_n, mib(b[0], g_view_copied),
+           (unsigned long long)(g_view_copy_ticks * 1000u / (uint64_t)freq.QuadPart),
+           (unsigned long long)(g_view_shim_ticks * 1000u / (uint64_t)freq.QuadPart), mib(b[1], g_view_bytes),
+           mib(b[2], g_view_bytes_peak));
+    memset(&pmc, 0, sizeof pmc);
+    if (GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&pmc, sizeof pmc)) {
+        printf("host process:                 %s MiB committed, at most %s MiB; working set at most %s MiB\n",
+               mib(b[0], pmc.PrivateUsage), mib(b[1], pmc.PeakPagefileUsage), mib(b[2], pmc.PeakWorkingSetSize));
+    }
+    for (i = 0u, n = 0u; i < g_nimp; ++i) {
+        n += g_imp[i].looked_up;
+    }
+    printf("GetProcAddress, no shim:      %u names%s", n, n != 0u ? ":" : "");
+    for (i = 0u; i < g_nimp; ++i) {
+        if (g_imp[i].looked_up) {
+            printf(" %s!%s (%llu calls)", g_imp[i].dll, g_imp[i].name, (unsigned long long)g_imp[i].calls);
+        }
+    }
+    printf("\n");
 }
 
 static void report(int stopped) {
@@ -5503,6 +5659,7 @@ static void report(int stopped) {
            (unsigned long long)g_heap_live);
     printf("guest virtual memory:         %llu MiB reserved, %llu MiB committed\n", (unsigned long long)(g_vm_reserved >> 8),
            (unsigned long long)(g_vm_committed >> 8));
+    report_memory();
     if (g_nsurvey != 0u) {
         printf("SURVEY RUN, NOT EXECUTION: %llu calls to %u imports without a shim returned 0. In first-call order:\n",
                (unsigned long long)g_survey_calls, g_nsurvey);

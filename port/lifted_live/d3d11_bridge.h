@@ -152,4 +152,12 @@ uint32_t d3d11_bridge_live_maps(void);
  * also a "[display]" line on stdout (d3d11_bridge.c, above b11_swap_desc_in). */
 uint32_t d3d11_bridge_display_refusals(void);
 
+/* Guest heap held by Map's shadow blocks, in the sizes the bridge asked galloc for: the mirrors of dynamic resources
+ * (one each, for the resource's lifetime) and the shadows of the other maps until their Unmap; now and at most. */
+typedef struct d3d11_bridge_shadows {
+    uint32_t mirrors;
+    uint64_t mirror_bytes, mirror_peak, map_bytes, map_peak;
+} d3d11_bridge_shadows_t;
+void d3d11_bridge_shadows(d3d11_bridge_shadows_t *out);
+
 #endif /* ROME2_D3D11_BRIDGE_H */

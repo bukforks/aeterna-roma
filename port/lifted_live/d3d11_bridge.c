@@ -3075,6 +3075,25 @@ typedef struct b11_mirror {
     size_t span;
     PVOID *pages;
 } b11_mirror;
+/* Guest heap the shadows hold, in the sizes asked of galloc (d3d11_bridge_shadows): the mirrors', each for its
+ * resource's lifetime, and the other maps', each until its Unmap; now and at most. */
+static volatile LONG64 b11_mirror_bytes, b11_mirror_peak, b11_map_bytes, b11_map_peak;
+static volatile LONG b11_mirror_n;
+
+static void b11_held(volatile LONG64 *now, volatile LONG64 *peak, LONG64 delta) {
+    LONG64 v = InterlockedAdd64(now, delta), p;
+    while (v > (p = *peak) && InterlockedCompareExchange64(peak, v, p) != p) {
+    }
+}
+
+void d3d11_bridge_shadows(d3d11_bridge_shadows_t *out) {
+    out->mirrors = (uint32_t)b11_mirror_n;
+    out->mirror_bytes = (uint64_t)b11_mirror_bytes;
+    out->mirror_peak = (uint64_t)b11_mirror_peak;
+    out->map_bytes = (uint64_t)b11_map_bytes;
+    out->map_peak = (uint64_t)b11_map_peak;
+}
+
 /* {5d6c1f3a-8b2e-4c71-9a40-7e3b52d1c0f6}: the bridge's own key for b11_mirror private data */
 static const GUID B11_MIRROR_KEY = {0x5d6c1f3a, 0x8b2e, 0x4c71, {0x9a, 0x40, 0x7e, 0x3b, 0x52, 0xd1, 0xc0, 0xf6}};
 
@@ -3092,7 +3111,11 @@ static ULONG STDMETHODCALLTYPE b11_mirror_release(IUnknown *u) {
     b11_mirror *m = (b11_mirror *)u;
     LONG n = InterlockedDecrement(&m->ref);
     if (n == 0) {
-        b11_host.gfree(m->shadow);
+        if (m->shadow != 0u) {
+            b11_host.gfree(m->shadow);
+            InterlockedDecrement(&b11_mirror_n);
+            b11_held(&b11_mirror_bytes, &b11_mirror_peak, -(LONG64)m->size);
+        }
         free(m->pages);
         free(m);
     }
@@ -3135,6 +3158,10 @@ static b11_mirror *b11_mirror_of(ID3D11Resource *res, size_t size) {
     m->ref = 1;
     m->size = size;
     m->shadow = b11_host.galloc(size != 0u ? (uint32_t)size : 1u, 0);
+    if (m->shadow != 0u) {
+        InterlockedIncrement(&b11_mirror_n);
+        b11_held(&b11_mirror_bytes, &b11_mirror_peak, (LONG64)size);
+    }
     if (m->shadow == 0u || FAILED(ID3D11Resource_SetPrivateDataInterface(res, &B11_MIRROR_KEY, &m->iface))) {
         b11_mirror_release(&m->iface);
         return NULL;
@@ -3287,6 +3314,9 @@ B11_FN(ID3D11DeviceContext, Map) {
                     m.RowPitch, m.DepthPitch);
         return (uint32_t)E_OUTOFMEMORY;
     }
+    if (mir == NULL) {
+        b11_held(&b11_map_bytes, &b11_map_peak, (LONG64)size);
+    }
     if (mir != NULL) {
         if (!mir->filled && a[3] != D3D11_MAP_WRITE_DISCARD) {
             memcpy(B11_GP(shadow), m.pData, size); /* the initial data, once */
@@ -3340,6 +3370,7 @@ B11_FN(ID3D11DeviceContext, Unmap) {
         }
         if (!map->mirrored) {
             b11_host.gfree(map->shadow);
+            b11_held(&b11_map_bytes, &b11_map_peak, -(LONG64)map->size);
         }
         free(map);
     }
