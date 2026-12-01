@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """scripts/lift/battle_ticks.py without a run: the phase timeline, the comparison of two tick-log folders (tick 0, the
 first difference, the engine's desync report, both sides' conditions, the record milestones.py reads), the tick logs'
-provenance, and the switches both launchers write.
+provenance, the switches both launchers write, and run's driver (drive, with a Python stand-in for live.exe: the stop
+file written on a line or the last tick, the game's own end, the kills) and its summary.json.
 
 The tick logs the tests write are in the form the engine writes them (lines copied from the salvaged lifted run
 generated/lifted/battle_ticks/I_click/ticks: the heading, and the MANAGER::set_battle_phase entry of its tick 276); their
@@ -19,6 +20,7 @@ import struct
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -135,6 +137,151 @@ class SwitchTests(unittest.TestCase):
         self.assertEqual(battle_ticks.switches(200), ["constant_random_seed true", "DUMP_TICKLOGS 200", "force_exit_after_battle true",
                                                       "game_startup_mode battle script\\py_pydna\\py_battle.xml"])
         self.assertIn("ALWAYS_SAVE_BATTLE_REPLAY true", battle_ticks.switches(600, save_replay=True))
+
+    def test_modes(self) -> None:
+        sw = battle_ticks.switches
+        self.assertEqual(sw(None, mode="front_end"), [], "the front end is the mode without a switch (0x100e3202)")
+        self.assertEqual(sw(None, mode="front_end", extra=["constant_random_seed true"]), ["constant_random_seed true"])
+        self.assertEqual(sw(None, mode="campaign"), ["constant_random_seed true", "game_startup_mode campaign"])
+        self.assertEqual(sw(None, mode="campaign_load", mode_arg="save_games\\a.save"),
+                         ["constant_random_seed true", "game_startup_mode campaign_load save_games\\a.save"])
+        self.assertEqual(sw(50, mode="benchmark"), ["constant_random_seed true", "DUMP_TICKLOGS 50", "force_exit_after_battle true",
+                                                    "game_startup_mode benchmark"])
+        self.assertEqual(sw(None, mode="replay")[-1], "game_startup_mode replay det_input")
+        self.assertEqual(sw(None, mode="battle", mode_arg="x.xml")[-1], "game_startup_mode battle x.xml")
+        self.assertEqual(sw(None, mode="battle_logger", mode_arg="1 true x.xml")[-2:],
+                         ["force_exit_after_battle true", "game_startup_mode battle_logger 1 true x.xml"])
+        for bad in ({"mode": "naval"}, {"mode": "campaign_load"}, {"mode": "battle", "mode_arg": "a;b"},
+                    {"mode": "battle", "extra": ["x\ny"]}):
+            with self.assertRaises(ValueError, msg=str(bad)):
+                sw(None, **bad)
+        self.assertEqual(set(battle_ticks.BATTLE_MODES) - set(battle_ticks.MODES), set())
+
+    def test_set_lines(self) -> None:
+        self.assertEqual(battle_ticks.set_lines(["DUMP_TICKLOGS=5", " x_y = 1 2 "]), ["DUMP_TICKLOGS 5", "x_y 1 2"])
+        self.assertEqual(battle_ticks.set_lines(None), [])
+        for bad in ("novalue", "=1", "a b=1", "a="):
+            with self.assertRaises(ValueError, msg=bad):
+                battle_ticks.set_lines([bad])
+
+    def test_screenshot_paths(self) -> None:
+        folder = Path("shots")
+        self.assertEqual(battle_ticks.screenshot_paths("150, 300;500", folder),
+                         {150: folder / "frame_150.bmp", 300: folder / "frame_300.bmp", 500: folder / "frame_500.bmp"})
+        self.assertEqual(battle_ticks.screenshot_paths(None, folder), {})
+        for bad in ("0", "a", "1.5"):
+            with self.assertRaises(SystemExit, msg=bad):
+                battle_ticks.screenshot_paths(bad, folder)
+
+
+# A stand-in for live.exe in drive()'s tests: it prints the lines it is given, writes tick logs, and ends as its
+# arguments say; given --stop-file it looks for that file every 0.1 s and ends as live.exe does when it appears.
+FAKE_LIVE = r'''
+import sys, time, pathlib
+args = dict(zip(sys.argv[1::2], sys.argv[2::2]))
+stop = pathlib.Path(args["--stop-file"])
+for line in filter(None, args.get("--lines", "").split("|")):
+    print(line, flush=True)
+    time.sleep(0.1)
+logs = pathlib.Path(args["--logs"])
+for k in range(int(args.get("--ticks", "0"))):
+    logs.mkdir(exist_ok=True)
+    (logs / f"sync_logger_tick_{k}.txt").write_text("tick", encoding="ascii")
+    time.sleep(0.2)
+if args.get("--end") == "exit":
+    print("REACHED: entry_point returned 0", flush=True)
+    sys.exit(0)
+t0 = time.monotonic()
+while time.monotonic() - t0 < float(args.get("--wait", "30")):
+    if stop.exists() and args.get("--end") != "ignore":
+        print("REACHED: stop file seen after 1.000 s, 0 frames presented (--stop-file x)", flush=True)
+        sys.exit(0)
+    time.sleep(0.1)
+sys.exit(3)
+'''
+
+
+class DriveTests(unittest.TestCase):
+    """battle_ticks.drive with a stand-in for live.exe: the clean stop by stop file, by line and by tick, the game's own
+    end, and the kills."""
+
+    def setUp(self) -> None:
+        self.dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.fake = self.dir / "fake_live.py"
+        self.fake.write_text(FAKE_LIVE, encoding="utf-8")
+        self.logs, self.stop = self.dir / "logs", self.dir / battle_ticks.STOP_FILE
+
+    def drive(self, *fake_args: str, ticks: int | None = None, lines: list[str] | None = None, stall: float = 60.0,
+              limit: float = 60.0) -> dict:
+        cmd = [sys.executable, "-I", self.fake, "--stop-file", self.stop, "--logs", self.logs, *fake_args]
+        return battle_ticks.drive(cmd, self.dir, self.logs, self.stop, ticks=ticks, stop_lines=lines or [], stall=stall,
+                                  limit=limit, poll=0.2)
+
+    def test_a_line_stops_the_run_by_the_stop_file(self) -> None:
+        r = self.drive("--lines", "guest: one|***  TIME TO FIRST FRAME: 9seconds|guest: two", lines=[r"TIME TO FIRST FRAME"])
+        self.assertEqual(r["verdict"], "line matched /TIME TO FIRST FRAME/: ***  TIME TO FIRST FRAME: 9seconds")
+        self.assertEqual((r["exit_code"], r["killed"], r["stop_requested"]), (0, None, True))
+        self.assertIn("REACHED: stop file seen", r["out"])
+        self.assertTrue(self.stop.is_file())
+        times = (self.dir / "line_times.tsv").read_text(encoding="utf-8").splitlines()
+        self.assertEqual([t.split("\t")[1:] for t in times[:2]], [["out", "guest: one"], ["out", "***  TIME TO FIRST FRAME: 9seconds"]])
+        self.assertEqual((self.dir / "run.txt").read_text(encoding="utf-8").splitlines()[0], "guest: one")
+
+    def test_the_last_tick_stops_the_run(self) -> None:
+        r = self.drive("--ticks", "3", ticks=3)
+        self.assertEqual((r["verdict"], r["exit_code"]), ("reached tick 2", 0))
+
+    def test_the_game_s_own_end(self) -> None:
+        r = self.drive("--lines", "guest: x", "--end", "exit", lines=[r"never"])
+        self.assertEqual((r["verdict"], r["exit_code"], r["stop_requested"]), ("live.exe ended by itself, exit code 0", 0, False))
+        self.assertFalse(self.stop.exists())
+
+    def test_a_stop_file_left_unanswered_is_a_kill(self) -> None:
+        with unittest.mock.patch.object(battle_ticks, "STOP_GRACE", 1.0):
+            r = self.drive("--lines", "go", "--end", "ignore", lines=["go"])
+        self.assertEqual((r["verdict"], r["exit_code"]), ("killed: the stop file did not end it in 1 s", None))
+
+    def test_a_stall_is_dumped_and_killed(self) -> None:
+        dumped = []
+        with unittest.mock.patch.object(battle_ticks, "dump_guest_threads", lambda pid, d: dumped.append(pid)):
+            r = self.drive("--wait", "30", stall=1.0)
+        self.assertEqual((r["verdict"], r["exit_code"]), ("killed: no output and no new tick for 1 s", None))
+        self.assertEqual(dumped, [r["pid"]])
+
+    def test_the_time_limit_is_a_kill(self) -> None:
+        r = self.drive("--wait", "30", limit=1.5)
+        self.assertEqual((r["verdict"], r["exit_code"]), ("killed: over 2 s", None))
+
+
+class SummaryTests(unittest.TestCase):
+    def summary(self, out: str, code: int | None = 0, killed: str | None = None, change: str = "") -> dict:
+        result = {"verdict": "v", "stop_requested": False, "killed": killed, "exit_code": code, "out": out, "err": "", "pid": 1,
+                  "seconds": 2.04}
+        run_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        return battle_ticks.summarize(result, run_dir, mode="front_end", switch_lines=[], command=["live.exe"], shots={},
+                                      display_change=change)
+
+    def test_the_game_s_quit(self) -> None:
+        out = ("[module] GetModuleHandleW(\"mscoree.dll\") from 1168d2ff: not loaded, NULL\nREACHED: guest address 10eba53b, first at 1 s\n"
+               "REACHED: entry_point returned 0\n[launcher] WinMain returns 0\nREACHED: process exit, code 0\n"
+               "display mode: \\\\.\\DISPLAY1 3840x2160 60 Hz 32 bpp at the start and at the end\n")
+        s = self.summary(out)
+        self.assertTrue(s["clean"])
+        self.assertEqual(s["end"], ["REACHED: entry_point returned 0", "[launcher] WinMain returns 0", "REACHED: process exit, code 0"])
+        self.assertEqual(s["modules"], ["[module] GetModuleHandleW(\"mscoree.dll\") from 1168d2ff: not loaded, NULL"])
+        self.assertEqual(len(s["reached"]), 3)
+        self.assertTrue(s["display_mode"].startswith("display mode: "))
+
+    def test_a_guest_exit_code_is_its_own(self) -> None:
+        out = "REACHED: guest ExitProcess(3), called from 1168d2a7 on thread 5 at frame 9\n"
+        self.assertTrue(self.summary(out, code=3)["clean"])
+        self.assertFalse(self.summary(out, code=1)["clean"])
+
+    def test_what_is_not_clean(self) -> None:
+        self.assertFalse(self.summary("STOP: unimplemented import\n")["clean"])
+        self.assertFalse(self.summary("", code=None, killed="over 9 s")["clean"])
+        self.assertFalse(self.summary("", change="the launcher read a before the run and b after it")["clean"])
+        self.assertFalse(self.summary("", code=1)["clean"])
 
 
 class Sides:

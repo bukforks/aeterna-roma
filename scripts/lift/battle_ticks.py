@@ -1,4 +1,4 @@
-"""Gameplay identity: run a battle in the live x64 build and compare its per-tick sync logs.
+"""Gameplay identity: run a session of the game in the live x64 build and compare its per-tick sync logs.
 
 The engine keeps its own per-tick fingerprint of the battle simulation: a sync logger (global 0x11f843f4, entry
 0x10c87f30) sums a few entries every tick (player and setup checksums at tick 0, the x/z position bits of every
@@ -8,19 +8,27 @@ every tick with the simulated one, writing logs\\replay_desync.txt at the first 
 at tick 0 switches the check off without a report, 0x102d7dfc). Only squad positions and the phase feed the sum:
 a difference in anything else shows once it moves a squad.
 
-    python scripts/lift/battle_ticks.py run <label> --ticks N [--battle XML | --replay FILE] [--click F:X,Y]
-                                         [--input EVENTS] [--save-replay] [--native] [--max-frames N] [--limit S]
+    python scripts/lift/battle_ticks.py run <label> [--mode MODE] [--mode-arg WORDS] [--ticks N] [--battle XML | --replay FILE]
+                                         [--set NAME=VALUE ...] [--click F:X,Y] [--input EVENTS] [--screenshots F,F,...]
+                                         [--stop-on-line REGEX ...] [--save-replay] [--native] [--max-frames N] [--limit S]
     python scripts/lift/battle_ticks.py compare <dir A> <dir B> [--record PATH]
     python scripts/lift/battle_ticks.py phases <dir>
 
 run: live.exe gives entry_point an empty command line, so the switches go in the run's fresh copy of the build's
 profile, as scripts\\user.script.txt (read after preferences.script.txt):
-    constant_random_seed true;              battle seed 0x6394 instead of timeGetTime() (0x10caec30)
+    constant_random_seed true;              battle seed 0x6394 instead of timeGetTime() (0x10caec30); not in front_end
     ALWAYS_SAVE_BATTLE_REPLAY true;         with --save-replay: replays\\battle_live.replay, written as it plays
-    DUMP_TICKLOGS N;
-    force_exit_after_battle true;
-    game_startup_mode battle <XML>;         default script\\py_pydna\\py_battle.xml (the Pydna historical battle)
-    game_startup_mode replay det_input;     with --replay FILE, copied to replays\\det_input.replay
+    DUMP_TICKLOGS N;                        with --ticks N
+    force_exit_after_battle true;           in the modes that start a battle (BATTLE_MODES)
+    game_startup_mode <MODE> <WORDS>;       not in front_end, the mode the game starts in without one (0x100e3202)
+    NAME VALUE;                             each --set NAME=VALUE, last
+--mode is one of MODES, start-up modes the image's start-up function 0x100e6f50 compares the mode word with: battle
+(0x100e71dc; benchmark joins its call 0x100e5ab0 with a 1 pushed, 0x100e73b0), battle_logger (0x100e7265), replay (0x100e730a), campaign (0x100e71a8),
+campaign_load (0x100e7372, the save at +0x60 handed to 0x106c5640 at 0x100e7492) and front_end (0x100e7296). The
+command's handler 0x100e7c20 keeps the mode word at +0x4c of the launch options and the next word at +0x60
+(0x100e7d40-0x100e7d51); battle_logger reads two values before it (0x100e7c93, 0x100e7ca4), replay a flag word after it
+(loop_replay, continue_past_replay_end). --mode-arg is those words as the switch line carries them: by default battle's
+is --battle and replay's det_input, with --replay FILE copied to replays\\det_input.replay; the other modes have none.
 A battle waits in deployment until "Start Battle" is pressed: --click F:X,Y clicks it at presented frame F, X,Y in
 pixels of the game window's client area as live.exe sees it (in a 3840x2160 one the button is at 1920,147; a
 live.exe that Windows scales for DPI sees a smaller one, so F:1920,147@3840x2160 names the size they are in).
@@ -28,9 +36,18 @@ live.exe that Windows scales for DPI sees a smaller one, so F:1920,147@3840x2160
 as F:key:ESCAPE, mouse buttons, on:TEXT to wait for a log line). Frames are not ticks (host clocks pace the model),
 so two live runs with the same click can start the battle at different ticks; a replay is what repeats one battle
 exactly.
-The run ends when tick N-1 is logged, when live.exe exits, after --limit seconds, or when neither output nor a new
-tick log has come for --stall seconds; then every guest thread is dumped (guest_threads.py) and the run killed.
-Output: generated/lifted/battle_ticks/<label>/ run.txt, ticks/, replays/, stall_dump_*.txt.
+--screenshots F,F,... saves the frames presented as F to shots/frame_<F>.bmp.
+The run ends as the game ends it (its own quit: live.exe reports entry_point returned, or the guest's ExitProcess),
+or cleanly from outside: once tick N-1 is logged or a line of live.exe's output matches a --stop-on-line expression,
+the driver creates the stop file live.exe was given (--stop-file), and live.exe prints its report and exits within a
+second; live.exe itself ends it after --limit seconds (--max-seconds) or --max-frames frames (0: no limit). When
+neither output nor a new tick log has come for --stall seconds, every guest thread is dumped (guest_threads.py) and
+the run killed; so is a run that the stop file has not ended in STOP_GRACE seconds, or that outlives --limit by
+KILL_GRACE seconds.
+Output: generated/lifted/battle_ticks/<label>/ run.txt (run_log.py: as it comes, then stdout and stderr),
+line_times.tsv, summary.json (the verdict, live.exe's exit code, its REACHED, STOP, [exit], [launcher], [module] and
+display mode lines, the tick logs, the screenshots), ticks/, replays/, shots/, stall_dump_*.txt. Exit 0 for a run that
+ended as the game or the driver ended it, 1 for a STOP, a kill, a changed display mode or the engine's desync report.
 
 compare: ticks both sides logged, how many are identical, and the first differing tick and entry. Exit 1 on a
 difference. Tick 0 is named on a line of its own (a tick-0 mismatch switches the engine's own replay check off), and
@@ -50,7 +67,6 @@ logs print it) and the name the image gives it (PHASES). Exit 0 when the battle 
 from __future__ import annotations
 
 import argparse
-import atexit
 import datetime
 import hashlib
 import json
@@ -66,7 +82,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import live_lock  # noqa: E402
 import provenance  # noqa: E402
-from image import GENERATED, IMAGE_PATH  # noqa: E402
+import run_archive  # noqa: E402
+import run_log  # noqa: E402
+from image import GENERATED, IMAGE_PATH, ROOT  # noqa: E402
 
 LIVE = GENERATED / "live"
 OUT = GENERATED / "battle_ticks"
@@ -97,17 +115,52 @@ KNOWN_REPLAYS = {"9371485c6b4c1aca53802f814e739f13c2e332f1d2243f141cac8b7670b4ef
                  "the Pydna replay (pydna_I.replay: saved by the lifted run I_click of script\\py_pydna\\py_battle.xml, cut off at its 388th tick)"}
 # Conditions that void a comparison when they differ or are not recorded on a side; gfx.log.txt is reported only.
 VOIDING = ("replay", "switches", "packs", "preferences_at_start")
+# The start-up modes run takes (module text): each is a mode word 0x100e6f50 compares with.
+MODES = ("battle", "battle_logger", "replay", "campaign", "campaign_load", "front_end", "benchmark")
+BATTLE_MODES = ("battle", "battle_logger", "replay", "benchmark")  # they start a battle: force_exit_after_battle
+DEFAULT_BATTLE = "script\\py_pydna\\py_battle.xml"
+REPLAY_NAME = "det_input"  # --replay FILE is copied to replays\det_input.replay
+STOP_FILE = "stop.request"  # in the run's folder: live.exe --stop-file
+STOP_GRACE = 60.0  # seconds live.exe has to end once the stop file is there
+KILL_GRACE = 120.0  # seconds past --limit before the driver kills live.exe (live.exe's --max-seconds ends it first)
+SWITCH_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
-def switches(ticks: int, replay: bool = False, battle: str = "script\\py_pydna\\py_battle.xml", save_replay: bool = False) -> list[str]:
-    """The lines of scripts\\user.script.txt for a battle or a replay run (each written with ';' and CRLF); the
-    original's launcher (run_original.py) writes the same."""
-    lines = ["constant_random_seed true"]
+def switches(ticks: int | None, replay: bool = False, battle: str = DEFAULT_BATTLE, save_replay: bool = False,
+             mode: str | None = None, mode_arg: str | None = None, extra: tuple[str, ...] | list[str] = ()) -> list[str]:
+    """The lines of scripts\\user.script.txt for a run (each written with ';' and CRLF); the original's launcher
+    (run_original.py) writes the same for a battle or a replay. mode None is replay or battle as `replay` says; extra
+    are "NAME VALUE" lines, written last."""
+    mode = mode or ("replay" if replay else "battle")
+    if mode not in MODES:
+        raise ValueError(f"not a start-up mode: {mode} (one of {', '.join(MODES)})")
+    arg = mode_arg if mode_arg is not None else {"battle": battle, "replay": REPLAY_NAME}.get(mode)
+    if mode == "campaign_load" and not arg:
+        raise ValueError("campaign_load needs the save to load (--mode-arg)")
+    for text in (arg or "", *extra):
+        if ";" in text or "\n" in text or "\r" in text:
+            raise ValueError(f"a switch cannot hold ';' or a line break: {text!r}")
+    lines = [] if mode == "front_end" else ["constant_random_seed true"]
     if save_replay:
         lines.append("ALWAYS_SAVE_BATTLE_REPLAY true")
-    lines += [f"DUMP_TICKLOGS {ticks}", "force_exit_after_battle true"]
-    lines.append("game_startup_mode replay det_input" if replay else f"game_startup_mode battle {battle}")
-    return lines
+    if ticks is not None:
+        lines.append(f"DUMP_TICKLOGS {ticks}")
+    if mode in BATTLE_MODES:
+        lines.append("force_exit_after_battle true")
+    if mode != "front_end":
+        lines.append(f"game_startup_mode {mode} {arg}" if arg else f"game_startup_mode {mode}")
+    return lines + list(extra)
+
+
+def set_lines(settings: list[str] | None) -> list[str]:
+    """--set NAME=VALUE ... as switch lines "NAME VALUE"."""
+    out = []
+    for item in settings or []:
+        name, sep, value = item.partition("=")
+        if not sep or not SWITCH_NAME.fullmatch(name.strip()) or not value.strip():
+            raise ValueError(f"--set takes NAME=VALUE, NAME a switch's name: {item!r}")
+        out.append(f"{name.strip()} {value.strip()}")
+    return out
 
 
 def script_bytes(lines: list[str]) -> bytes:
@@ -244,61 +297,46 @@ def run(args: argparse.Namespace) -> int:
     rome2 = profile / "The Creative Assembly" / "Rome2"
     prefs = rome2 / "scripts" / "preferences.script.txt"
     prefs_at_start = f"sha256 {sha256(prefs)} (from {LIVE / 'profile'})" if prefs.is_file() else "none"
-    lines = switches(args.ticks, bool(args.replay), args.battle, args.save_replay)
+    mode = args.mode or ("replay" if args.replay else "battle")
+    if args.replay and mode != "replay":
+        raise SystemExit("--replay FILE is for --mode replay")
+    if mode == "replay" and not args.replay and args.mode_arg is None:
+        raise SystemExit("--mode replay plays --replay FILE (or a replay the profile has, named by --mode-arg)")
+    try:
+        lines = switches(args.ticks, mode == "replay", args.battle, args.save_replay, mode, args.mode_arg, set_lines(args.set))
+    except ValueError as error:
+        raise SystemExit(str(error)) from None
     if args.replay:
         (rome2 / "replays").mkdir(parents=True, exist_ok=True)
-        shutil.copy2(args.replay, rome2 / "replays" / "det_input.replay")
+        shutil.copy2(args.replay, rome2 / "replays" / f"{REPLAY_NAME}.replay")
     (rome2 / "scripts").mkdir(parents=True, exist_ok=True)
     (rome2 / "scripts" / "user.script.txt").write_bytes(script_bytes(lines))
+    stop_file = run_dir / STOP_FILE
     cmd = [str(LIVE / "live.exe"), "--image", str(LIVE / "image.bin"), "--game-dir", str(IMAGE_PATH.parent),
-           "--profile", str(profile), "--max-insns", "0", "--max-frames", str(args.max_frames)]
+           "--profile", str(profile), "--max-insns", "0", "--max-frames", str(args.max_frames),
+           "--max-seconds", str(int(args.limit)), "--stop-file", str(stop_file)]
     events = ([args.click.replace(":", ":click:", 1)] if args.click else []) + ([args.input] if args.input else [])
     if events:
         cmd += ["--input", ";".join(events)]
+    shots = screenshot_paths(args.screenshots, run_dir / "shots")
+    if shots:
+        (run_dir / "shots").mkdir()
+        cmd += ["--screenshots", ";".join(f"{f}:{p}" for f, p in shots.items())]
     env = dict(os.environ, LIVE_NATIVE="1" if args.native else "0")
-    slot = live_lock.acquire(f"live.exe (battle_ticks.py run {args.label})")  # released after the kill, or at exit
-    t0 = time.perf_counter()
-    proc = subprocess.Popen(cmd, cwd=LIVE, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                            errors="replace", bufsize=1)
-    kill = lambda: (subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True), proc.wait())  # noqa: E731
-    atexit.register(kill)  # the watch below raising (Ctrl+C): live.exe is killed before the slot goes (last in, first out)
-    seen = {"last": t0, "ticks": 0}
-    log = open(run_dir / "run.txt", "w", encoding="utf-8")
-
-    def pump() -> None:
-        for line in proc.stdout:
-            seen["last"] = time.perf_counter()
-            log.write(f"{seen['last'] - t0:9.3f} {line.rstrip()}\n")
-            log.flush()
-
-    th = threading.Thread(target=pump, daemon=True)
-    th.start()
-    last_tick = {f"sync_logger_tick_{args.ticks - 1}.txt", f"sync_logger_tick_{args.ticks - 1}_replay.txt"}
-    verdict = None
-    while verdict is None:
-        time.sleep(3)
-        files = list((rome2 / "logs").glob("sync_logger_tick_*.txt")) if (rome2 / "logs").is_dir() else []
-        if len(files) != seen["ticks"]:  # a battle prints nothing while it runs: a new tick log is a sign of life
-            seen["ticks"], seen["last"] = len(files), time.perf_counter()
-        if any(f.name in last_tick for f in files):
-            time.sleep(3)
-            verdict = f"reached tick {args.ticks - 1}"
-        elif proc.poll() is not None:
-            verdict = f"live.exe exited {proc.returncode}"
-        elif time.perf_counter() - t0 > args.limit:
-            verdict = f"over {args.limit:.0f} s"
-        elif time.perf_counter() - seen["last"] > args.stall:
-            verdict = f"no output and no new tick for {args.stall:.0f} s"
-            for k in range(3):  # three dumps 5 s apart: which threads move
-                dump = subprocess.run([sys.executable, str(Path(__file__).resolve().parent / "guest_threads.py"),
-                                       str(proc.pid), "24"], capture_output=True, text=True, errors="replace")
-                (run_dir / f"stall_dump_{k}.txt").write_text(dump.stdout + dump.stderr, encoding="utf-8")
-                time.sleep(5)
-    atexit.unregister(kill)
-    kill()
-    slot.release()
-    th.join(timeout=10)
-    log.close()
+    print(run_log.launcher_line(LIVE / "live.exe", env))
+    slot = live_lock.acquire(f"live.exe (battle_ticks.py run {args.label})")  # released after the run, or at exit
+    try:
+        modes_before = run_log.desktop_modes()
+        watch = Watch(run_dir, rome2 / "logs", stop_file, ticks=args.ticks, stop_lines=args.stop_on_line or [], stall=args.stall)
+        try:
+            code, out, err = run_log.run(cmd, run_dir / "run.txt", cwd=LIVE, env=env, timeout=args.limit + KILL_GRACE,
+                                         started=watch.started, times=watch.times)
+        except subprocess.TimeoutExpired:
+            code, out, err = watch.over(args.limit + KILL_GRACE)
+        result = watch.result(code, out, err)
+        modes_after = run_log.desktop_modes()
+    finally:
+        slot.release()
     for sub in ("logs", "replays"):
         dst = run_dir / ("ticks" if sub == "logs" else "replays")
         dst.mkdir(exist_ok=True)
@@ -306,14 +344,158 @@ def run(args: argparse.Namespace) -> int:
             for f in (rome2 / sub).iterdir():
                 if f.is_file() and (sub == "replays" or f.name.startswith(("sync_logger_tick_", "replay_desync"))):
                     shutil.copy2(f, dst / f.name)
-    write_tick_provenance(run_dir / "ticks", "lifted", [provenance.describe_image(LIVE / "live.exe", proc.pid, 64)], command=cmd,
-                          game_arguments=[], native=bool(args.native), preferences_at_start=prefs_at_start, verdict=verdict)
-    n = len(list((run_dir / "ticks").glob("sync_logger_tick_*.txt")))
-    desync = (run_dir / "ticks" / "replay_desync.txt").exists()
-    print(f"{args.label}: {verdict} at {time.perf_counter() - t0:.0f} s, {n} tick logs"
-          + (", REPLAY DESYNC reported by the engine" if desync else ""))
+    write_tick_provenance(run_dir / "ticks", "lifted", [provenance.describe_image(LIVE / "live.exe", result["pid"], 64)], command=cmd,
+                          game_arguments=[], native=bool(args.native), preferences_at_start=prefs_at_start, verdict=result["verdict"])
+    summary = summarize(result, run_dir, mode=mode, switch_lines=lines, command=cmd, shots=shots,
+                        display_change=run_log.display_mode_change(result["out"] + result["err"], modes_before, modes_after))
+    head, changed = run_archive.commit(ROOT, run_archive.RECORDS)  # as build_live.py's status says them
+    summary.update(log_sha256=sha256(run_dir / "run.txt"), live_exe_sha256=provenance.sha256(LIVE / "live.exe"),
+                   lifted_dll_sha256=provenance.sha256(LIVE / "lifted.dll"), source_commit=head, source_changed=changed)
+    (run_dir / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+    print(f"{args.label}: {summary['verdict']} at {summary['seconds']:.0f} s, live.exe exit code {summary['exit_code']}, "
+          f"{summary['tick_logs']} tick logs" + (", REPLAY DESYNC reported by the engine" if summary["desync"] else ""))
+    for line in summary["stop"] + summary["end"]:
+        print(f"  {line}")
+    if summary["display_mode_changed"]:
+        print(f"  DISPLAY MODE CHANGED: {summary['display_mode_changed']}")
     print(f"  {run_dir}")
-    return 1 if desync else 0
+    return 0 if summary["clean"] else 1
+
+
+def screenshot_paths(frames: str | None, folder: Path) -> dict[int, Path]:
+    """--screenshots F,F,...: frame -> folder/frame_<F>.bmp."""
+    out = {}
+    for word in (frames or "").replace(";", ",").split(","):
+        if word.strip():
+            if not word.strip().isdigit() or int(word) == 0:
+                raise SystemExit(f"--screenshots takes presented frame numbers from 1: {word!r}")
+            out[int(word)] = folder / f"frame_{int(word)}.bmp"
+    return out
+
+
+class Watch:
+    """The driver's watch over a run of live.exe given --stop-file stop_file, whose output run_log.run writes to run.txt
+    and line_times.tsv in run_dir (started=watch.started, times=watch.times). It creates the stop file once tick
+    ticks-1 is in logs or a line matches one of stop_lines, kills the run when the stop file has not ended it in
+    STOP_GRACE s, and dumps the guest threads and kills it when neither a line nor a new tick log has come for stall s."""
+
+    def __init__(self, run_dir: Path, logs: Path, stop_file: Path, *, ticks: int | None, stop_lines: list[str], stall: float,
+                 poll: float = 1.0):
+        self.run_dir, self.logs, self.stop_file, self.ticks, self.stall, self.poll = run_dir, logs, stop_file, ticks, stall, poll
+        self.patterns = [re.compile(p) for p in stop_lines]
+        self.last_tick = None if ticks is None else {f"sync_logger_tick_{ticks - 1}.txt", f"sync_logger_tick_{ticks - 1}_replay.txt"}
+        self.times = run_dir / "line_times.tsv"
+        self.verdict = self.requested = self.killed = self.pid = None
+        self.done = threading.Event()
+        self.t0 = time.monotonic()
+
+    def request(self, why: str) -> None:
+        if self.requested is None:
+            self.verdict, self.requested = why, time.monotonic()
+            self.stop_file.write_text(why + "\n", encoding="utf-8", newline="\n")
+
+    def started(self, proc: subprocess.Popen) -> None:
+        self.pid = proc.pid
+        threading.Thread(target=self.watch, args=(proc,), daemon=True).start()
+
+    def watch(self, proc: subprocess.Popen) -> None:
+        read, n_ticks, last = 0, -1, time.monotonic()
+        while not self.done.wait(self.poll) and proc.poll() is None:
+            chunk = b""
+            if self.times.is_file():
+                with open(self.times, "rb") as f:
+                    f.seek(read)
+                    chunk = f.read()
+            cut = chunk.rfind(b"\n") + 1  # whole lines only
+            new, read = chunk[:cut].decode("utf-8", errors="replace"), read + cut
+            found = sorted(f.name for f in self.logs.glob("sync_logger_tick_*.txt")) if self.logs.is_dir() else []
+            if new or len(found) != n_ticks:  # a battle prints nothing while it runs: a new tick log is a sign of life
+                n_ticks, last = len(found), time.monotonic()
+            for row in new.splitlines():
+                said = row.split("\t", 2)[-1]
+                hit = next((p.pattern for p in self.patterns if p.search(said)), None)
+                if hit is not None:
+                    self.request(f"line matched /{hit}/: {said.strip()}")
+                    break
+            if self.last_tick and self.last_tick & set(found):
+                self.request(f"reached tick {self.ticks - 1}")
+            if self.requested is not None and time.monotonic() - self.requested > STOP_GRACE:
+                self.killed = f"the stop file did not end it in {STOP_GRACE:.0f} s"
+                run_log.kill_tree(proc)
+            elif self.requested is None and time.monotonic() - last > self.stall:
+                self.killed = f"no output and no new tick for {self.stall:.0f} s"
+                dump_guest_threads(proc.pid, self.run_dir)
+                run_log.kill_tree(proc)
+
+    def over(self, limit: float) -> tuple[None, str, str]:
+        """run_log.run's timeout: it has killed the run."""
+        self.killed = f"over {limit:.0f} s"
+        return None, *log_parts(self.run_dir / "run.txt")
+
+    def result(self, code: int | None, out: str, err: str) -> dict:
+        """The verdict, the exit code (None when killed), the output, the process id and the seconds."""
+        self.done.set()
+        code = None if self.killed else code
+        verdict = f"killed: {self.killed}" if self.killed else self.verdict or f"live.exe ended by itself, exit code {code}"
+        return {"verdict": verdict, "stop_requested": self.requested is not None, "killed": self.killed, "exit_code": code,
+                "out": out, "err": err, "pid": self.pid, "seconds": time.monotonic() - self.t0}
+
+
+def drive(cmd: list, run_dir: Path, logs: Path, stop_file: Path, *, ticks: int | None, stop_lines: list[str], stall: float,
+          limit: float, cwd: Path | None = None, env: dict | None = None, poll: float = 1.0) -> dict:
+    """cmd under a Watch, as run() runs live.exe (run() makes the same calls itself: the live-run slot's coverage test,
+    scripts/test_live_launch.py, reads the launch in the function that names live.exe); run_log.run kills it after limit s."""
+    watch = Watch(run_dir, logs, stop_file, ticks=ticks, stop_lines=stop_lines, stall=stall, poll=poll)
+    try:
+        code, out, err = run_log.run(cmd, run_dir / "run.txt", cwd=cwd, env=env, timeout=limit, started=watch.started, times=watch.times)
+    except subprocess.TimeoutExpired:
+        code, out, err = watch.over(limit)
+    return watch.result(code, out, err)
+
+
+def dump_guest_threads(pid: int, run_dir: Path) -> None:
+    """Three dumps of every guest thread, 5 s apart (which threads move): stall_dump_<k>.txt."""
+    for k in range(3):
+        dump = subprocess.run([sys.executable, str(Path(__file__).resolve().parent / "guest_threads.py"), str(pid), "24"],
+                              capture_output=True, text=True, errors="replace")
+        (run_dir / f"stall_dump_{k}.txt").write_text(dump.stdout + dump.stderr, encoding="utf-8", newline="\n")
+        time.sleep(5)
+
+
+def log_parts(log: Path) -> tuple[str, str]:
+    """A killed run's log as run_log.run leaves it: all of it, as stdout."""
+    return (log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""), ""
+
+
+SUMMARY_LINES = re.compile(r"^(REACHED: .*|STOP.*|\[(?:exit|launcher|module|wm|quit)\] .*|display mode: .*)$", re.M)
+# How a run ended, as live.exe's report says (port/lifted_live/live_main.c): the game's own end, or a limit or stop.
+END_LINES = ("REACHED: entry_point returned", "REACHED: guest ExitProcess", "REACHED: process exit", "REACHED: stop file seen",
+             "REACHED: stopped", "REACHED: ran ", "REACHED: rendered ", "[exit]", "[launcher]")
+GUEST_EXIT = re.compile(r"^REACHED: guest ExitProcess\((\d+)\)")  # live.exe then exits with the guest's code
+
+
+def summarize(result: dict, run_dir: Path, *, mode: str, switch_lines: list[str], command: list, shots: dict,
+              display_change: str) -> dict:
+    """summary.json: what the run was and how it ended, from drive()'s result and live.exe's report lines."""
+    text = result["out"] + result["err"]
+    lines = [m.group(1) for m in SUMMARY_LINES.finditer(text)]
+    stop = [line for line in lines if line.startswith("STOP")]
+    end = [line for line in lines if line.startswith(END_LINES) or "DLL_PROCESS_DETACH" in line and line.startswith("REACHED: ")]
+    ticks = run_dir / "ticks"
+    n = len(list(ticks.glob("sync_logger_tick_*.txt"))) if ticks.is_dir() else 0
+    desync = (ticks / DESYNC).is_file()
+    guest_exit = next((int(m.group(1)) for m in map(GUEST_EXIT.match, end) if m), None)
+    clean = (not stop and result["killed"] is None and not display_change and not desync
+             and result["exit_code"] in ({0} if guest_exit is None else {guest_exit}))
+    return {"written": datetime.datetime.now().isoformat(timespec="seconds"), "tool": "scripts/lift/battle_ticks.py run",
+            "mode": mode, "switches": switch_lines, "command": [str(c) for c in command], "verdict": result["verdict"],
+            "stop_requested": result["stop_requested"], "killed": result["killed"], "exit_code": result["exit_code"],
+            "seconds": round(result["seconds"], 1), "clean": clean, "stop": stop, "end": end,
+            "reached": [line for line in lines if line.startswith("REACHED: ")],
+            "modules": [line for line in lines if line.startswith("[module]")],
+            "display_mode": next((line for line in lines if line.startswith("display mode: ")), None),
+            "display_mode_changed": display_change, "tick_logs": n, "desync": desync,
+            "screenshots": {str(f): str(p) for f, p in shots.items() if p.is_file()}}
 
 
 def load(d: Path) -> dict[int, tuple[str, int, list]]:
@@ -451,15 +633,20 @@ def main() -> int:
     sub = p.add_subparsers(dest="what", required=True)
     r = sub.add_parser("run")
     r.add_argument("label")
-    r.add_argument("--ticks", type=int, required=True)
-    r.add_argument("--battle", default="script\\py_pydna\\py_battle.xml")
+    r.add_argument("--mode", choices=MODES, help="the start-up mode (default: replay with --replay, else battle)")
+    r.add_argument("--mode-arg", help="the words after the mode on its switch line (module text)")
+    r.add_argument("--ticks", type=int, help="DUMP_TICKLOGS N; the run is stopped once tick N-1 is logged")
+    r.add_argument("--battle", default=DEFAULT_BATTLE, help="battle's mode word when --mode-arg is not given")
     r.add_argument("--replay", help="a .replay file to play instead of starting a battle")
+    r.add_argument("--set", action="append", metavar="NAME=VALUE", help="one more switch line, NAME VALUE (repeatable)")
     r.add_argument("--click", help="F:X,Y  click at presented frame F, client position X,Y (or X,Y@WxH)")
     r.add_argument("--input", help="more live.exe --input events, after the click (live.exe's usage text)")
+    r.add_argument("--screenshots", metavar="F,F,...", help="save the frames presented as F to shots/frame_<F>.bmp")
+    r.add_argument("--stop-on-line", action="append", metavar="REGEX", help="stop the run cleanly at a matching output line (repeatable)")
     r.add_argument("--save-replay", action="store_true")
     r.add_argument("--native", action="store_true", help="LIVE_NATIVE=1: the native stand-ins of port/native/")
-    r.add_argument("--max-frames", type=int, default=6000)
-    r.add_argument("--limit", type=float, default=3000.0)
+    r.add_argument("--max-frames", type=int, default=0, help="live.exe --max-frames (0: no limit)")
+    r.add_argument("--limit", type=float, default=3000.0, help="seconds: live.exe --max-seconds")
     r.add_argument("--stall", type=float, default=300.0)
     c = sub.add_parser("compare")
     c.add_argument("a")
