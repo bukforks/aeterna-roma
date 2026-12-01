@@ -20,6 +20,11 @@
  *                    0x10115170 switches the mouse to DISCL_EXCLUSIVE and back (the runner keeps it
  *                    non-exclusive, IDirectInputDevice8W_SetCooperativeLevel).
  *   also             GetCursorPos (0x10101330) and GetAsyncKeyState (above).
+ *   WM_CLOSE         Neither of the window procedure's switches has a case for it (0x10 indexes the byte table at
+ *                    0x100edbe4 to the default 0x100ed70b, and the second switch, 0x100ed743-0x100ed752, takes only
+ *                    WM_DESTROY, WM_PAINT and WM_SETCURSOR below 0x100): it goes to DefWindowProcW (0x100ed997),
+ *                    which destroys the window; WM_DESTROY then calls PostQuitMessage(0) (0x100ed7ce). The F:close
+ *                    event is that WM_CLOSE, from PeekMessageW like the other events.
  *
  * A scripted key or button reaches the game the way a real one does, through all of these at once: its message
  * comes out of PeekMessageW, and from the moment it does the DirectInput reads, GetCursorPos and GetAsyncKeyState
@@ -49,6 +54,8 @@
     "      F:key:K           key K goes down at F and up at F+4\n" \
     "      F:keydown:K       key K goes down and stays down (keyup: up); held SHIFT, CONTROL and MENU keys\n" \
     "                        count for the other events, as on a real keyboard\n" \
+    "      F:close           a WM_CLOSE for the game's window (the game leaves it to DefWindowProcW, which\n" \
+    "                        destroys the window: the game's own quit, PostQuitMessage on WM_DESTROY)\n" \
     "      on:TEXT           the events after it wait until a line the game logs (OutputDebugString) contains\n" \
     "                        TEXT; their F then counts from the frame that line came in (each on: waits for the\n" \
     "                        one before it)\n" \
@@ -65,7 +72,7 @@
     "    after the game has logged its first frame:\n" \
     "    --input \"on:TIME TO FIRST FRAME;250:click:1920,2118@3840x2160\"\n"
 
-enum { INP_MOVE, INP_BUTTON, INP_WHEEL, INP_KEY };
+enum { INP_MOVE, INP_BUTTON, INP_WHEEL, INP_KEY, INP_CLOSE };
 #define INP_EVENTS 256u
 #define INP_TRIGGERS 32u
 #define INP_TEXT 128u
@@ -244,6 +251,9 @@ static const char *inp_parse(inp_state *s, const char *spec, char *bad, size_t b
                 break;
             }
             err = inp_add(s, group, frame, INP_WHEEL, 0, 0, 0, 0, 0, n, NULL);
+        } else if (strcmp(op, "close") == 0) {
+            if (*arg != '\0') { err = "close takes no argument"; break; }
+            err = inp_add(s, group, frame, INP_CLOSE, 0, 0, 0, 0, 0, 0, NULL);
         } else if (strcmp(op, "key") == 0 || strcmp(op, "keydown") == 0 || strcmp(op, "keyup") == 0) {
             int d = inp_key_code(arg);
             if (d < 0) { err = "unknown key (a DIK_ name without DIK_, or 0x01 to 0xff)"; break; }
@@ -351,7 +361,10 @@ static int inp_next(inp_state *s, uint64_t cur, UINT wmin, UINT wmax, int remove
         y = e->has_xy ? inp_scale(e->y, e->ref_h, client.cy) : s->y;
         inp_mods(s, e, &shift, &ctrl, &alt);
         lp = (LPARAM)(int32_t)(((uint32_t)(uint16_t)y << 16) | (uint16_t)x);
-        if (e->kind == INP_KEY) {
+        if (e->kind == INP_CLOSE) {
+            msg = WM_CLOSE;
+            lp = 0;
+        } else if (e->kind == INP_KEY) {
             uint32_t scan, ext;
             UINT vk_side, vk;
             inp_key_codes(e->code, &scan, &ext, &vk_side, &vk);
@@ -388,7 +401,7 @@ static int inp_next(inp_state *s, uint64_t cur, UINT wmin, UINT wmax, int remove
             e->sent = 1;
             if (e->kind == INP_KEY) {
                 s->keys[e->code] = e->down ? 0x80u : 0u;
-            } else {
+            } else if (e->kind != INP_CLOSE) {
                 s->dx += x - s->x;
                 s->dy += y - s->y;
                 s->dz += e->wheel;
