@@ -4,6 +4,8 @@
     python scripts/lift/gate.py --quick    the steps that need neither the game nor the built tier (what CI runs)
     python scripts/lift/gate.py --record   also write the ladder the run gives (port/lifted_live/milestones.json, README)
                                            and the start-up comparison (port/lifted_live/verify_init.json)
+    python scripts/lift/gate.py --lock-wait S   wait at most S seconds for this checkout's lock and for the live-run
+                                           slot; exit code 3 when one is not free by then
 
 Steps, cheapest first; a failed step does not keep the later ones from running, and the exit code is 1 when any
 failed:
@@ -139,11 +141,12 @@ def compat_layer(exe: Path) -> str:
 
 
 FRESH_STARTUP = GENERATED / "live" / "verify_init.json"  # compare_orig.py's result of this gate's run (--record: also committed)
+LOCK_WAIT: list = [None]  # --lock-wait: seconds the slot is waited for (None: no limit)
 
 
 def step_startup(record: bool) -> tuple[bool, str]:
     FRESH_STARTUP.unlink(missing_ok=True)  # a result an earlier run left is not this run's
-    with live_lock.acquire("gate.py start-up"):  # compare_orig.py runs in this slot; a wait is shown here
+    with live_lock.acquire("gate.py start-up", timeout=LOCK_WAIT[0]):  # compare_orig.py runs in this slot; a wait is shown here
         ok, text = command(str(LIFT / "compare_orig.py"), *(["--record"] if record else []))
     layer = compat_layer(GENERATED / "live" / "live.exe")
     note = (f"\nWARNING: live.exe runs with a compatibility layer ({layer}). Its environment then has __COMPAT_LAYER, "
@@ -156,7 +159,7 @@ def step_startup(record: bool) -> tuple[bool, str]:
 
 
 def step_run(record: bool) -> tuple[bool, str]:
-    with live_lock.acquire("gate.py run"):
+    with live_lock.acquire("gate.py run", timeout=LOCK_WAIT[0]):
         _, text = command(str(LIFT / "build_live.py"), "--run")  # ends at a STOP: see the module text
     before = json.loads(milestones.LADDER.read_text(encoding="utf-8"))
     after = milestones.build(ROOT, startup=FRESH_STARTUP)
@@ -173,8 +176,21 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--quick", action="store_true", help="only the steps that need neither the game nor the built tier")
     ap.add_argument("--record", action="store_true", help="write the milestone ladder the run gives")
+    ap.add_argument("--lock-wait", type=float, default=None, metavar="SECONDS",
+                    help="wait at most this long for this checkout's lock and for a live-run slot (exit 3 after)")
     args = ap.parse_args(argv)
-    live_lock.checkout_lock("gate.py" + (" --quick" if args.quick else "") + (" --record" if args.record else ""))  # released at exit
+    LOCK_WAIT[0] = args.lock_wait
+    try:
+        live_lock.checkout_lock("gate.py" + (" --quick" if args.quick else "") + (" --record" if args.record else ""),
+                                timeout=args.lock_wait)  # released at exit
+        return run_steps(args)
+    except TimeoutError as error:
+        print(f"gate: {error}", flush=True)
+        return 3
+
+
+def run_steps(args) -> int:
+    """main's work, in the lock of this checkout."""
     built = IMAGE_PATH.exists() and (GENERATED / "live" / "core").exists()
     why = "--quick" if args.quick else "" if built else "no game image or no built tier in this checkout"
     no_header = "" if check_fast_rt.header_path(ROOT).exists() else f"no {check_fast_rt.HEADER.as_posix()} in this checkout"

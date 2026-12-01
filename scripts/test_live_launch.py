@@ -179,6 +179,38 @@ class RunnerOutputTest(unittest.TestCase):
         self.assertLess(call, min(printed))
 
 
+class LockWaitOptionTest(unittest.TestCase):
+    """--lock-wait: build_live.py and gate.py hand the limit to the locks and exit 3 when it passes."""
+
+    def test_build_live(self):
+        try:
+            import build_live
+        except ImportError as error:  # the lifter's packages (capstone) are not installed
+            self.skipTest(f"build_live does not import: {error}")
+        asked = []
+
+        def busy(what, timeout=None, **kw):
+            asked.append(timeout)
+            raise TimeoutError("no live-run slot free within 7.0 s; held by\n  slot 0: pid 1, a run")
+
+        with mock.patch.object(build_live, "build_exe", lambda: None), mock.patch.object(build_live.live_lock, "acquire", busy), \
+                mock.patch.object(build_live.live_lock, "checkout_lock", lambda what, **kw: asked.append(kw) or mock.MagicMock()), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(build_live.main(["--exe-only", "--run", "--lock-wait", "7"]), 3)
+        self.assertEqual(asked, [{"timeout": 7.0}, 7.0])
+        self.assertIn("held by\n  slot 0: pid 1, a run", err.getvalue())
+
+    def test_gate(self):
+        import gate
+
+        def busy(what, timeout=None, **kw):
+            raise TimeoutError(f"the lock of checkout X is not free within {timeout} s; held by pid 1")
+
+        with mock.patch.object(gate.live_lock, "checkout_lock", busy), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(gate.main(["--quick", "--lock-wait", "1.5"]), 3)
+        self.assertIn("not free within 1.5 s; held by pid 1", out.getvalue())
+
+
 class Child:
     """A Python child whose stdout lines are read as they come."""
 
@@ -238,6 +270,14 @@ try:
 except TimeoutError:
     print("held")
 """
+HOLD_THEN_SLEEPER = """
+import os, subprocess
+slot = live_lock.acquire("holder with a child")
+sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+print("pids", os.getpid(), sleeper.pid, flush=True)
+sys.stdin.read()
+"""
+SLEEPER = "import time; time.sleep(120)"
 
 
 class LiveLockTest(unittest.TestCase):
@@ -363,6 +403,89 @@ class LiveLockTest(unittest.TestCase):
                 self.assertEqual(self.leftovers(), [])
                 self.assertNotIn(0, live_lock._OWN)
             self.assertTrue(self.free_for_another_process())  # it gave the slot back
+
+    def sleeper(self) -> subprocess.Popen:
+        proc = subprocess.Popen([sys.executable, "-c", SLEEPER])
+        self.addCleanup(run_log.kill_tree, proc)
+        return proc
+
+    def test_what_a_holder_starts_ends_with_it(self):
+        """The holder is in a kill-on-close job: killed alone (taskkill without /T), it takes its child with it."""
+        holder = Child(HOLD_THEN_SLEEPER)
+        self.addCleanup(holder.kill)
+        line = holder.line()
+        self.assertTrue(line and line.startswith("pids "), f"{line!r} {''.join(holder.err)}")
+        holder_pid, sleeper_pid = map(int, line.split()[1:])
+        self.addCleanup(subprocess.run, ["taskkill", "/F", "/PID", str(sleeper_pid)], capture_output=True)
+        self.assertTrue(alive(sleeper_pid))
+        subprocess.run(["taskkill", "/F", "/PID", str(holder_pid)], capture_output=True, check=True)
+        self.assertTrue(wait_for(lambda: not alive(holder_pid), 10))
+        self.assertTrue(wait_for(lambda: not alive(sleeper_pid), 5), "the holder's child outlived it")
+        self.assertNotIn("WARNING", "".join(holder.err))
+
+    def test_a_new_holder_waits_for_a_run_no_holder_started(self):
+        stray = self.sleeper()
+        procs = {stray.pid: (0, "live.exe")}  # a live.exe whose launcher is gone
+        with mock.patch.object(live_lock, "processes", lambda: procs):
+            with self.assertRaises(TimeoutError) as caught:
+                live_lock.acquire("next run", timeout=1, say=self.said.append)
+            self.assertIn(f"live.exe pid {stray.pid} runs outside any slot", str(caught.exception))
+            self.assertIn(f"next run holds slot 0 and waits for live.exe pid {stray.pid}", "\n".join(self.said))
+            self.assertIsNone(live_lock.read_info(0))  # it gave the slot back
+            self.assertTrue(self.free_for_another_process())
+            with live_lock.acquire("forced run", timeout=1, say=self.said.append, ignore_strays=True):
+                self.assertIn(f"WARNING: live.exe pid {stray.pid} runs outside any slot", self.said[-1])
+            run_log.kill_tree(stray)
+            with live_lock.acquire("next run", timeout=5, say=self.said.append) as slot:
+                self.assertEqual((slot.index, slot.nested_in), (0, None))
+
+    def wait_verb(self, timeout: str = "1") -> tuple[int, str, float]:
+        t0 = time.monotonic()
+        proc = subprocess.run([sys.executable, str(LIFT / "live_lock.py"), "wait", "--timeout", timeout], capture_output=True,
+                              text=True, timeout=60)
+        return proc.returncode, proc.stdout + proc.stderr, time.monotonic() - t0
+
+    def test_the_wait_verb(self):
+        code, text, _ = self.wait_verb()
+        self.assertEqual(code, 0, text)
+        holder = self.holder()
+        code, text, took = self.wait_verb()
+        self.assertEqual(code, 1, text)
+        self.assertLess(took, 10)
+        self.assertIn(f"pid {holder.proc.pid}, test holder", text)
+        self.assertIsNotNone(live_lock.read_info(0))  # the wait took nothing
+        waiter = subprocess.Popen([sys.executable, str(LIFT / "live_lock.py"), "wait", "--timeout", "30"],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(run_log.kill_tree, waiter)
+        time.sleep(1.5)
+        self.assertIsNone(waiter.poll())
+        holder.finish()
+        self.assertEqual(waiter.wait(30), 0)
+
+    def test_waiters_are_listed_while_they_wait(self):
+        holder = self.holder()
+        second = Child(WAIT)
+        self.addCleanup(second.kill)
+        record = self.tmp / "waiting" / f"{second.proc.pid}.json"
+        self.assertTrue(wait_for(record.exists), "".join(second.err))
+        listed = live_lock.status()
+        self.assertIn(f"waiting for a slot: pid {second.proc.pid}, second run, since ", listed)
+        self.assertEqual([i["pid"] for i in live_lock.waiters()], [second.proc.pid])
+        with self.assertRaises(TimeoutError):  # a waiter that gives up takes its record with it
+            live_lock.acquire("third run", timeout=1, say=self.said.append)
+        self.assertFalse(_waiting(self.tmp, os.getpid()).exists())
+        dead = _waiting(self.tmp, 999999)
+        dead.write_text('{"pid": 999999, "what": "ended waiter", "created": 1}\n', encoding="utf-8")
+        self.assertEqual([i["pid"] for i in live_lock.waiters()], [second.proc.pid])
+        self.assertFalse(dead.exists())  # the listing removed the record of an ended waiter
+        holder.finish()
+        self.assertEqual(second.line(), "got 0 own")
+        self.assertTrue(wait_for(lambda: not record.exists()))
+        self.assertNotIn("waiting for a slot", live_lock.status())
+
+
+def _waiting(folder: Path, pid: int) -> Path:
+    return folder / "waiting" / f"{pid}.json"
 
 
 HOLD_CHECKOUT = """
@@ -615,11 +738,11 @@ class RunOutputsTest(unittest.TestCase):
         self.runs, self.builds = [], 0
         for patch in (mock.patch.object(build_live, "OUT", self.out), mock.patch.object(build_live, "run_live", self.fake_run),
                       mock.patch.object(build_live, "build_dll", self.fake_build), mock.patch.object(build_live, "build_exe", lambda: None),
-                      mock.patch.object(build_live.live_lock, "checkout_lock", lambda what: mock.MagicMock())):  # CheckoutLockTest's
+                      mock.patch.object(build_live.live_lock, "checkout_lock", lambda what, **kw: mock.MagicMock())):  # CheckoutLockTest's
             patch.start()
             self.addCleanup(patch.stop)
 
-    def fake_run(self, extra_args):
+    def fake_run(self, extra_args, lock_wait=None):
         self.runs.append(list(extra_args))
         (self.out / "last_run.txt").write_text(self.LOG + f"run {len(self.runs)}\n", encoding="utf-8", newline="\n")
         return 3, self.LOG

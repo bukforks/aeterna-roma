@@ -9,6 +9,8 @@
     python scripts/lift/build_live.py --run --record     the status also goes to port/lifted_live/status.json, and
                                                    the run's log is kept outside the checkout (run_archive.py)
     python scripts/lift/build_live.py --log-at 0x100edd70[,...]   also probe these guest addresses (live_probes.py)
+    python scripts/lift/build_live.py --run --lock-wait 600   wait at most 600 s for this checkout's lock and the
+                                                   live-run slot; exit code 3 when one is not free by then
 
 Output in generated/lifted/live/ (git-ignored):
 
@@ -535,10 +537,10 @@ def stack_bytes_table() -> Path:
     return path
 
 
-def run_live(extra_args) -> tuple[int, str]:
+def run_live(extra_args, lock_wait: float | None = None) -> tuple[int, str]:
     """last_run.txt grows as live.exe prints (run_log.py) and is stdout then stderr once it ends. live.exe is passed
     this launcher's right to take the foreground window, when it has one (run_log.allow_foreground)."""
-    with live_lock.acquire("live.exe (build_live.py --run)"):
+    with live_lock.acquire("live.exe (build_live.py --run)", timeout=lock_wait):
         code, out, err = run_log.run([OUT / "live.exe", "--image", OUT / "image.bin", "--game-dir", IMAGE_PATH.parent,
                                       "--profile", OUT / "profile", *extra_args], OUT / "last_run.txt",
                                      started=lambda proc: print(run_log.allow_foreground(proc.pid), flush=True))
@@ -604,6 +606,9 @@ def main(argv=None) -> int:
                     help="with --run: also write port/lifted_live/status.json and keep the run's log (run_archive.py)")
     ap.add_argument("--archive", type=Path, default=run_archive.DEFAULT_ROOT,
                     help="with --record: folder that keeps the logs (default: %(default)s)")
+    ap.add_argument("--lock-wait", type=float, default=None, metavar="SECONDS",
+                    help="wait at most this long for this checkout's lock and for a live-run slot (exit 3 after); "
+                         "default: no limit")
     ap.add_argument("--adopt-headers", action="store_true",
                     help="core objects without a record of their headers (core/.live_deps.json) are taken to match "
                          "the headers there are now, not recompiled when one is newer: for a generated/ folder copied "
@@ -622,11 +627,16 @@ def main(argv=None) -> int:
     args.probes = live_probes.merge(live_probes.load_defaults(), args.log_at)
     if args.check_core:
         return check_core(args)
-    held = live_lock.checkout_lock(subprocess.list2cmdline(["build_live.py", *(sys.argv[1:] if argv is None else argv)]))
     try:
-        return build_and_run(args, argv)
-    finally:
-        held.release()
+        held = live_lock.checkout_lock(subprocess.list2cmdline(["build_live.py", *(sys.argv[1:] if argv is None else argv)]),
+                                       timeout=args.lock_wait)
+        try:
+            return build_and_run(args, argv)
+        finally:
+            held.release()
+    except TimeoutError as error:  # --lock-wait
+        print(f"build_live.py: {error}", file=sys.stderr, flush=True)
+        return 3
 
 
 def build_and_run(args, argv) -> int:
@@ -641,7 +651,7 @@ def build_and_run(args, argv) -> int:
             args.live_args += ["--survey", str(stack_bytes_table())]
         code, text, found, run, missing = 0, "", [], {}, None
         for _ in range(args.max_rounds if args.run else 0):
-            code, text = run_live(args.live_args)
+            code, text = run_live(args.live_args, args.lock_wait)
             if not args.survey:
                 run = run_record(sys.argv[1:] if argv is None else list(argv))
             hit = MISSING_CODE.search(text)
