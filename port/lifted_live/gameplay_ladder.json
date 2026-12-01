@@ -1,7 +1,7 @@
 {
   "tool": "scripts/lift/gameplay_ladder.py --record",
   "about": "what scripted sessions of the lifted x64 build have done in the game; compared with nothing (the start-up ladder is port/lifted_live/milestones.json)",
-  "reached": 3,
+  "reached": 4,
   "rungs": 10,
   "rung": [
     {
@@ -205,7 +205,48 @@
       ],
       "absent": [],
       "run": [],
-      "status": "not established"
+      "status": "REACHED",
+      "evidence": [
+        "REACHED: guest address 106bc09b, first at 304.976 s, thread 18892 (main)",
+        "REACHED: guest address 106c3a92, first at 452.031 s, thread 18892 (main)"
+      ],
+      "archive": "20261201-044437-521c01ebea",
+      "log_sha256": "7ff18da2da778de6a6f034e01ba0fff0a0e3f1afd44feb5604b98b5fea74d573",
+      "log": "generated/lifted/battle_ticks/c2_main_rome/run.txt",
+      "build": {
+        "live_exe_sha256": "5ba776800f8ba289b8bc548187831220e40e496f6bae1db025d4e8c7f7b8b60a",
+        "lifted_dll_sha256": "a495a0696dfe49fd3e5a45b8d0f8f30a8f47ceb5aa67d8e775f41195f2653ed7",
+        "source_commit": "7414173ca66ea0c3a950e39ac1d6aba86583c208",
+        "source_changed": false,
+        "mode": "campaign",
+        "switches": [
+          "constant_random_seed true",
+          "game_startup_mode campaign main_rome"
+        ],
+        "arguments": [
+          "--image",
+          "generated\\lifted\\live\\image.bin",
+          "--game-dir",
+          "Total War Rome II",
+          "--profile",
+          "generated\\lifted\\battle_ticks\\c2_main_rome\\profile",
+          "--max-insns",
+          "0",
+          "--max-frames",
+          "0",
+          "--max-seconds",
+          "1800",
+          "--stop-file",
+          "generated\\lifted\\battle_ticks\\c2_main_rome\\stop.request",
+          "--screenshots",
+          "300:generated\\lifted\\battle_ticks\\c2_main_rome\\shots\\frame_300.bmp;340:generated\\lifted\\battle_ticks\\c2_main_rome\\shots\\frame_340.bmp;400:generated\\lifted\\battle_ticks\\c2_main_rome\\shots\\frame_400.bmp;500:generated\\lifted\\battle_ticks\\c2_main_rome\\shots\\frame_500.bmp",
+          "--last-frame",
+          "generated\\lifted\\battle_ticks\\c2_main_rome\\shots\\last_frame.bmp",
+          "--stop-after",
+          "106c3a5e+90"
+        ]
+      },
+      "recorded": "2026-12-01"
     },
     {
       "id": "turn",
