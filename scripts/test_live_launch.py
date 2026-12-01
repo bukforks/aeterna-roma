@@ -216,6 +216,13 @@ class RunnerOutputTest(unittest.TestCase):
         self.assertIn("worker_track(g_c, 1);", worker)
         self.assertIn("worker_track(g_c, 0);", worker)
 
+    def test_quits_name_their_caller(self):
+        text = self.source()
+        self.assertIn('printf("[quit] PostQuitMessage(%d) called from %08x on thread %lu at frame %llu\\n"',
+                      self.between(text, "SHIM(PostQuitMessage) {", "\n}\n"))
+        self.assertIn("wm_line(hwnd, msg);", self.between(text, "static LRESULT CALLBACK host_wndproc_trampoline(", "switch (msg)"))
+        self.assertIn('printf("[wm] DestroyWindow of the game\'s window called from %08x', self.between(text, "SHIM(DestroyWindow) {", "\n}\n"))
+
 
 class CompatLayerTest(unittest.TestCase):
     """run_log.launcher_line with the registry replaced: the layer a path has, or none."""

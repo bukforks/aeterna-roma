@@ -1725,6 +1725,11 @@ static void activate_for_script(void) {
     SendMessageW(g_main_hwnd, WM_ACTIVATE, (WPARAM)WA_ACTIVE, 0);
 }
 
+/* The last scripted message this thread took off the script, and whether DispatchMessageW is handing one to a window
+ * procedure now: a [wm] line says whether a scripted event sent its WM_CLOSE or WM_DESTROY. */
+static __declspec(thread) MSG g_scripted_taken;
+static __declspec(thread) int g_scripted_dispatch;
+
 /* The next --input message due (live_input.c). Positions are the game window's client area; where that area is
  * on the screen now is added here. caller is the guest's return address (printed with each message taken), msgless
  * whether the guest passed no MSG (the message is then dropped, as natively). */
@@ -1752,6 +1757,7 @@ static int next_synthetic_msg(HWND filter_hwnd, UINT wmin, UINT wmax, UINT flags
         out->time = GetTickCount();
         activate_for_script();
         if ((flags & PM_REMOVE) != 0u) {
+            g_scripted_taken = *out;
             printf("[input] frame=%llu msg=0x%x wp=0x%x lp=0x%x client=(%ld,%ld) of %ldx%ld screen=(%ld,%ld) "
                    "taken at %08x%s\n",
                    (unsigned long long)cur, out->message, (uint32_t)out->wParam, (uint32_t)out->lParam,
@@ -3082,10 +3088,24 @@ static void win_unbind_hwnd(HWND hwnd) {
     LeaveCriticalSection(&g_win_lock);
 }
 
+/* [wm]: the game's window gets WM_CLOSE or WM_DESTROY (runner-m-quit-attribution). */
+static void wm_line(HWND hwnd, UINT msg) {
+    HWND fg = GetForegroundWindow();
+    char cls[64] = "";
+    if (fg != NULL && fg != hwnd) GetClassNameA(fg, cls, (int)sizeof cls);
+    printf("[wm] %s for the game's window at frame %llu, thread %lu; foreground window: %s%s%s; %s\n",
+           msg == WM_CLOSE ? "WM_CLOSE" : "WM_DESTROY", (unsigned long long)g_present_count, GetCurrentThreadId(),
+           fg == hwnd ? "the game's" : fg == NULL ? "none" : "of class \"", cls, fg != hwnd && fg != NULL ? "\"" : "",
+           g_scripted_dispatch != 0 ? "sent while a scripted message is dispatched" : "no scripted message being dispatched");
+}
+
 static LRESULT CALLBACK host_wndproc_trampoline(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     uint32_t proc = win_bind_hwnd(hwnd, g_creating_wndproc);
     uint32_t args[4];
     int stopped;
+    if ((msg == WM_CLOSE || msg == WM_DESTROY) && hwnd != NULL && hwnd == g_main_hwnd) {
+        wm_line(hwnd, msg);
+    }
     if (proc == 0u || g_c == NULL || g_stopping != 0) {
         if (msg == WM_NCDESTROY) win_unbind_hwnd(hwnd);
         return DefWindowProcW(hwnd, msg, wp, lp);
@@ -3255,6 +3275,10 @@ SHIM(DestroyWindow) {
     HWND hwnd = H32(HWND, a[0]);
     BOOL ok;
     (void)c;
+    if (hwnd != NULL && hwnd == g_main_hwnd) {
+        printf("[wm] DestroyWindow of the game's window called from %08x on thread %lu at frame %llu\n", a[-1],
+               GetCurrentThreadId(), (unsigned long long)g_present_count);
+    }
     ok = DestroyWindow(hwnd);
     LAST_ERROR();
     if (ok) {
@@ -3638,7 +3662,16 @@ SHIM(DispatchMessageW) {
             return stopped ? 0u : g_c->r[LM_EAX];
         }
     }
-    return (uint32_t)DispatchMessageW(&m);
+    {
+        int scripted = inp_active(&g_inp) && m.message == g_scripted_taken.message && m.hwnd == g_scripted_taken.hwnd
+                       && m.wParam == g_scripted_taken.wParam && m.lParam == g_scripted_taken.lParam
+                       && m.time == g_scripted_taken.time;
+        LRESULT r;
+        g_scripted_dispatch += scripted;
+        r = DispatchMessageW(&m);
+        g_scripted_dispatch -= scripted;
+        return (uint32_t)r;
+    }
 }
 
 SHIM(SendMessageW) {
@@ -3648,7 +3681,13 @@ SHIM(SendMessageW) {
     }
     return (uint32_t)SendMessageW(H32(HWND, a[0]), a[1], (WPARAM)a[2], (LPARAM)(int32_t)a[3]);
 }
-SHIM(PostQuitMessage) { (void)c; PostQuitMessage((int)(int32_t)a[0]); return 0u; }
+SHIM(PostQuitMessage) {
+    (void)c;
+    printf("[quit] PostQuitMessage(%d) called from %08x on thread %lu at frame %llu\n", (int)(int32_t)a[0], a[-1],
+           GetCurrentThreadId(), (unsigned long long)g_present_count);
+    PostQuitMessage((int)(int32_t)a[0]);
+    return 0u;
+}
 SHIM(GetMessageExtraInfo) { (void)c; (void)a; return (uint32_t)GetMessageExtraInfo(); }
 SHIM(SetTimer) {
     HWND hwnd = a[0] != 0u ? H32(HWND, a[0]) : NULL;
