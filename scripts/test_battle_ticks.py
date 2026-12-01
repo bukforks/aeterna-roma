@@ -463,6 +463,19 @@ class RunTests(unittest.TestCase):
         self.assertEqual(sorted(f.name for f in (run_dir / "replays").iterdir()), ["det_input.replay"])
         self.assertEqual((run_dir / "replays" / "det_input.replay").read_bytes(), b"a replay to play")
 
+    def test_the_launcher_s_replay_is_kept_when_the_copied_profile_held_the_same(self) -> None:
+        """A --replay FILE whose bytes the copied profile already holds under the launcher's name (a run of the same
+        replay left it there) is still kept in replays/: it is this run's input, not a replay the copy brought."""
+        rome2 = self.earlier_run(self.live / "profile")
+        replay = self.dir / "input.replay"
+        replay.write_bytes(b"a replay to play")
+        (rome2 / "replays" / f"{battle_ticks.REPLAY_NAME}.replay").write_bytes(b"a replay to play")
+        self.fake_args = ["--lines", "guest: one", "--end", "exit"]
+        code, run_dir, s = self.run_it("--replay", str(replay), "--ticks", "5")
+        self.assertEqual((s["verdict"], code), ("live.exe ended by itself, exit code 0", 0))
+        self.assertEqual(sorted(f.name for f in (run_dir / "replays").iterdir()), ["det_input.replay"])
+        self.assertEqual((run_dir / "replays" / "det_input.replay").read_bytes(), b"a replay to play")
+
 
 class Sides:
     """Two run folders laid out as the launchers leave them: <run>/ticks and <run>/profile (run_original.py's layout)."""
