@@ -1126,20 +1126,28 @@ at the process list once a minute, logged the game's exit 42 s after it, and
 the owner's `scripts\preferences.script.txt` was rewritten in the same second,
 26 s after the launcher's first look. Each look's whole list is kept
 (`runs\<stamp>\owner_profile_{before,after,settled}.json`), the latest also as
-`owner_profile_last_look.json` in the records folder, and the next pre-flight
-compares the profile with it, so a change after a run's last look is still
-caught. Any registry change to a key the Steam install shares, any change to
-the owner's profile (also one the owner made, for example by playing the Steam
-game), or a second `Rome2.exe` writes `run_original.blocked`, and no later
-launch starts until a person removes it; a `menu` refused for a profile change
-adds it to that file and takes the profile as it is then as the last look, so
-removing the file is what accepts the change. `--check` prints the checks and
+`owner_profile_last_look.json`, and the next pre-flight compares the profile
+with it, so a change after a run's last look is still caught. Any registry
+change to a key the Steam install shares, any change to the owner's profile
+(also one the owner made, for example by playing the Steam game), a dialog or a
+second `Rome2.exe` is a blocker, and no later launch starts while
+`run_original.blocked` exists; a `menu` refused for a profile change adds it to
+that file and takes the profile as it is then as the last look, so a person's
+removal of the file is what accepts the change. The file is written when a
+launch begins ("NOT COMPLETE") and again with the first look's blockers before
+the list after the run becomes the last look and `Rome2_autotest` is moved
+away; it is taken away only when the second look found nothing. So a launcher
+ended on the way (a closed console, a shell's time limit: a run to the menu
+takes about 200 s) leaves a stop, not a pass. `--check` prints the checks and
 starts nothing.
 
 The records are kept in one folder outside the repository that every checkout
-reads, `X:\Sandbox\aeterna-k\records` (each run's own folder under `runs\`):
+reads, `X:\Sandbox\aeterna-k\records` (each run's own folder under `runs\`).
+It is `run_original.py`'s default `--records`, and the stop file and the last
+look are always kept and looked for there, whatever `--records` names (a stop
+file in the `--records` folder also stops a launch):
 
-    python scripts/lift/run_original.py menu --records X:\Sandbox\aeterna-k\records --reg-backup X:\Sandbox\aeterna-k\reg_backup
+    python scripts/lift/run_original.py menu --reg-backup X:\Sandbox\aeterna-k\reg_backup
     python scripts/lift/compare_rungs.py --records X:\Sandbox\aeterna-k\records
     python scripts/lift/gate.py --records X:\Sandbox\aeterna-k\records
 

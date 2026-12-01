@@ -1,7 +1,14 @@
 r"""Starts the pinned 2023 Rome2.exe unattended, with every watcher armed, and ends it at the main menu.
 
     python scripts/lift/run_original.py --check [--records DIR]      every pre-flight check; launches nothing
-    python scripts/lift/run_original.py menu --records DIR           one launch to the main menu (an elevated prompt)
+    python scripts/lift/run_original.py menu [--records DIR]         one launch to the main menu (an elevated prompt)
+
+--records defaults to the canonical records folder X:\Sandbox\aeterna-k\records (STATE). Whatever it names, the stop
+note run_original.blocked and the last look at the owner's profile are kept in STATE, so one note stops a launch from
+every checkout and with any --records; a note in the --records folder also stops it. A launch to the menu takes about
+200 s and up to about 20 min (the settle look, the monitor's wait): start it as a background task. A launcher ended on
+the way (a closed console, a shell's time limit) leaves its note behind: the note is written when the launch begins and
+taken away only after the last look found nothing.
 
 The owner's approval (2026-11-30): unattended launches of X:\decompilation\Total War Rome II\Rome2.exe (SHA-256
 332de1aa..., with empire.retail.dll d0d9805f..., scripts/lift/provenance.py pins both) with "-sptest", watched from
@@ -47,11 +54,14 @@ WHAT A LAUNCH DOES, in order (menu):
   1. The checks of --check; any failure ends it before anything is started. Among them: both hashes; no Rome2.exe,
      live.exe or orig32.exe running; no compatibility layer for the exe's path; no watch session or monitor of Rome2.exe
      open elsewhere; the OutputDebugString listener free; no Rome2_autotest folder (each run starts on an empty one);
-     no run_original.blocked in the records folder; the owner's profile as the last look saw it
-     (<records>/owner_profile_last_look.json, else the last run's launch.json). A `menu` refused for a change there
-     adds it to run_original.blocked and takes the list now as the last look: the owner's removal of the note is
-     what accepts it.
-  2. The machine's live-run slot (scripts/lift/live_lock.py): at most one live.exe, orig32.exe or Rome2.exe.
+     no run_original.blocked in STATE or in the records folder; the owner's profile as the last look saw it
+     (STATE/owner_profile_last_look.json, else the last run's launch.json). A `menu` refused for a change there
+     adds it to STATE/run_original.blocked and takes the list now as the last look: the owner's removal of the note
+     is what accepts it.
+  2. The machine's live-run slot (scripts/lift/live_lock.py): at most one live.exe, orig32.exe or Rome2.exe. With the
+     slot held, the checks once more, then this run's note STATE/run_original.blocked, "NOT COMPLETE", before anything
+     else: it stays if the launcher ends before step 9 is done. A launch that ends before the game is started (a
+     watcher that did not arm) takes it away.
   3. reg export of HKCU\Software\The Creative Assembly (reg.exe; read only) to the run's folder, and the first one
      also to --reg-backup; a list (name, size, modification time) of every file of the owner's profile
      %APPDATA%\The Creative Assembly\Rome2 and of the game's folder. The owner's files of at most 1 MiB (preferences,
@@ -66,15 +76,19 @@ WHAT A LAUNCH DOES, in order (menu):
      mod_question_dlg). A Rome2.exe that appears within 15 s after (the restart above) is ended the same way.
   7. The records: windows and log (watch_rungs), the monitor's (it is ended once it has written them, and its re-armed
      empty session stopped and its trace deleted), the game's mods.log.txt and gfx.log.txt (watch_rungs vfs-log).
-  8. reg export again and its differences; the lists again and theirs. Then, --settle-seconds after the game ended
-     (150 by default: NvBackend acts on an exit up to a minute late, see above), the registry and the owner's profile
-     once more. Each look's whole list is kept: runs/<stamp>/owner_profile_{before,after,settled}.json, and the latest
-     as <records>/owner_profile_last_look.json, which the next pre-flight compares (step 1): a change after the last
-     look is caught there. A difference in a key the Steam install uses (...\Rome2, ...\"Rome2", ...\Launcher), or
-     any change in the owner's profile, is a BLOCKER: it is written to <records>/run_original.blocked and no later
-     launch starts until the owner has looked and removed that file. Nothing here writes to the registry.
-  9. The Rome2_autotest folder is moved into the run's folder (the next run starts on an empty one and the owner's
-     application data is left as it was); runs/<stamp>/launch.json says what happened, with every record's size.
+  8. reg export again and its differences; the lists again and theirs. A difference in a key the Steam install uses
+     (...\Rome2, ...\"Rome2", ...\Launcher), any change in the owner's profile, a dialog or a second Rome2.exe is a
+     BLOCKER. The blockers so far go into the note (still NOT COMPLETE) and into runs/<stamp>/launch.json before
+     anything else is done; only then does the list after the run become STATE/owner_profile_last_look.json and the
+     Rome2_autotest folder move into the run's folder (the next run starts on an empty one and the owner's
+     application data is left as it was).
+  9. --settle-seconds after the game ended (150 by default: NvBackend acts on an exit up to a minute late, see above),
+     the registry and the owner's profile once more; its blockers go into the note before its list becomes the last
+     look. Each look's whole list is kept: runs/<stamp>/owner_profile_{before,after,settled}.json, and the latest as
+     the last look, which the next pre-flight compares (step 1): a change after the last look is caught there. Then
+     launch.json once more, with every record's size, and the note: with a blocker it stays, saying the blockers, and
+     no later launch starts until the owner has looked and removed it; with none it is taken away (unless another
+     hand changed it). Nothing here writes to the registry.
 """
 from __future__ import annotations
 
@@ -107,8 +121,9 @@ SHARED_KEYS = (REG_ROOT + "\\Rome2", REG_ROOT + '\\"Rome2"', REG_ROOT + "\\Launc
 RUNNERS = ("rome2.exe", "live.exe", "orig32.exe")
 MENU = "TIME TO FIRST FRAME"
 DIALOG_CLASSES = ("#32770", "mod_question_dlg")
+STATE = Path(r"X:\Sandbox\aeterna-k\records")  # the canonical records folder; the stop note and the last look are kept here
 BLOCKED = "run_original.blocked"
-LAST_LOOK = "owner_profile_last_look.json"  # in the records folder: the latest list of the owner's profile a look took
+LAST_LOOK = "owner_profile_last_look.json"  # in STATE: the latest list of the owner's profile a look took
 SMALL_FILE = 1 << 20  # the owner's files up to this size are copied before each launch
 SETTLE_SECONDS = 150.0  # the second look after the game's exit: NvBackend acts on an exit at its next look, once a minute
 SESSION, MONITOR = "aeterna_watch_rome2", "Global\\aeterna_watch_rome2_monitor"  # watch_game.Watch("Rome2.exe")
@@ -246,20 +261,34 @@ def since_look(last: dict | None, now: dict[str, tuple[int, int]]) -> list[str]:
     return [] if last.get("digest") == digest else [f"list digest {str(last.get('digest'))[:16]} -> {digest[:16]} (that look kept no list)"]
 
 
+def stop_folders(records: Path) -> list[Path]:
+    """Where the stop note and the last look are looked for: STATE, whatever --records names, and the records folder
+    too when it is another one (a note there stops a launch as well). Notes and looks are written to STATE only."""
+    same = os.path.normcase(os.path.abspath(records)) == os.path.normcase(os.path.abspath(STATE))
+    return [STATE] if same else [STATE, records]
+
+
 def last_look(records: Path) -> dict | None:
-    """The latest look at the owner's profile: <records>/owner_profile_last_look.json, else the look after the latest
-    run in its launch.json (its digest only); None when no run has looked."""
-    try:
-        return json.loads((records / LAST_LOOK).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        pass
-    for launch in sorted((records / "runs").glob("*/launch.json"), reverse=True):
-        try:
-            after = json.loads(launch.read_text(encoding="utf-8")).get("owner_profile_after")
-        except (OSError, ValueError):
+    """The latest look at the owner's profile: owner_profile_last_look.json in STATE (then in the records folder), else
+    the look after the latest run in its launch.json (its digest only); None when no run has looked. A last look that
+    exists but cannot be read is a look whose digest nothing matches, so the pre-flight refuses."""
+    folders = stop_folders(records)
+    for folder in folders:
+        path = folder / LAST_LOOK
+        if not path.exists():
             continue
-        if after and after.get("digest"):
-            return {"run": launch.parent.name, "look": "after the run (launch.json)", "digest": after["digest"]}
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            return {"run": "?", "look": f"{path}, which could not be read ({type(error).__name__}: {error})", "digest": ""}
+    for folder in folders:
+        for launch in sorted((folder / "runs").glob("*/launch.json"), reverse=True):
+            try:
+                after = json.loads(launch.read_text(encoding="utf-8")).get("owner_profile_after")
+            except (OSError, ValueError):
+                continue
+            if after and after.get("digest"):
+                return {"run": launch.parent.name, "look": "after the run (launch.json)", "digest": after["digest"]}
     return None
 
 
@@ -268,17 +297,42 @@ def write_look(path: Path, seen: dict) -> None:
 
 
 def note_profile_change(records: Path, run: str, what: str) -> list[str]:
-    """A change in the owner's profile since the last look: added to run_original.blocked, and the list now becomes the
-    last look, so that the owner's removal of the note is what accepts it. Returns the change (empty: none)."""
+    """A change in the owner's profile since the last look: added to STATE/run_original.blocked, and the list now
+    becomes the last look, so that the owner's removal of the note is what accepts it. Returns the change (empty: none)."""
     now = snapshot(PROFILE_ROOT / OWN_PROFILE)
     last = last_look(records)
     changed = since_look(last, now)
     if changed:
-        with open(records / BLOCKED, "a", encoding="utf-8", newline="\n") as note:
+        STATE.mkdir(parents=True, exist_ok=True)
+        with open(STATE / BLOCKED, "a", encoding="utf-8", newline="\n") as note:
             note.write(f"{datetime.datetime.now().isoformat(timespec='seconds')}, {what}: the owner's profile changed after the last look "
                        f"({last.get('look')}, run {last.get('run')}, {last.get('time', 'time not kept')}):\n" + "".join(f"  {line}\n" for line in changed))
-        write_look(records / LAST_LOOK, look(now, run, what))
+        write_look(STATE / LAST_LOOK, look(now, run, what))
     return changed
+
+
+def stop_checks(records: Path) -> tuple[list[str], list[str]]:
+    """(refusals, notes) of the stop note and the last look: a run_original.blocked in STATE or in the records folder,
+    and a change in the owner's profile since the last look."""
+    refusals, notes = [], []
+    folders = stop_folders(records)
+    for folder in folders:
+        blocked = folder / BLOCKED
+        if blocked.exists():
+            refusals.append(f"{blocked} exists: an earlier run changed what the owner must look at first, or did not complete its looks:\n"
+                            + blocked.read_text(encoding="utf-8", errors="replace").strip())
+    if not refusals:
+        notes.append(f"no {BLOCKED} in " + " or ".join(str(folder) for folder in folders))
+    own = PROFILE_ROOT / OWN_PROFILE
+    now, last = snapshot(own), last_look(records)
+    changed = since_look(last, now)
+    if changed:
+        refusals.append(f"the owner's profile {own} changed after the last look ({last.get('look')}, run {last.get('run')}, "
+                        f"{last.get('time', 'time not kept')}): {changed[:10]}; the owner must look at it first")
+    notes.append((f"the owner's profile {own}: {len(now)} files and folders" if own.is_dir() else f"no {own}")
+                 + (f", as the last look saw it ({last.get('look')}, run {last.get('run')})" if last and not changed
+                    else "; no earlier look" if not last else ""))
+    return refusals, notes
 
 
 def copy_small(folder: Path, to: Path, limit: int = SMALL_FILE) -> tuple[int, int, list[str]]:
@@ -419,19 +473,9 @@ def checks(exe: Path, records: Path, need_elevation: bool) -> tuple[list[str], l
         refusals.append(f"{run_profile} exists: each run starts on an empty profile; it is a previous run's (move it into that run's folder)")
     else:
         notes.append(f"no {run_profile}: the run starts on an empty profile")
-    blocked = records / BLOCKED
-    if blocked.exists():
-        refusals.append(f"{blocked} exists: an earlier run changed what the owner must look at first:\n"
-                        + blocked.read_text(encoding="utf-8", errors="replace").strip())
-    own = PROFILE_ROOT / OWN_PROFILE
-    now, last = snapshot(own), last_look(records)
-    changed = since_look(last, now)
-    if changed:
-        refusals.append(f"the owner's profile {own} changed after the last look ({last.get('look')}, run {last.get('run')}, "
-                        f"{last.get('time', 'time not kept')}): {changed[:10]}; the owner must look at it first")
-    notes.append((f"the owner's profile {own}: {len(now)} files and folders" if own.is_dir() else f"no {own}")
-                 + (f", as the last look saw it ({last.get('look')}, run {last.get('run')})" if last and not changed
-                    else "; no earlier look" if not last else ""))
+    stop_refusals, stop_notes = stop_checks(records)
+    refusals += stop_refusals
+    notes += stop_notes
     notes.append("live-run slot: " + live_lock.status().replace("\n", "; "))
     return refusals, notes
 
@@ -456,6 +500,7 @@ class Launch:
         self.lock = threading.Lock()
         self.started: dict[int, str] = {}  # the processes the game started
         self.game_pid = 0
+        self.note_text = ""  # this run's text in STATE/run_original.blocked, as last written
 
     def say(self, text: str) -> None:
         with self.lock:
@@ -534,21 +579,55 @@ class Launch:
             refusals, _ = checks(self.exe, self.records, True)  # again, now that the slot is held
             for refusal in refusals:
                 self.say(f"REFUSED: {refusal}")
-            return self.refused() if refusals else self.launch()
+            if refusals:
+                return self.refused()
+            self.write_note(f"the launch began at {datetime.datetime.now().isoformat(timespec='seconds')}; nothing has been looked at "
+                            "after the run yet")
+            self.say(f"written {STATE / BLOCKED} (NOT COMPLETE): it stays until the last look after the run found nothing")
+            return self.launch()
         finally:
             slot.release()
 
     def refused(self) -> int:
-        """A refused launch: a change in the owner's profile among the reasons goes into run_original.blocked."""
+        """A refused launch: a change in the owner's profile among the reasons goes into STATE/run_original.blocked."""
         if note_profile_change(self.records, self.stamp, f"pre-flight of run {self.stamp} (refused)"):
-            self.say(f"the change in the owner's profile is added to {self.records / BLOCKED}, and the list now is the last look")
+            self.say(f"the change in the owner's profile is added to {STATE / BLOCKED}, and the list now is the last look")
         return 2
 
+    def write_note(self, pending: str | None) -> None:
+        """This run's stop note, STATE/run_original.blocked, as things stand: with `pending` (what is not yet done) it
+        says NOT COMPLETE, so that a launcher ended on the way leaves a stop and not a pass; then the blockers so far.
+        The pre-flight refused any earlier note, so the file is this run's own."""
+        lines = [f"run {self.stamp} ({self.run}):"]
+        if pending is not None:
+            lines.append(f"NOT COMPLETE: {pending}. This note stays when the launcher ends before its last look after the run: "
+                         f"the registry (compare {self.run / 'reg_before.reg'} with a fresh export) and the owner's profile "
+                         f"({self.run / 'owner_profile_before.json'}; its small files in {self.run / 'owner_profile_before'}) are "
+                         f"then not known to be as before. {self.run / 'launch.txt'} says how far the run came.")
+        lines += self.blockers
+        text = "\n".join(lines) + "\n"
+        STATE.mkdir(parents=True, exist_ok=True)
+        (STATE / BLOCKED).write_text(text, encoding="utf-8", newline="\n")
+        self.note_text = text
+
+    def take_note_away(self, why: str) -> None:
+        """Removes this run's note: only when it is as this run wrote it (another hand's text stays)."""
+        note = STATE / BLOCKED
+        try:
+            text = note.read_text(encoding="utf-8")
+        except OSError:
+            text = None
+        if text is not None and text == self.note_text:
+            note.unlink()
+            self.say(f"{note} taken away: {why}")
+        elif text is not None:
+            self.say(f"{note} is NOT taken away ({why}): it is not as this run wrote it")
+
     def look_at_profile(self, what: str, snap: dict) -> None:
-        """Keeps a look's whole list in the run's folder and as the records folder's last look."""
+        """Keeps a look's whole list in the run's folder and as the last look (STATE)."""
         seen = look(snap, self.stamp, what)
         write_look(self.run / f"owner_profile_{what}.json", seen)
-        write_look(self.records / LAST_LOOK, seen)
+        write_look(STATE / LAST_LOOK, seen)
 
     def launch(self) -> int:
         import etw_scope as etw
@@ -597,6 +676,7 @@ class Launch:
                 time.sleep(0.25)
             if not armed():
                 self.say("REFUSED: watch_game.py's monitor did not arm within 30 s; nothing was started")
+                self.take_note_away("the game was not started")
                 return 2
             rungs.start()
             time.sleep(1.0)
@@ -607,6 +687,7 @@ class Launch:
                 listening = "error" not in held  # the names are held, and by this process's recorder
             if not listening:
                 self.say(f"REFUSED: the OutputDebugString listener did not start ({held.get('error')}); nothing was started")
+                self.take_note_away("the game was not started")
                 return 2
             self.say(f"watchers armed: {SESSION} with its monitor (records in {self.records}), the window and OutputDebugString recorders")
             self.t0, self.wall0 = time.monotonic(), time.time()
@@ -747,7 +828,6 @@ class Launch:
         self.say(f"registry: {len(diff)} differences" if diff else "registry: no difference between the exports before and after")
         own = PROFILE_ROOT / OWN_PROFILE
         own_after = snapshot(own)
-        self.look_at_profile("after", own_after)
         own_diff = snapshot_diff(own_before, own_after)
         self.report["owner_profile_after"] = {"files": len(own_after), "digest": snapshot_digest(own_after), "differences": own_diff}
         self.say(f"the owner's profile {own}: " + ("unchanged (names, sizes, modification times)" if not own_diff else f"{len(own_diff)} CHANGES"))
@@ -760,6 +840,13 @@ class Launch:
         run_profile = PROFILE_ROOT / RUN_PROFILE
         created = snapshot(run_profile)
         self.report["run_profile"] = {"path": str(run_profile), "files": {k: v[0] for k, v in sorted(created.items())}}
+        # The first look's blockers on disk (the note, then launch.json) before anything else: only then does the list
+        # after the run become the last look and Rome2_autotest move away, the two things the next pre-flight would
+        # otherwise refuse on.
+        self.write_note(f"the first look after the run is done (its blockers below, if any); the second look, "
+                        f"{self.settle_seconds:.0f} s after the game ended, is not")
+        self.write_report(complete=False)
+        self.look_at_profile("after", own_after)
         if run_profile.is_dir() and not running(("rome2.exe",)):
             try:
                 shutil.move(str(run_profile), str(self.run / "profile"))
@@ -771,24 +858,32 @@ class Launch:
         except (Exception, KeyboardInterrupt) as error:  # the blockers found so far must still be written
             self.blockers.append(f"the second look after the run did not complete ({type(error).__name__}: {error}): the owner's profile and "
                                  "the registry are not known to be as the first look saw them")
+        if self.blockers:
+            self.write_note(None)
+            for blocker in self.blockers:
+                self.say(f"BLOCKER: {blocker}")
+            self.say(f"written {STATE / BLOCKED}: no later launch starts until it is removed")
+        self.write_report(complete=True)
+        if not self.blockers:
+            self.take_note_away("the looks after the run found nothing")
+        return 1 if self.blockers else 0
+
+    def write_report(self, complete: bool) -> None:
+        """runs/<stamp>/launch.json as things stand; complete is False until the second look is done."""
         records = {}
         for path in sorted(self.records.iterdir()):
             if path.is_file() and self.wall0 and path.stat().st_mtime >= self.wall0 - 5:
                 records[path.name] = path.stat().st_size
         self.report["records_written"] = records
         self.report["blockers"] = self.blockers
-        if self.blockers:
-            (self.records / BLOCKED).write_text(f"run {self.stamp}:\n" + "\n".join(self.blockers) + "\n", encoding="utf-8", newline="\n")
-            for blocker in self.blockers:
-                self.say(f"BLOCKER: {blocker}")
-            self.say(f"written {self.records / BLOCKED}: no later launch starts until it is removed")
+        self.report["complete"] = complete
         (self.run / "launch.json").write_text(json.dumps(self.report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
-        self.say(f"{self.run / 'launch.json'}")
-        return 1 if self.blockers else 0
+        self.say(f"{self.run / 'launch.json'}" + ("" if complete else " (the second look is not done yet)"))
 
     def settled(self, reg_before: dict, reg_diff_after: list, own_before: dict, own_after: dict) -> None:
         """The second look, --settle-seconds after the game ended: what another program does on the game's exit comes
-        later than the first look (NvBackend: up to a minute later). The registry and the owner's profile again."""
+        later than the first look (NvBackend: up to a minute later). The registry and the owner's profile again; their
+        blockers go into the note before the list becomes the last look."""
         wait = (self.game_end or time.monotonic()) + self.settle_seconds - time.monotonic()
         if wait > 0:
             self.say(f"waiting {wait:.0f} s, until {self.settle_seconds:.0f} s after the game ended, for the second look")
@@ -804,7 +899,6 @@ class Launch:
                  "registry, second look: no difference the first look did not see")
         own = PROFILE_ROOT / OWN_PROFILE
         own_settled = snapshot(own)
-        self.look_at_profile("settled", own_settled)
         later_own = snapshot_diff(own_after, own_settled)
         self.report["owner_profile_settled"] = {"files": len(own_settled), "digest": snapshot_digest(own_settled),
                                                 "seconds_after_the_game_ended": round(time.monotonic() - self.game_end, 1) if self.game_end else None,
@@ -813,15 +907,17 @@ class Launch:
         self.say(f"the owner's profile {own}, second look: " + ("as at the first look" if not later_own else f"{len(later_own)} CHANGES since the first look"))
         if later_own:
             self.blockers.append(f"the owner's profile changed after the first look after the run: {later_own[:10]}")
+        self.write_note("the second look is done; launch.json is not yet complete")
+        self.look_at_profile("settled", own_settled)
 
 
 def main(argv=None) -> int:
-    import watch_d3d
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("verb", nargs="?", choices=("menu",), help="menu: one launch to the main menu (without it: --check)")
     ap.add_argument("--check", action="store_true", help="the pre-flight checks only; nothing is started")
     ap.add_argument("--exe", type=Path, default=EXE, help="the Rome2.exe to start; refused unless it and its empire.retail.dll are the pinned ones")
-    ap.add_argument("--records", type=Path, default=watch_d3d.OUT, help="the records folder (default generated/lifted/d3d_watch)")
+    ap.add_argument("--records", type=Path, default=STATE,
+                    help=f"the records folder (default {STATE}); the stop note and the last look are kept in {STATE} whatever it names")
     ap.add_argument("--reg-backup", type=Path, help="a folder that also gets the registry export made before the launch")
     ap.add_argument("--max-seconds", type=float, default=600.0, help="end the game this long after its start, menu or not")
     ap.add_argument("--menu-seconds", type=float, default=30.0, help="end it this long after the menu line")
@@ -843,6 +939,7 @@ def main(argv=None) -> int:
         print("run_original: " + ("a launch would be refused" if refusals else "a launch would start") + "; nothing was started")
         return 1 if refusals else 0
     records.mkdir(parents=True, exist_ok=True)
+    STATE.mkdir(parents=True, exist_ok=True)
     return Launch(args.exe, records, args.reg_backup, args.max_seconds, args.menu_seconds, args.close_seconds, args.monitor_seconds,
                   args.settle_seconds).go()
 
