@@ -137,6 +137,8 @@ class SwitchTests(unittest.TestCase):
         self.assertEqual(battle_ticks.switches(200), ["constant_random_seed true", "DUMP_TICKLOGS 200", "force_exit_after_battle true",
                                                       "game_startup_mode battle script\\py_pydna\\py_battle.xml"])
         self.assertIn("ALWAYS_SAVE_BATTLE_REPLAY true", battle_ticks.switches(600, save_replay=True))
+        self.assertEqual(battle_ticks.switches(None, force_exit=False), ["constant_random_seed true",
+                                                                         "game_startup_mode battle script\\py_pydna\\py_battle.xml"])
 
     def test_modes(self) -> None:
         sw = battle_ticks.switches

@@ -20,9 +20,13 @@ profile, as scripts\\user.script.txt (read after preferences.script.txt):
     constant_random_seed true;              battle seed 0x6394 instead of timeGetTime() (0x10caec30); not in front_end
     ALWAYS_SAVE_BATTLE_REPLAY true;         with --save-replay: replays\\battle_live.replay, written as it plays
     DUMP_TICKLOGS N;                        with --ticks N
-    force_exit_after_battle true;           in the modes that start a battle (BATTLE_MODES)
+    force_exit_after_battle true;           in the modes that start a battle (BATTLE_MODES), unless --no-force-exit
     game_startup_mode <MODE> <WORDS>;       not in front_end, the mode the game starts in without one (0x100e3202)
     NAME VALUE;                             each --set NAME=VALUE, last
+force_exit_after_battle is a command (0x1000df30 registers it with the handler 0x10189e80, which reads a true/false word
+into the byte 0x11afa8e4) whose help text is "Exit from battle after it is finished without showing results screen.
+Useful for automated replay runs." (0x117474e0). The battle manager's phase update 0x101b35f0 reads the byte in phase C
+(Complete): set, it goes on to phase D (0x101b3aca-0x101b3ad3).
 --mode is one of MODES, start-up modes the image's start-up function 0x100e6f50 compares the mode word with: battle
 (0x100e71dc; benchmark joins its call 0x100e5ab0 with a 1 pushed, 0x100e73b0), battle_logger (0x100e7265), replay (0x100e730a), campaign (0x100e71a8),
 campaign_load (0x100e7372, the save at +0x60 handed to 0x106c5640 at 0x100e7492) and front_end (0x100e7296). The
@@ -142,10 +146,11 @@ SWITCH_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 def switches(ticks: int | None, replay: bool = False, battle: str = DEFAULT_BATTLE, save_replay: bool = False,
-             mode: str | None = None, mode_arg: str | None = None, extra: tuple[str, ...] | list[str] = ()) -> list[str]:
+             mode: str | None = None, mode_arg: str | None = None, extra: tuple[str, ...] | list[str] = (),
+             force_exit: bool = True) -> list[str]:
     """The lines of scripts\\user.script.txt for a run (each written with ';' and CRLF); the original's launcher
     (run_original.py) writes the same for a battle or a replay. mode None is replay or battle as `replay` says; extra
-    are "NAME VALUE" lines, written last."""
+    are "NAME VALUE" lines, written last; force_exit False leaves force_exit_after_battle out."""
     mode = mode or ("replay" if replay else "battle")
     if mode not in MODES:
         raise ValueError(f"not a start-up mode: {mode} (one of {', '.join(MODES)})")
@@ -162,7 +167,7 @@ def switches(ticks: int | None, replay: bool = False, battle: str = DEFAULT_BATT
         lines.append("ALWAYS_SAVE_BATTLE_REPLAY true")
     if ticks is not None:
         lines.append(f"DUMP_TICKLOGS {ticks}")
-    if mode in BATTLE_MODES:
+    if mode in BATTLE_MODES and force_exit:
         lines.append("force_exit_after_battle true")
     if mode != "front_end":
         lines.append(f"game_startup_mode {mode} {arg}" if arg else f"game_startup_mode {mode}")
@@ -334,7 +339,8 @@ def run(args: argparse.Namespace) -> int:
     if mode == "replay" and not args.replay and args.mode_arg is None:
         raise SystemExit("--mode replay plays --replay FILE (or a replay the profile has, named by --mode-arg)")
     try:
-        lines = switches(args.ticks, mode == "replay", args.battle, args.save_replay, mode, args.mode_arg, set_lines(args.set))
+        lines = switches(args.ticks, mode == "replay", args.battle, args.save_replay, mode, args.mode_arg, set_lines(args.set),
+                         force_exit=not getattr(args, "no_force_exit", False))
     except ValueError as error:
         raise SystemExit(str(error)) from None
     if args.replay:
@@ -723,6 +729,7 @@ def main() -> int:
     r.add_argument("--stop-after", metavar="SPEC[+S]", help="live.exe --stop-after: end cleanly S s after a probe's first hit (ADDR) or a game log line (log:TEXT)")
     r.add_argument("--lock-wait", type=float, metavar="S", help="wait at most S s for this checkout's lock and for a live-run slot (exit 3)")
     r.add_argument("--save-replay", action="store_true")
+    r.add_argument("--no-force-exit", action="store_true", help="no force_exit_after_battle line: the game shows its results screen after a battle")
     r.add_argument("--native", action="store_true", help="LIVE_NATIVE=1: the native stand-ins of port/native/")
     r.add_argument("--max-frames", type=int, default=0, help="live.exe --max-frames (0: no limit)")
     r.add_argument("--limit", type=float, default=3000.0, help="seconds: live.exe --max-seconds")
