@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""scripts/lift/session.py without a run: the route's command line for battle_ticks.py run, and the check of a log's
+markers in order, its STOP line and live.exe's exit code. The log lines are in the runner's forms
+(port/lifted_live/live_main.c, as scripts/lift/gameplay_ladder.py reads them); the times and thread ids are made up.
+The kept-run tests read the lane's run folders in generated/lifted/battle_ticks and are skipped without them."""
+from __future__ import annotations
+
+import hashlib
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts" / "lift"))
+import session  # noqa: E402
+
+RUNS = ROOT / "generated" / "lifted" / "battle_ticks"
+TEST_ROUTE = session.Route(
+    about="test", mode="battle", mode_arg=None, force_exit=False, ticks=10,
+    steps=(session.Step("first", ("on:TIME TO FIRST FRAME", "10:click:1,2@3840x2160"), "test"),
+           session.Step("second", ("5:key:ESCAPE",), "test")),
+    markers=(session.Marker("conflict", session.probe(0x1018583F)), session.Marker("over", session.probe(0x102224D8, 0x10222516)),
+             session.Marker("front end", session.probe(0x11056DBA)), *session.QUIT_MARKERS),
+    limit=100, stall=50, screenshots="5,6")
+WHOLE = """REACHED: guest address 1018583f, first at 349.832 s, thread 6624
+guest text 0MREACHED: guest address 10222516, first at 900.000 s, thread 6624
+REACHED: guest address 11056dba, first at 950.000 s, thread 1 (main)
+[quit] PostQuitMessage(0) called from 100ed7d4 (thread 1)
+REACHED: entry_point returned 0
+REACHED: DLL entry returned 1 for DLL_PROCESS_DETACH (lpReserved 1)
+REACHED: process exit, code 0
+"""
+
+
+class CommandTests(unittest.TestCase):
+    def test_the_command(self) -> None:
+        cmd = session.command("s1", TEST_ROUTE, lock_wait=60)
+        self.assertEqual(cmd[2:4], ["run", "s1"])
+        args = cmd[4:]
+        self.assertEqual(args[args.index("--input") + 1], "on:TIME TO FIRST FRAME;10:click:1,2@3840x2160;5:key:ESCAPE")
+        for flag, value in (("--mode", "battle"), ("--max-frames", "0"), ("--limit", "100"), ("--stall", "50"),
+                            ("--ticks", "10"), ("--screenshots", "5,6"), ("--lock-wait", "60")):
+            self.assertEqual(args[args.index(flag) + 1], value, flag)
+        self.assertIn("--no-force-exit", args)
+        self.assertNotIn("--mode-arg", args)
+        self.assertEqual(session.command("s1", TEST_ROUTE, limit=7)[session.command("s1", TEST_ROUTE, limit=7).index("--limit") + 1], "7")
+
+
+class CheckTests(unittest.TestCase):
+    def test_a_whole_session(self) -> None:
+        found, problems = session.check(WHOLE, {"exit_code": 0}, TEST_ROUTE)
+        self.assertEqual(problems, [])
+        self.assertTrue(all(line for _, line in found))
+        self.assertEqual(found[1][1], "guest text 0MREACHED: guest address 10222516, first at 900.000 s, thread 6624")
+
+    def test_markers_out_of_order(self) -> None:
+        lines = WHOLE.splitlines()
+        swapped = "\n".join([lines[2], lines[0], lines[1], *lines[3:]]) + "\n"
+        found, _ = session.check(swapped, {"exit_code": 0}, TEST_ROUTE)
+        self.assertEqual([name for name, line in found if line is None], ["front end"])
+
+    def test_what_keeps_it_from_being_whole(self) -> None:
+        _, problems = session.check(WHOLE + "STOP: import without a shim: X.dll!Y (called from 10000000)\n", {"exit_code": 0}, TEST_ROUTE)
+        self.assertEqual(problems, ["STOP line: STOP: import without a shim: X.dll!Y (called from 10000000)"])
+        _, problems = session.check(WHOLE, {"exit_code": 1, "verdict": "v"}, TEST_ROUTE)
+        self.assertEqual(problems, ["live.exe's exit code is 1, not 0 (v)"])
+        _, problems = session.check(WHOLE, None, TEST_ROUTE)
+        self.assertEqual(len(problems), 1)
+
+    def test_the_run_record_must_be_the_log_s(self) -> None:
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "run.txt").write_text(WHOLE, encoding="utf-8", newline="\n")
+        digest = hashlib.sha256((folder / "run.txt").read_bytes()).hexdigest()
+        (folder / "summary.json").write_text(json.dumps({"log_sha256": digest, "exit_code": 0}), encoding="utf-8")
+        self.assertEqual(session.read_run(folder)[1], {"log_sha256": digest, "exit_code": 0})
+        (folder / "summary.json").write_text(json.dumps({"log_sha256": "0" * 64, "exit_code": 0}), encoding="utf-8")
+        self.assertIsNone(session.read_run(folder / "run.txt")[1])
+
+
+@unittest.skipUnless((RUNS / "m_esc" / "run.txt").is_file(), "no m_esc run folder in generated/lifted/battle_ticks")
+class KeptRunTests(unittest.TestCase):
+    def test_the_esc_run_reaches_the_conflict_only(self) -> None:
+        """m_esc (2026-12-01, adbd131): Start Battle clicked, the cinematic skipped, stopped at --max-frames 640."""
+        text, run = session.read_run(RUNS / "m_esc")
+        found, problems = session.check(text, run, TEST_ROUTE)
+        self.assertIsNotNone(found[0][1])
+        self.assertEqual([line for _, line in found[1:]], [None] * (len(found) - 1))
+        self.assertEqual(problems, [])
