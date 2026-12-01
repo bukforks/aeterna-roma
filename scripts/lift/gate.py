@@ -44,7 +44,8 @@ under --quick and without them; fast-rt needs neither and is skipped the same wa
 header. start-up and run each hold the machine's
 live-run slot (scripts/lift/live_lock.py) while they last, waiting for it when another run has it. With more than one
 slot (AETERNA_LIVE_SLOTS), two runs of the same checkout still must not overlap: they share its last_run.txt and
-profile.
+profile, so the gate holds the lock of its checkout (live_lock.checkout_lock) for all its steps, and a build or run of
+the same checkout started meanwhile waits for it.
 """
 from __future__ import annotations
 
@@ -173,6 +174,7 @@ def main(argv=None) -> int:
     ap.add_argument("--quick", action="store_true", help="only the steps that need neither the game nor the built tier")
     ap.add_argument("--record", action="store_true", help="write the milestone ladder the run gives")
     args = ap.parse_args(argv)
+    live_lock.checkout_lock("gate.py" + (" --quick" if args.quick else "") + (" --record" if args.record else ""))  # released at exit
     built = IMAGE_PATH.exists() and (GENERATED / "live" / "core").exists()
     why = "--quick" if args.quick else "" if built else "no game image or no built tier in this checkout"
     no_header = "" if check_fast_rt.header_path(ROOT).exists() else f"no {check_fast_rt.HEADER.as_posix()} in this checkout"

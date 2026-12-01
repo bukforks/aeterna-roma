@@ -365,6 +365,92 @@ class LiveLockTest(unittest.TestCase):
             self.assertTrue(self.free_for_another_process())  # it gave the slot back
 
 
+HOLD_CHECKOUT = """
+from pathlib import Path
+held = live_lock.checkout_lock(sys.argv[1], Path(sys.argv[2]))
+print("held", flush=True)
+sys.stdin.read()
+"""
+WAIT_CHECKOUT = """
+from pathlib import Path
+held = live_lock.checkout_lock("second build", Path(sys.argv[1]))
+print("got", "nested" if held.nested_in else "own", flush=True)
+"""
+HOLD_CHECKOUT_THEN_CHILD = """
+import subprocess
+from pathlib import Path
+held = live_lock.checkout_lock("parent build", Path(sys.argv[2]))
+print("held", flush=True)
+child = subprocess.run([sys.executable, "-c", sys.argv[1], sys.argv[2]], capture_output=True, text=True, timeout=60)
+print((child.stdout.strip() + " " + child.stderr.strip()[-300:]).strip(), flush=True)
+sys.stdin.read()
+"""
+NESTED_CHECKOUT = f"""
+import sys; sys.path.insert(0, {str(LIFT)!r}); import live_lock
+from pathlib import Path
+held = live_lock.checkout_lock("child launcher", Path(sys.argv[1]), timeout=10)
+print("child", "nested" if held.nested_in else "own")
+"""
+
+
+class CheckoutLockTest(unittest.TestCase):
+    """live_lock.checkout_lock on a checkout path of each test's own (so a mutex name of its own) and a record folder of
+    its own (AETERNA_LIVE_LOCK_DIR): a second holder waits and names the first; a launcher the holder starts nests."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.checkout = self.tmp / "checkout"
+        self.checkout.mkdir()
+        env = {live_lock.NAME_ENV: rf"Global\aeterna-live-run-test-{uuid.uuid4().hex}", live_lock.DIR_ENV: str(self.tmp / "records")}
+        patcher = mock.patch.dict(os.environ, env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.said: list[str] = []
+
+    def test_the_name_is_the_checkout_s(self):
+        name = live_lock.checkout_name(self.checkout)
+        self.assertRegex(name, r"^Local\\aeterna-checkout-[0-9a-f]{16}$")
+        self.assertEqual(live_lock.checkout_name(Path(str(self.checkout).upper())), name)  # Windows paths ignore case
+        self.assertNotEqual(live_lock.checkout_name(self.tmp), name)
+        self.assertEqual(live_lock.checkout_name(), live_lock.checkout_name(ROOT))
+
+    def test_a_second_holder_waits_and_names_the_first(self):
+        holder = Child(HOLD_CHECKOUT, "first build", str(self.checkout))
+        self.addCleanup(holder.kill)
+        self.assertEqual(holder.line(), "held", "".join(holder.err))
+        info = live_lock.read_info(live_lock.checkout_name(self.checkout))
+        self.assertEqual((info["pid"], info["what"], info["checkout"]), (holder.proc.pid, "first build", str(self.checkout)))
+        second = Child(WAIT_CHECKOUT, str(self.checkout))
+        self.addCleanup(second.kill)
+        self.assertIsNone(second.line(2.0), "the second build ran while the first held the checkout")
+        self.assertTrue(wait_for(lambda: any(f"held by pid {holder.proc.pid}, first build" in e for e in second.err)), "".join(second.err))
+        self.assertIn(f"second build waits for the lock of checkout {self.checkout}", "".join(second.err))
+        with self.assertRaises(TimeoutError):
+            live_lock.checkout_lock("third", self.checkout, timeout=1, say=self.said.append)
+        holder.finish()
+        self.assertEqual(second.line(), "got own")
+
+    def test_a_launcher_started_by_the_holder_nests(self):
+        parent = Child(HOLD_CHECKOUT_THEN_CHILD, NESTED_CHECKOUT, str(self.checkout))
+        self.addCleanup(parent.kill)
+        self.assertEqual(parent.line(), "held", "".join(parent.err))
+        self.assertEqual(parent.line(), "child nested", "".join(parent.err))
+        with self.assertRaises(TimeoutError):  # this process did not start the holder
+            live_lock.checkout_lock("outsider", self.checkout, timeout=1, say=self.said.append)
+
+    def test_in_one_process_it_nests_and_is_not_a_live_slot(self):
+        with live_lock.checkout_lock("outer", self.checkout, timeout=2, say=self.said.append) as outer:
+            self.assertIsNone(outer.nested_in)
+            with live_lock.checkout_lock("inner", self.checkout, timeout=2, say=self.said.append) as inner:
+                self.assertIsNotNone(inner.nested_in)
+            self.assertEqual(live_lock.read_info(live_lock.checkout_name(self.checkout))["what"], "outer")
+            with live_lock.acquire("run", timeout=2, say=self.said.append) as slot:  # the checkout lock first, then a slot
+                self.assertEqual((slot.index, slot.nested_in), (0, None))
+        self.assertIsNone(live_lock.read_info(live_lock.checkout_name(self.checkout)))
+        self.assertEqual(self.said, [])
+
+
 class LiveDepsTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -528,7 +614,8 @@ class RunOutputsTest(unittest.TestCase):
             self.addCleanup(lambda path=tracked, kept=tracked.read_bytes(): path.read_bytes() == kept or path.write_bytes(kept))
         self.runs, self.builds = [], 0
         for patch in (mock.patch.object(build_live, "OUT", self.out), mock.patch.object(build_live, "run_live", self.fake_run),
-                      mock.patch.object(build_live, "build_dll", self.fake_build), mock.patch.object(build_live, "build_exe", lambda: None)):
+                      mock.patch.object(build_live, "build_dll", self.fake_build), mock.patch.object(build_live, "build_exe", lambda: None),
+                      mock.patch.object(build_live.live_lock, "checkout_lock", lambda what: mock.MagicMock())):  # CheckoutLockTest's
             patch.start()
             self.addCleanup(patch.stop)
 

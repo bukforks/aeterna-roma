@@ -472,6 +472,7 @@ def run_entry(orig32: Path, game_dir: Path, stop: int, live_args: list[str], rec
 def main() -> int:
     game_dir = IMAGE_PATH.parent
     orig32 = OUT / "orig32.exe"
+    live_lock.checkout_lock(subprocess.list2cmdline(["compare_orig.py", *sys.argv[1:]]))  # before the slot; released at exit
     try:
         toolchain.run_tool(["cl", "/nologo", "/TC", "/W3", "/O2", "/arch:IA32", "/guard:cf-", "/GS-", "/D_CRT_SECURE_NO_WARNINGS",
                             f"/Fo{OUT / 'orig32.obj'}", f"/Fe{orig32}", str(LIVE_DIR / "orig32.c"),

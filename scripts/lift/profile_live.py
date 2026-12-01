@@ -3,7 +3,8 @@
     python scripts/lift/profile_live.py [--root <checkout>] [--seconds N] [--top N] [--phase TEXT ...] [-- arguments for live.exe]
 
 Samples a live.exe of its own (scripts/lift/live_private.py) on a copy of <checkout>'s lifted.dll (default: this
-checkout) with port/lifted_live/live_profile.c, so the working build can be rebuilt and run meanwhile. The
+checkout) with port/lifted_live/live_profile.c, so the working build can be rebuilt and run meanwhile: <checkout>'s
+lock (live_lock.checkout_lock) is held only while its build is copied and linked against. The
 copy, the game's profile folder for this run and the results are in generated/lifted/live_profile/:
 
     samples.tsv         one line per look at a running thread (live_profile.c describes it)
@@ -227,10 +228,12 @@ def main(argv=None) -> int:
         report(args.top, args.phase, root)
         return 0
     try:
-        OUT.mkdir(parents=True, exist_ok=True)
-        live_private.snapshot(root, RUN)
-        live_private.build(root, RUN)
-        profiler = build_profiler(root)
+        # <root>'s lock while its build is copied and linked against: not for the run, which uses the copy (module text)
+        with live_lock.checkout_lock("profile_live.py (copying and linking against this checkout's build)", root):
+            OUT.mkdir(parents=True, exist_ok=True)
+            live_private.snapshot(root, RUN)
+            live_private.build(root, RUN)
+            profiler = build_profiler(root)
     except toolchain.BuildError as error:
         print(str(error)[-4000:], file=sys.stderr)
         return 1

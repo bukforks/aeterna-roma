@@ -30,7 +30,8 @@ recompile. Before anything is linked, core/functions.tsv must give every invento
 verified ledger (port/lifted/ledger_part*.tsv) has, and no function, inventory or extra, may have untranslated
 instructions (--allow-untranslated lets those through); --check-core shows that comparison without building. A core
 object is recompiled when its source, its flags (core/.live_cflags) or a header it includes (core/.live_deps.json,
-live_deps.py) changes. Each run holds the machine's live-run slot (live_lock.py) while it lasts.
+live_deps.py) changes. Each run holds the machine's live-run slot (live_lock.py) while it lasts, and a build or run
+holds the lock of this checkout (live_lock.checkout_lock) for all it does: a second one in the same checkout waits.
 """
 from __future__ import annotations
 
@@ -621,6 +622,15 @@ def main(argv=None) -> int:
     args.probes = live_probes.merge(live_probes.load_defaults(), args.log_at)
     if args.check_core:
         return check_core(args)
+    held = live_lock.checkout_lock(subprocess.list2cmdline(["build_live.py", *(sys.argv[1:] if argv is None else argv)]))
+    try:
+        return build_and_run(args, argv)
+    finally:
+        held.release()
+
+
+def build_and_run(args, argv) -> int:
+    """main's work, in the lock of this checkout (live_lock.checkout_lock): no other build or run of it meanwhile."""
     timings: dict[str, float] = {}
     t_start = time.perf_counter()
     try:

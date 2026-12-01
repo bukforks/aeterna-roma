@@ -20,6 +20,17 @@ variable more makes the game's start-up allocate differently (gate.py compat_lay
 
 Not covered: a live.exe whose launcher was killed alone runs on without a slot. A new holder warns when a live.exe or
 orig32.exe runs that no holder started.
+
+    with live_lock.checkout_lock("build_live.py"):    wait for this checkout's lock; hold it
+
+One checkout's builds and runs share generated/lifted/live (lifted.dll, live.exe, last_run.txt, the profile): a build
+must not relink what a run of the same checkout is waiting to start, and two runs must not share a log. The checkout
+lock is a named mutex of its own, Local\\aeterna-checkout-<first 16 hex digits of the SHA-1 of the checkout's
+normalised path>, with a record and nesting as a slot's (a launcher started by the holder runs under its lock). It is
+taken before the live-run slot, never while holding one: build_live.py, gate.py, compare_orig.py and battle_ticks.py
+run hold it for all they do, profile_live.py while it copies and builds from a checkout, and "live_lock.py run" before
+it takes the slot. live_private.py does not take it: it only reads a checkout's build, and it is the compile check
+that may run while that checkout's run waits for a slot.
 """
 from __future__ import annotations
 
@@ -28,6 +39,7 @@ import atexit
 import contextlib
 import ctypes
 import ctypes.wintypes as w
+import hashlib
 import json
 import msvcrt
 import os
@@ -107,16 +119,27 @@ def lock_dir() -> Path:
     return Path(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()) / "aeterna" / "live_lock"
 
 
-def _mutex(slot: int) -> int:
+def checkout_name(root: Path = CHECKOUT) -> str:
+    """The mutex name of a checkout's lock (checkout_lock)."""
+    key = hashlib.sha1(os.path.normcase(str(Path(root).resolve())).encode("utf-8")).hexdigest()[:16]
+    return f"Local\\aeterna-checkout-{key}"
+
+
+def _full_name(slot: int | str) -> str:
+    """A live-run slot's mutex name; a checkout lock's (a str) is its own name."""
+    return slot if isinstance(slot, str) else f"{name()}-{slot}"
+
+
+def _mutex(slot: int | str) -> int:
     sa = _security()
-    handle = k32.CreateMutexW(ctypes.byref(sa) if sa else None, False, f"{name()}-{slot}")
+    handle = k32.CreateMutexW(ctypes.byref(sa) if sa else None, False, _full_name(slot))
     if not handle:
-        raise OSError(ctypes.get_last_error(), f"cannot open the live-run lock {name()}-{slot}")
+        raise OSError(ctypes.get_last_error(), f"cannot open the lock {_full_name(slot)}")
     return handle
 
 
-def _info_path(slot: int) -> Path:
-    return lock_dir() / f"{name().replace(chr(92), '_')}-{slot}.json"
+def _info_path(slot: int | str) -> Path:
+    return lock_dir() / f"{_full_name(slot).replace(chr(92), '_')}.json"
 
 
 def open_shared(path: Path):
@@ -269,10 +292,21 @@ def _take(slot: int, handles: list[int], what: str, abandoned: bool, say) -> Slo
     for k, handle in enumerate(handles):
         if k != slot:
             k32.CloseHandle(handle)
+    held = _hold(slot, handles[slot], what, abandoned, say)
+    procs = processes()
+    holders = {os.getpid()} | {i.get("pid") for k in range(slots()) if k != slot and (i := read_info(k))}
+    for pid, image in unaccounted_runners(procs, holders):
+        say(f"live_lock: WARNING: {image} pid {pid} runs outside any slot (started by hand, or its launcher was killed)")
+    return held
+
+
+def _hold(slot: int | str, handle: int, what: str, abandoned: bool, say, checkout: Path = CHECKOUT) -> Slot:
+    """Writes the record of the lock this process has just got (a slot, or a checkout lock: a str)."""
+    label = f"slot {slot}" if isinstance(slot, int) else f"the lock of {checkout}"
     old = read_info(slot)  # a release removes it; when the last handle went with a killed holder, so did the mutex
     if abandoned or (old and old.get("pid") != os.getpid()):
-        say(f"live_lock: the last holder of slot {slot} ended without releasing it ({describe(old)})")
-    info = {"pid": os.getpid(), "what": what, "since": time.strftime("%Y-%m-%d %H:%M:%S"), "checkout": str(CHECKOUT),
+        say(f"live_lock: the last holder of {label} ended without releasing it ({describe(old)})")
+    info = {"pid": os.getpid(), "what": what, "since": time.strftime("%Y-%m-%d %H:%M:%S"), "checkout": str(checkout),
             "command": subprocess.list2cmdline([Path(sys.executable).name, *sys.argv])}
     path = _info_path(slot)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
@@ -284,20 +318,16 @@ def _take(slot: int, handles: list[int], what: str, abandoned: bool, say) -> Slo
         # A launcher this process starts finds its slot by the record: without one it would wait for this slot for ever.
         with contextlib.suppress(OSError):
             tmp.unlink(missing_ok=True)
-        k32.ReleaseMutex(handles[slot])
-        k32.CloseHandle(handles[slot])
-        raise OSError(f"live_lock: cannot record the holder of slot {slot} in {path} ({error}); the slot is not taken "
+        k32.ReleaseMutex(handle)
+        k32.CloseHandle(handle)
+        raise OSError(f"live_lock: cannot record the holder of {label} in {path} ({error}); the {label} is not taken "
                       f"(another program holding the file open? {DIR_ENV} names another folder)") from error
-    procs = processes()
-    holders = {os.getpid()} | {i.get("pid") for k in range(slots()) if k != slot and (i := read_info(k))}
-    for pid, image in unaccounted_runners(procs, holders):
-        say(f"live_lock: WARNING: {image} pid {pid} runs outside any slot (started by hand, or its launcher was killed)")
-    return Slot(slot, handles[slot])
+    return Slot(slot, handle)
 
 
 def acquire(what: str, timeout: float | None = None, say=_say) -> Slot:
     """Waits for a free slot (at most timeout seconds: TimeoutError) and holds it. what says what the slot is for."""
-    for held in _OWN.values():  # this process holds one already
+    for held in [s for s in _OWN.values() if isinstance(s.index, int)]:  # this process holds a slot already
         return Slot(held.index, None, read_info(held.index))
     n = slots()
     handles = [_mutex(k) for k in range(n)]
@@ -336,6 +366,40 @@ def acquire(what: str, timeout: float | None = None, say=_say) -> Slot:
             raise TimeoutError(f"no live-run slot free within {timeout} s; held by\n{held}")
 
 
+def checkout_lock(what: str, root: Path = CHECKOUT, timeout: float | None = None, say=_say) -> Slot:
+    """Waits for the lock of the checkout root (at most timeout seconds: TimeoutError) and holds it; nested, holding
+    nothing more, in a process that holds it already or that its holder started. Take it before a live-run slot."""
+    key = checkout_name(root)
+    if key in _OWN:
+        return Slot(key, None, read_info(key))
+    handle = _mutex(key)
+    info = read_info(key)
+    if info and info.get("pid") in set(ancestors(os.getpid(), processes())):
+        got = k32.WaitForSingleObject(handle, 0)
+        if got == WAIT_TIMEOUT:  # still held by the holder that started this process
+            k32.CloseHandle(handle)
+            return Slot(key, None, info)
+        if got in (WAIT_OBJECT_0, WAIT_ABANDONED_0):
+            return _hold(key, handle, what, got == WAIT_ABANDONED_0, say, root)
+    end = None if timeout is None else time.monotonic() + timeout
+    shown = None
+    while True:
+        got = k32.WaitForSingleObject(handle, POLL_MS)
+        if got in (WAIT_OBJECT_0, WAIT_ABANDONED_0):
+            return _hold(key, handle, what, got == WAIT_ABANDONED_0, say, root)
+        if got != WAIT_TIMEOUT:
+            error = ctypes.get_last_error()
+            k32.CloseHandle(handle)
+            raise OSError(error, "waiting for the checkout lock failed")
+        held = describe(read_info(key))
+        if held != shown:
+            say(f"live_lock: {what} waits for the lock of checkout {root} ({key}); held by {held}")
+            shown = held
+        if end is not None and time.monotonic() >= end:
+            k32.CloseHandle(handle)
+            raise TimeoutError(f"the lock of checkout {root} is not free within {timeout} s; held by {held}")
+
+
 def status() -> str:
     lines = []
     for k in range(slots()):
@@ -347,6 +411,16 @@ def status() -> str:
         if got in (WAIT_OBJECT_0, WAIT_ABANDONED_0):
             k32.ReleaseMutex(handle)
         lines.append(f"slot {k}: " + ("held by " + describe(read_info(k)) if got == WAIT_TIMEOUT else "free"))
+        k32.CloseHandle(handle)
+    key = checkout_name()
+    if key in _OWN:
+        lines.append(f"lock of this checkout ({CHECKOUT}): held by this process")
+    else:
+        handle = _mutex(key)
+        got = k32.WaitForSingleObject(handle, 0)
+        if got in (WAIT_OBJECT_0, WAIT_ABANDONED_0):
+            k32.ReleaseMutex(handle)
+        lines.append(f"lock of this checkout ({CHECKOUT}): " + ("held by " + describe(read_info(key)) if got == WAIT_TIMEOUT else "free"))
         k32.CloseHandle(handle)
     procs = processes()
     runners = [(pid, image) for pid, (_, image) in sorted(procs.items()) if image.lower() in RUNNERS and alive(pid)]
@@ -366,7 +440,7 @@ def main(argv=None) -> int:
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     if not command:
         ap.error("run needs a command")
-    with acquire("live_lock.py run"):
+    with checkout_lock("live_lock.py run"), acquire("live_lock.py run"):
         return subprocess.call(command)
 
 

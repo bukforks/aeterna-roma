@@ -58,6 +58,7 @@ ENTRY = re.compile(r"^(\d+): (.*?)\t\t(\S+)\t(\S+)\t(\S+)\t\tLINE (\d+)")
 
 
 def run(args: argparse.Namespace) -> int:
+    live_lock.checkout_lock(f"battle_ticks.py run {args.label}")  # this checkout's live.exe and profile; before the slot
     run_dir = OUT / args.label
     shutil.rmtree(run_dir, ignore_errors=True)
     run_dir.mkdir(parents=True)
