@@ -176,7 +176,7 @@ class ImageTests(unittest.TestCase):
                 self.assertEqual((ins.mnemonic, ins.op_str), ("push", f"0x{m.group(2)}"), key)
                 self.assertEqual(text(int(m.group(2), 16)), m.group(1).encode(), key)
                 phases += 1
-        self.assertEqual((events, phases), (14, 3))
+        self.assertEqual((events, phases), (15, 3))
         quit_test = {ins.address: ins for ins in meta.build_meta(functions[0x11049B70]).insns}
         self.assertEqual(quit_test[0x11049C1F].op_str, "0x11860068")
         self.assertEqual(text(0x11860068), b"button_quit")
