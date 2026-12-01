@@ -620,8 +620,10 @@ MEMORY = {
     "guest_free_mib": r"^guest address space free:\s+([\d.]+) MiB of",
     "guest_largest_free_mib": r"^guest address space free:.*, the largest free run ([\d.]+) MiB",
     "runner_heap_carved_mib": r"^runner heap:\s+([\d.]+) MiB carved",
+    "runner_heap_carved_peak_mib": r"^runner heap:.*; ([\d.]+) MiB carved at most",
     "runner_heap_held_peak_mib": r"^runner heap:.*, ([\d.]+) MiB at most$",
     "runner_heap_parked_mib": r"^runner heap free lists:\s+([\d.]+) MiB",
+    "runner_heap_free_pages_mib": r"^runner heap free lists:.*, ([\d.]+) MiB in \d+ runs of pages",
     "d3d_mirrors_peak_mib": r"^Direct3D shadows:.* mirrors [\d.]+ MiB, at most ([\d.]+) MiB",
     "d3d_maps_peak_mib": r"^Direct3D shadows:.*maps' own [\d.]+ MiB, at most ([\d.]+) MiB",
     "file_views": r"^file views:\s+(\d+) mapped",
@@ -632,10 +634,10 @@ MEMORY = {
 # mem_line's "[memory]" lines: at the game's first TIME TO FIRST FRAME line ("menu") and at each probe's first hit.
 MEMORY_AT = re.compile(r"^\[memory\] (menu|probe [0-9a-f]{8})[^:]*: guest ([\d.]+) MiB reserved, ([\d.]+) MiB committed; "
                        r"([\d.]+) MiB of [\d.]+ MiB free, the largest free run ([\d.]+) MiB; runner heap ([\d.]+) MiB "
-                       r"carved of [\d.]+ MiB, ([\d.]+) MiB held; Direct3D shadows ([\d.]+) MiB; file views (\d+), "
-                       r"([\d.]+) MiB copied, (\d+) ms in MapViewOfFile\(Ex\) under g_lock$", re.M)
-MEMORY_AT_KEYS = ("reserved_mib", "committed_mib", "free_mib", "largest_free_mib", "heap_carved_mib", "heap_held_mib",
-                  "d3d_shadows_mib", "file_views", "file_views_copied_mib", "file_view_ms")
+                       r"carved of [\d.]+ MiB \(([\d.]+) MiB at most\), ([\d.]+) MiB held; Direct3D shadows ([\d.]+) MiB; "
+                       r"file views (\d+), ([\d.]+) MiB copied, (\d+) ms in MapViewOfFile\(Ex\) under g_lock$", re.M)
+MEMORY_AT_KEYS = ("reserved_mib", "committed_mib", "free_mib", "largest_free_mib", "heap_carved_mib", "heap_carved_peak_mib",
+                  "heap_held_mib", "d3d_shadows_mib", "file_views", "file_views_copied_mib", "file_view_ms")
 
 
 def memory_status(text: str) -> dict:

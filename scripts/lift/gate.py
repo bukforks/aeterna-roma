@@ -34,6 +34,9 @@ failed:
     atomic    scripts/lift/check_atomic.py
               the live build's atomic helpers (port/lifted_live/live_rt.c, live_lock_*) against the locked
               instructions (result, memory, flags), then eight threads on shared cells: totals, no lost update
+    heap      scripts/lift/check_heap.py
+              the runner's process heap (port/lifted_live/live_heap.c) on its own: where blocks go, whole-page runs
+              joined and reused, the two ends meeting, random requests on one thread and on eight
     audio     scripts/lift/check_audio_bridge.py
               the DirectSound bridge against the x86 SDK layout and the host's DirectSound 8, linked and included
               as live_main.c does (NOT CHECKED on a machine without an audio output device)
@@ -160,6 +163,11 @@ def step_sync() -> tuple[bool, str]:
 
 def step_atomic() -> tuple[bool, str]:
     ok, text = command(str(LIFT / "check_atomic.py"))
+    return ok, text.splitlines()[-1] if ok else "\n".join(line for line in text.splitlines() if not line.startswith("ok "))[-3000:]
+
+
+def step_heap() -> tuple[bool, str]:
+    ok, text = command(str(LIFT / "check_heap.py"))
     return ok, text.splitlines()[-1] if ok else "\n".join(line for line in text.splitlines() if not line.startswith("ok "))[-3000:]
 
 
@@ -333,7 +341,7 @@ def run_steps(args) -> int:
     no_header = "" if check_fast_rt.header_path(ROOT).exists() else f"no {check_fast_rt.HEADER.as_posix()} in this checkout"
     steps = [("ledger", step_ledger, ""), ("bridge", step_bridge, ""), ("input", step_input, ""),
              ("fast-rt", step_fast_rt, no_header), ("native", lambda: step_native(bool(why)), ""), ("sync", step_sync, ""),
-             ("atomic", step_atomic, ""), ("audio", step_audio, ""),
+             ("atomic", step_atomic, ""), ("heap", step_heap, ""), ("audio", step_audio, ""),
              ("openssl", step_openssl, "--quick" if args.quick else "" if IMAGE_PATH.exists() else "no game image in this checkout"),
              ("build", step_build, why), ("start-up", lambda: step_startup(args.record), why),
              ("entry", lambda: step_entry(args.record), why), ("eh", step_eh, why), ("re-entry", step_reentry, why),

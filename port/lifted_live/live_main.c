@@ -473,76 +473,9 @@ static void vm_query(uint32_t addr, uint32_t mbi) {
     memcpy(GP(mbi), out, sizeof out);
 }
 
-/* ---- guest heap ------------------------------------------------------------------
- * Power-of-two size classes with free lists, carved from [HEAP_LO, HEAP_HI).
- * Block: dword requested size, dword class | magic, then the user bytes
- * (8-byte aligned, as the 32-bit process heap gives). */
+/* ---- guest heap: the process heap's blocks (live_heap.c; test_live_heap.c runs it) ---- */
+#include "live_heap.c"
 
-#define BLK_LIVE 0xa110c000u
-#define BLK_FREE 0xf4ee0000u
-static uint32_t g_heap_top = HEAP_LO; /* its high-water mark: a freed block stays in its class's free list */
-static uint32_t g_free[32];
-static uint64_t g_heap_live, g_heap_allocs;
-/* For the report: the most bytes the guest held at once, and the blocks of each class in use and in free lists. */
-static uint64_t g_heap_live_peak;
-static uint32_t g_heap_used_n[32], g_heap_free_n[32];
-
-static uint32_t galloc(uint32_t size, int zero) {
-    uint32_t cls = 4u, a = 0u;
-    if (size > 0x20000000u) {
-        return 0u;
-    }
-    while ((1u << cls) < size + 8u) {
-        ++cls;
-    }
-    EnterCriticalSection(&g_heap_lock);
-    a = g_free[cls];
-    if (a != 0u) {
-        g_free[cls] = rd32(a + 8u);
-        --g_heap_free_n[cls];
-    } else if ((1u << cls) <= HEAP_HI - g_heap_top) {
-        a = g_heap_top;
-        g_heap_top += 1u << cls;
-    }
-    if (a != 0u) {
-        wr32(a, size);
-        wr32(a + 4u, BLK_LIVE | cls);
-        g_heap_live += size;
-        g_heap_live_peak = g_heap_live > g_heap_live_peak ? g_heap_live : g_heap_live_peak;
-        ++g_heap_allocs;
-        ++g_heap_used_n[cls];
-    }
-    LeaveCriticalSection(&g_heap_lock);
-    if (a == 0u) {
-        return 0u;
-    }
-    if (zero) {
-        memset(GP(a + 8u), 0, size);
-    }
-    return a + 8u;
-}
-static uint32_t blk_class(uint32_t p, const char *who) {
-    uint32_t tag = (p >= HEAP_LO + 8u && p < g_heap_top) ? rd32(p - 4u) : 0u;
-    if ((tag & 0xffffff00u) != BLK_LIVE) {
-        stop("%s: %08x is not a live heap block", who, p);
-        return 0u;
-    }
-    return tag & 0xffu;
-}
-static void gfree(uint32_t p) {
-    uint32_t cls;
-    if (p == 0u || (cls = blk_class(p, "free")) == 0u) {
-        return;
-    }
-    EnterCriticalSection(&g_heap_lock);
-    g_heap_live -= rd32(p - 8u);
-    wr32(p - 4u, BLK_FREE | cls);
-    wr32(p, g_free[cls]);
-    g_free[cls] = p - 8u;
-    --g_heap_used_n[cls];
-    ++g_heap_free_n[cls];
-    LeaveCriticalSection(&g_heap_lock);
-}
 static uint32_t gdup(const void *src, uint32_t n) {
     uint32_t p = galloc(n, 0);
     if (p == 0u) {
@@ -1062,7 +995,7 @@ SHIM(HeapReAlloc) {
     }
     EnterCriticalSection(&g_heap_lock);
     old = rd32(p - 8u);
-    if (size + 8u <= (1u << cls) && size <= 0x20000000u) {
+    if (size <= blk_room(p, cls) && size <= 0x20000000u) {
         wr32(p - 8u, size);
         g_heap_live += (uint64_t)size - old;
         g_heap_live_peak = g_heap_live > g_heap_live_peak ? g_heap_live : g_heap_live_peak;
@@ -5403,9 +5336,9 @@ static uint32_t g_probe_n;
 /* ---- guest memory against the 4 GiB ceiling -----------------------------------------------------------------------
  * mem_line prints one "[memory]" line: at each probe's first hit and at the game's first TIME TO FIRST FRAME line
  * (input_log). The guest's pages of its user range [VM_LO, g_vm_hi) reserved and committed now; the part of that range
- * still free and its largest free run (the largest block a VirtualAlloc can still get); the runner's process heap:
- * what is carved from [HEAP_LO, HEAP_HI) so far (its high-water mark: freed blocks stay in their class's free list)
- * and the bytes the guest holds in it; and the Direct3D bridge's shadow blocks in that heap. Read without g_lock or
+ * still free and its largest free run (the largest block a VirtualAlloc can still get); the runner's process heap
+ * (live_heap.c): what is carved from both ends of [HEAP_LO, HEAP_HI) now and at most, and the bytes the guest holds
+ * in it; and the Direct3D bridge's shadow blocks in that heap. Read without g_lock or
  * g_heap_lock (a page or block another thread takes meanwhile may or may not be in it) and without floating point (on
  * a guest thread MXCSR is the guest's): MiB with one decimal, rounded. */
 static const char *mib(char *buf, uint64_t bytes) {
@@ -5424,7 +5357,7 @@ static void vm_free_pages(uint32_t *free_pages, uint32_t *largest) {
     }
 }
 static void mem_line(const char *where) {
-    char b[10][24];
+    char b[11][24];
     uint32_t free_pages, largest;
     d3d11_bridge_shadows_t sh;
     LARGE_INTEGER freq;
@@ -5432,11 +5365,12 @@ static void mem_line(const char *where) {
     d3d11_bridge_shadows(&sh);
     QueryPerformanceFrequency(&freq);
     printf("[memory] %s: guest %s MiB reserved, %s MiB committed; %s MiB of %s MiB free, the largest free run %s MiB; "
-           "runner heap %s MiB carved of %s MiB, %s MiB held; Direct3D shadows %s MiB; file views %llu, %s MiB copied, "
-           "%llu ms in MapViewOfFile(Ex) under g_lock\n", where,
+           "runner heap %s MiB carved of %s MiB (%s MiB at most), %s MiB held; Direct3D shadows %s MiB; file views %llu, "
+           "%s MiB copied, %llu ms in MapViewOfFile(Ex) under g_lock\n", where,
            mib(b[0], g_vm_reserved << 12), mib(b[1], g_vm_committed << 12), mib(b[2], (uint64_t)free_pages << 12),
-           mib(b[3], (uint64_t)(g_vm_hi - VM_LO)), mib(b[4], (uint64_t)largest << 12), mib(b[5], g_heap_top - HEAP_LO),
-           mib(b[6], HEAP_HI - HEAP_LO), mib(b[7], g_heap_live), mib(b[8], sh.mirror_bytes + sh.map_bytes),
+           mib(b[3], (uint64_t)(g_vm_hi - VM_LO)), mib(b[4], (uint64_t)largest << 12),
+           mib(b[5], (uint64_t)(g_heap_top - HEAP_LO) + (HEAP_HI - g_big_lo)), mib(b[6], HEAP_HI - HEAP_LO),
+           mib(b[10], g_heap_carved_peak), mib(b[7], g_heap_live), mib(b[8], sh.mirror_bytes + sh.map_bytes),
            (unsigned long long)g_view_n, mib(b[9], g_view_copied),
            (unsigned long long)(g_view_shim_ticks * 1000u / (uint64_t)freq.QuadPart));
 }
@@ -5526,9 +5460,13 @@ static void report_memory(void) {
            mib(b[0], (uint64_t)free_pages << 12), mib(b[1], (uint64_t)(g_vm_hi - VM_LO)), VM_LO, g_vm_hi,
            mib(b[2], (uint64_t)largest << 12));
     EnterCriticalSection(&g_heap_lock);
-    printf("runner heap:                  %s MiB carved of %s MiB (%08x-%08x), %s MiB never carved; %s MiB held at the "
-           "end, %s MiB at most\n", mib(b[0], g_heap_top - HEAP_LO), mib(b[1], HEAP_HI - HEAP_LO), HEAP_LO, HEAP_HI,
-           mib(b[2], HEAP_HI - g_heap_top), mib(b[3], g_heap_live), mib(b[4], g_heap_live_peak));
+    printf("runner heap:                  %s MiB carved of %s MiB (%08x-%08x): %s MiB in classes from the bottom, %s MiB "
+           "in whole pages from the top; %s MiB carved at most, %s MiB never carved; %s MiB held at the end, %s MiB at "
+           "most\n", mib(b[0], (uint64_t)(g_heap_top - HEAP_LO) + (HEAP_HI - g_big_lo)), mib(b[1], HEAP_HI - HEAP_LO),
+           HEAP_LO, HEAP_HI, mib(b[2], g_heap_top - HEAP_LO), mib(b[3], HEAP_HI - g_big_lo), mib(b[4], g_heap_carved_peak),
+           mib(b[5], (HEAP_HI - HEAP_LO) - g_heap_carved_peak), mib(b[6], g_heap_live), mib(b[7], g_heap_live_peak));
+    printf("runner heap pages:            %u blocks in use %s MiB, %u free runs %s MiB (blocks over %u bytes with the "
+           "header)\n", g_big_used_n, mib(b[0], g_big_used_bytes), g_big_free_n, mib(b[1], g_big_free_bytes), HEAP_PAGED);
     printf("runner heap blocks:           ");
     for (cls = 0u; cls < 32u; ++cls) {
         if (g_heap_used_n[cls] != 0u || g_heap_free_n[cls] != 0u) {
@@ -5537,7 +5475,8 @@ static void report_memory(void) {
             parked += (uint64_t)g_heap_free_n[cls] << cls;
         }
     }
-    printf("%s\nrunner heap free lists:       %s MiB in %u blocks\n", n != 0u ? "" : "none", mib(b[0], parked), free_blocks);
+    printf("%s\nrunner heap free lists:       %s MiB in %u blocks of the classes, %s MiB in %u runs of pages\n",
+           n != 0u ? "" : "none", mib(b[0], parked), free_blocks, mib(b[1], g_big_free_bytes), g_big_free_n);
     LeaveCriticalSection(&g_heap_lock);
     d3d11_bridge_shadows(&sh);
     printf("Direct3D shadows:             %u mirrors %s MiB, at most %s MiB; maps' own %s MiB, at most %s MiB\n", sh.mirrors,
