@@ -1,25 +1,25 @@
 {
   "reached": [
     "DLL entry returned 1 for DLL_PROCESS_ATTACH (CRT start-up and static initializers ran)",
-    "guest address 101857d0, first at 307.848 s, thread 20700",
-    "guest address 1018583f, first at 308.906 s, thread 24016",
-    "stopped 10 s after guest address 1018583f, 420 frames presented (--stop-after)"
+    "guest address 101857d0, first at 306.540 s, thread 13676",
+    "guest address 1018583f, first at 319.983 s, thread 22580",
+    "stopped 10 s after guest address 1018583f, 468 frames presented (--stop-after)"
   ],
   "stopped_at": null,
   "extra_functions": 11827,
-  "instructions_executed": 262097749645,
-  "functions_executed": 28256,
+  "instructions_executed": 266026233731,
+  "functions_executed": 28263,
   "functions_linked": 93107,
-  "distinct_instructions_reached": 1500049,
+  "distinct_instructions_reached": 1500037,
   "instructions_linked": 6839732,
   "static_imports_with_shim": 379,
   "static_imports": 615,
   "client_area": "3840x2160",
-  "log_sha256": "bac90860384872e1a568e25681d3c55d19dfd4019ff3495ce57d32e5798fa402",
+  "log_sha256": "a854a53d3e964dda89281d2e89ad4a875365610534e694d3dbf302241ad5a489",
   "command": "python scripts/lift/build_live.py --run --run-only -- --max-insns 0 --max-seconds 900 --stop-after 1018583f+10 --input \"on:TIME TO FIRST FRAME;250:click:1920,2118@3840x2160;300:click:1920,2118@3840x2160;350:click:1920,2118@3840x2160;400:click:1920,2118@3840x2160;450:click:1920,2118@3840x2160;500:click:1920,2118@3840x2160;550:click:1920,2118@3840x2160;600:click:1920,2118@3840x2160;650:click:1920,2118@3840x2160;700:click:1920,2118@3840x2160;750:click:1920,2118@3840x2160;800:click:1920,2118@3840x2160;850:click:1920,2118@3840x2160;900:click:1920,2118@3840x2160;950:click:1920,2118@3840x2160;1000:click:1920,2118@3840x2160;1050:click:1920,2118@3840x2160;1100:click:1920,2118@3840x2160;1150:click:1920,2118@3840x2160;1200:click:1920,2118@3840x2160;1250:click:1920,2118@3840x2160;1300:click:1920,2118@3840x2160;1350:click:1920,2118@3840x2160;1400:click:1920,2118@3840x2160;1450:click:1920,2118@3840x2160;1500:click:1920,2118@3840x2160\"",
-  "live_exe_sha256": "bba1ba9e431155c19583836bd5b0bc021c733591935890ec5ef743903a7b3a52",
-  "lifted_dll_sha256": "6dbc0713cf727d5b7c9b44557549b8abf035cfb6687d47ff39b60ad8d9f2397d",
-  "source_commit": "5387eaef8b8f87ea711121a8119b01af2f204c3a",
+  "live_exe_sha256": "90c8dfe94dcfba59399bb4ba0f0a822d6f095a6693fff433d5d750f1895d5a47",
+  "lifted_dll_sha256": "db4e309d4c25acbac5cb39a4516c736d04ef31ea1e2e6469102b29b6e4b9b234",
+  "source_commit": "54f73b1dffb695bd2176bd00acf1712572e0ba51",
   "source_changed": false,
   "live_args": [
     "--max-insns",
@@ -33,5 +33,8 @@
   ],
   "compat_layer": "HKCU AppCompatFlags\\Layers: HIGHDPIAWARE",
   "compat_layer_at_end": "HKCU AppCompatFlags\\Layers: HIGHDPIAWARE",
-  "archive": "20261130-234244-5387eaef8b"
+  "display_mode_before": "\\\\.\\DISPLAY1 3840x2160 240 Hz 32 bpp; \\\\.\\DISPLAY2 1920x1080 60 Hz 32 bpp",
+  "display_mode_after": "\\\\.\\DISPLAY1 3840x2160 240 Hz 32 bpp; \\\\.\\DISPLAY2 1920x1080 60 Hz 32 bpp",
+  "display_mode_changed": null,
+  "archive": "20261201-011138-54f73b1dff"
 }

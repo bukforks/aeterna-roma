@@ -1,12 +1,12 @@
 {
   "run": {
-    "instructions_executed": 262097749645,
+    "instructions_executed": 266026233731,
     "stopped_at": null,
-    "log_sha256": "bac90860384872e1a568e25681d3c55d19dfd4019ff3495ce57d32e5798fa402",
-    "archive": "20261130-234244-5387eaef8b",
+    "log_sha256": "a854a53d3e964dda89281d2e89ad4a875365610534e694d3dbf302241ad5a489",
+    "archive": "20261201-011138-54f73b1dff",
     "command": "python scripts/lift/build_live.py --run --run-only -- --max-insns 0 --max-seconds 900 --stop-after 1018583f+10 --input \"on:TIME TO FIRST FRAME;250:click:1920,2118@3840x2160;300:click:1920,2118@3840x2160;350:click:1920,2118@3840x2160;400:click:1920,2118@3840x2160;450:click:1920,2118@3840x2160;500:click:1920,2118@3840x2160;550:click:1920,2118@3840x2160;600:click:1920,2118@3840x2160;650:click:1920,2118@3840x2160;700:click:1920,2118@3840x2160;750:click:1920,2118@3840x2160;800:click:1920,2118@3840x2160;850:click:1920,2118@3840x2160;900:click:1920,2118@3840x2160;950:click:1920,2118@3840x2160;1000:click:1920,2118@3840x2160;1050:click:1920,2118@3840x2160;1100:click:1920,2118@3840x2160;1150:click:1920,2118@3840x2160;1200:click:1920,2118@3840x2160;1250:click:1920,2118@3840x2160;1300:click:1920,2118@3840x2160;1350:click:1920,2118@3840x2160;1400:click:1920,2118@3840x2160;1450:click:1920,2118@3840x2160;1500:click:1920,2118@3840x2160\"",
-    "live_exe_sha256": "bba1ba9e431155c19583836bd5b0bc021c733591935890ec5ef743903a7b3a52",
-    "lifted_dll_sha256": "6dbc0713cf727d5b7c9b44557549b8abf035cfb6687d47ff39b60ad8d9f2397d",
+    "live_exe_sha256": "90c8dfe94dcfba59399bb4ba0f0a822d6f095a6693fff433d5d750f1895d5a47",
+    "lifted_dll_sha256": "db4e309d4c25acbac5cb39a4516c736d04ef31ea1e2e6469102b29b6e4b9b234",
     "live_args": [
       "--max-insns",
       "0",
@@ -19,7 +19,7 @@
     ],
     "client_area": "3840x2160",
     "compat_layer": "HKCU AppCompatFlags\\Layers: HIGHDPIAWARE",
-    "source_commit": "5387eaef8b8f87ea711121a8119b01af2f204c3a",
+    "source_commit": "54f73b1dffb695bd2176bd00acf1712572e0ba51",
     "source_changed": false
   },
   "rungs": [
@@ -51,7 +51,7 @@
       "reached": true,
       "evidence": "guest: PRE_DB_APP_INIT: Done Finished VFS load_release (27287ms delta, 27319ms total, 0MB allocated total, 0 bytes delta allocated, total UniStrings:0)",
       "compared": false,
-      "comparison": "not compared: no copy of the mods.log.txt of the original game (original_mods.log.txt); to make one, after a run: python scripts/lift/watch_rungs.py vfs-log; no copy of the mods.log.txt of the lifted run (lifted_mods.log.txt); to make one, after a run: python scripts/lift/watch_rungs.py vfs-log --exe live.exe; no record of the files opened by the original game (original_files.txt); to make one, python scripts/lift/watch_game.py wait; no record of the files opened by the lifted run (lifted_files.txt); to make one, python scripts/lift/watch_game.py wait --exe live.exe"
+      "comparison": "not compared: no copy of the mods.log.txt of the lifted run (lifted_mods.log.txt); to make one, after a run: python scripts/lift/watch_rungs.py vfs-log --exe live.exe; no record of the files opened by the lifted run (lifted_files.txt); to make one, python scripts/lift/watch_game.py wait --exe live.exe"
     },
     {
       "id": "adapters",
@@ -61,7 +61,7 @@
       "reached": true,
       "evidence": "IDXGIFactory1#12 called 16 times",
       "compared": false,
-      "comparison": "not compared: no watched record of the original game (original.txt) or of the lifted run (lifted.txt); to record one: python scripts/lift/watch_game.py"
+      "comparison": "not compared: no watched record of the lifted run (lifted.txt); to record one: python scripts/lift/watch_game.py"
     },
     {
       "id": "device",
@@ -71,7 +71,7 @@
       "reached": true,
       "evidence": "ID3D11Device#10 called 40 times, ID3D11Device#11 called 328 times, ID3D11Device#12 called 328 times, ID3D11Device#13 called 3 times",
       "compared": false,
-      "comparison": "not compared: no watched record of the original game (original.txt) or of the lifted run (lifted.txt); to record one: python scripts/lift/watch_game.py"
+      "comparison": "not compared: no watched record of the lifted run (lifted.txt); to record one: python scripts/lift/watch_game.py"
     },
     {
       "id": "window",
@@ -81,7 +81,7 @@
       "reached": true,
       "evidence": "CreateWindowExW called 1 times",
       "compared": false,
-      "comparison": "not compared: no record of the windows of the original game (original_windows.txt) or of the lifted run (lifted_windows.txt); to record one: python scripts/lift/watch_rungs.py watch --windows"
+      "comparison": "not compared: no record of the windows of the lifted run (lifted_windows.txt); to record one: python scripts/lift/watch_rungs.py watch --windows"
     },
     {
       "id": "present",
@@ -89,9 +89,9 @@
       "means": "the game presents a frame (IDXGISwapChain::Present, slot 8)",
       "rule": "see scripts/lift/milestones.py",
       "reached": true,
-      "evidence": "IDXGISwapChain#8 called 420 times",
+      "evidence": "IDXGISwapChain#8 called 468 times",
       "compared": false,
-      "comparison": "not compared: no watched record of the original game (original.txt) or of the lifted run (lifted.txt); to record one: python scripts/lift/watch_game.py"
+      "comparison": "not compared: no watched record of the lifted run (lifted.txt); to record one: python scripts/lift/watch_game.py"
     },
     {
       "id": "menu",
@@ -99,9 +99,9 @@
       "means": "the front end is up",
       "rule": "see scripts/lift/milestones.py",
       "reached": true,
-      "evidence": "***  TIME TO FIRST FRAME: 133seconds",
+      "evidence": "***  TIME TO FIRST FRAME: 132seconds",
       "compared": false,
-      "comparison": "not compared: no record of the original game's log (original_log.txt); to record one: python scripts/lift/watch_rungs.py watch --log"
+      "comparison": "the game's log through the first \"***  TIME TO FIRST FRAME:\" line: 1,403 lines of the lifted run against the original's 1,405, the same for 3 lines, then original: [S_API FAIL] SteamAPI_Init() failed; no appID found. | lifted: PRE_DB_APP_INIT: Done VFS started (#ms delta, #ms total, #MB allocated total, # bytes delta allocated, total UniStrings:#)"
     },
     {
       "id": "battle",
@@ -109,9 +109,9 @@
       "means": "the battle's conflict phase starts: 0x10185780 passes the game's BattleConflictPhaseCommenced event on (the call at 0x1018583f)",
       "rule": "see scripts/lift/milestones.py",
       "reached": true,
-      "evidence": "REACHED: guest address 1018583f, first at 308.906 s, thread 24016",
+      "evidence": "REACHED: guest address 1018583f, first at 319.983 s, thread 22580",
       "compared": false,
-      "comparison": "none yet"
+      "comparison": "not compared: no record of one replay played by both the original game and the lifted build (port/lifted_live/verify_battle.json: python scripts/lift/battle_ticks.py compare <original ticks> <lifted ticks> --record)"
     }
   ]
 }
