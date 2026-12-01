@@ -29,6 +29,8 @@ Output in generated/lifted/live/ (git-ignored):
     live.exe                 port/lifted_live/live_main.c
     image.bin                the mapped image the runner loads
     last_run.txt             output of the last run, written as it comes (run_log.py)
+    live_cov.txt             the functions and instructions the last run executed (live.exe --cov-out; read by
+                             live_verify.py live-gaps)
     line_times.tsv           each line of it with the milliseconds since the start (scripts/lift/fps_report.py)
     stall_dump.txt           with --stall, the guest threads of a run that stalled (kept until a run has the slot)
     status.json              the last run's status: counts, REACHED lines, the log's and binaries' sha256, the command
@@ -584,8 +586,10 @@ def run_live(extra_args, lock_wait: float | None = None, stall: float | None = N
         before = run_log.desktop_modes()
         print(f"launcher: display mode before the run: {before}", flush=True)
         try:
+            (OUT / "live_cov.txt").unlink(missing_ok=True)  # an earlier run's is not this one's
             code, out, err = run_log.run([exe, "--image", OUT / "image.bin", "--game-dir", IMAGE_PATH.parent,
-                                          "--profile", OUT / "profile", *extra_args], OUT / "last_run.txt",
+                                          "--profile", OUT / "profile", "--cov-out", OUT / "live_cov.txt", *extra_args],
+                                         OUT / "last_run.txt",
                                          started=lambda proc: print(run_log.allow_foreground(proc.pid), flush=True),
                                          times=OUT / "line_times.tsv", stall=stall, on_stall=dump_threads)
         except run_log.Stalled as stalled:
