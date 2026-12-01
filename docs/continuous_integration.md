@@ -17,6 +17,11 @@ It uses GitHub-hosted Windows Server 2025 / Visual Studio 2026 runners.
   driver. Both optimized profiles use `/W4 /WX`; assertions remain enabled.
   The `analyze` profile also runs the recovered-types `/analyze` checks.
   The second profile instruments the native code with AddressSanitizer.
+  These jobs and the SonarQube build take the compiler environment from
+  `scripts/ci_msvc_env.ps1`: the newest Visual Studio install with the x64
+  C++ tools (`vswhere`), whose `vcvars64.bat` variables are handed to the
+  later steps through `GITHUB_ENV`. It replaced `ilammy/msvc-dev-cmd`,
+  which is built for Node.js 20 only.
 - The live-tier job runs `python scripts/lift/gate.py --quick`. It needs no
   game files, and it never builds `lifted.dll` or `live.exe`, so it proves
   nothing about the lifted game's own run. Its steps (`scripts/lift/gate.py`
