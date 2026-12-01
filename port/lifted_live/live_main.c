@@ -4612,7 +4612,12 @@ static int g_reenter_test; /* --selftest-reenter */
  *   so the inner throw is dispatched and caught while the outer call is pending in an enclosing loop.
  *   The C runtime's pointer probe (0x116c223f) returns 1 when it can read the dword and 0 from its __except block
  *   when the read faults: at a mapped address, at address 0 (unmapped), and at a page VirtualProtect made
- *   PAGE_NOACCESS (a host fault, guest_page_fault), then 1 again once it is PAGE_READONLY. */
+ *   PAGE_NOACCESS (a host fault, guest_page_fault), then 1 again once it is PAGE_READONLY.
+ * No write fault is tested (TODO): no write counterpart of that probe was found. The image's SEH4 frames (those
+ * that register the handler 0x116bf590) are the 86 callers of the prolog helper 0x116849b0, which the probe uses, and
+ * 3 functions that build the frame inline (push -2, a scope table, 0x116bf590); a second helper, 0x116d9950, has no
+ * direct caller. None of their __try bodies stores through a pointer argument before its first call, jump or return
+ * (a scan of the disassembly); C++ catch blocks were not searched. */
 static const char *g_eh_test_at;
 static volatile LONG g_eh_test_ran;
 static int g_eh_nest; /* the next send runs a nested net_socket_send_seh first */

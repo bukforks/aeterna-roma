@@ -323,6 +323,33 @@ class CompareOrigLockTest(unittest.TestCase):
         self.main()
         self.assertEqual(self.events[:3], ["acquire orig32.exe, then live.exe (compare_orig.py)", "start orig32.exe", "start live.exe"])
 
+    def test_a_layered_live_exe_is_run_from_a_path_without_one(self):
+        """While Windows gives OUT/live.exe's path a compatibility layer, both comparisons run hard links of live.exe and
+        lifted.dll in OUT/unlayered/ (the layer adds __COMPAT_LAYER to the environment: one HeapAlloc more)."""
+        (self.tmp / "live.exe").write_bytes(b"MZ live")
+        (self.tmp / "lifted.dll").write_bytes(b"MZ lifted")
+        started, read = [], []
+
+        def run_log_run(command, log, **kw):
+            started.append(Path(command[0]))
+            return 0, "", ""
+
+        def compat_layer(exe):
+            read.append((Path(exe).parent.name, self.events[-1] if self.events else None))
+            return r"HKCU AppCompatFlags\Layers: HIGHDPIAWARE" if Path(exe) == self.tmp / "live.exe" else ""
+
+        with mock.patch.object(self.compare_orig.run_log, "compat_layer", compat_layer):
+            for argv in (("--entry",), ()):
+                with mock.patch.object(self, "run_log_run", run_log_run):
+                    self.main(*argv)
+        unlayered = self.tmp / "unlayered"
+        self.assertEqual(started, [unlayered / "live.exe"] * 2)
+        self.assertEqual({p.name: p.read_bytes() for p in unlayered.iterdir()}, {"live.exe": b"MZ live", "lifted.dll": b"MZ lifted"})
+        self.assertTrue(all(why and why.startswith("acquire") for _, why in read[::3]), read)  # read in the slot
+        with mock.patch.object(self.compare_orig.run_log, "compat_layer", lambda exe: ""), \
+                mock.patch.object(self.compare_orig, "OUT", self.tmp):
+            self.assertEqual(self.compare_orig.lifted_exe(), self.tmp / "live.exe")  # no layer: live.exe itself
+
 
 class LockCoverageTest(unittest.TestCase):
     """Every function in scripts/lift/*.py that starts live.exe, orig32.exe or live_profile.exe (it names one and starts
@@ -1222,6 +1249,34 @@ class RunOutputsTest(unittest.TestCase):
         self.assertNotIn("archive", fresh)
         self.assertIsNone(fresh["client_area"])  # the log has no client area line
         self.assertEqual({k: fresh[k] for k in self.LAYERS}, self.LAYERS)  # as run_live read them, not read again
+        self.assertEqual(fresh["live_args"], ["--max-frames", "1"])
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
+        self.assertEqual(fresh["source_commit"], head)
+        self.assertIsInstance(fresh["source_changed"], bool)
+
+    def test_run_only_builds_nothing(self):
+        """gate.py builds before it takes the slot and then runs with --run-only."""
+        with mock.patch.object(self.build_live, "build_exe", lambda: self.fail("live.exe built")):
+            code, _ = self.main("--run", "--run-only", "--", "--max-frames", "1")
+        self.assertEqual((code, self.builds, self.runs), (3, 0, [["--max-frames", "1"]]))
+        (self.out / "lifted.dll").unlink()
+        self.runs.clear()
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(self.build_live.main(["--run", "--run-only"]), 1)
+        self.assertEqual(self.runs, [])
+        self.assertIn("--run-only: no lifted.dll in", err.getvalue())
+        with self.assertRaises(SystemExit):
+            self.main("--run-only")
+
+    def test_the_source_state_leaves_out_the_records(self):
+        """source_changed: tracked files other than those a recording rewrites (run_archive.RECORDS)."""
+        porcelain = " M port/lifted_live/verify_init.json\n M README.md\n"
+        with mock.patch.object(self.build_live.run_archive.subprocess, "run",
+                               lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "abc123\n" if "rev-parse" in cmd else porcelain, "")):
+            self.assertEqual(self.build_live.run_archive.commit(ROOT, self.build_live.run_archive.RECORDS), ("abc123", False))
+            porcelain += "M  scripts/lift/gate.py\n"
+            self.assertEqual(self.build_live.run_archive.commit(ROOT, self.build_live.run_archive.RECORDS), ("abc123", True))
+            self.assertEqual(self.build_live.run_archive.commit(ROOT), ("abc123", True))
 
     def test_record_writes_the_committed_status_and_keeps_the_log(self):
         recorded = self.tmp / "recorded_status.json"

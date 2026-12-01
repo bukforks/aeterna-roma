@@ -36,8 +36,18 @@ It uses GitHub-hosted Windows Server 2025 / Visual Studio 2026 runners.
   50 ms), so the stress and queued-waiter scenarios also fail when more than a
   few acquisitions, sleeps or hand-over rounds take that long: a wake-up lost
   on every leave, release or wake fails the step, one lost rarely does not.
-  The job needs no game files. The gate's other two steps (start-up comparison
-  with the original DLL, the live run) need the game and run locally only.
+  The job needs no game files. The gate's other steps need the game and the
+  built tier and run locally only: build (`build_live.py`, before any step
+  that runs live.exe and outside the live-run slot), start-up and entry (the
+  DLL entry and entry_point compared with the original DLL,
+  `compare_orig.py` and `compare_orig.py --entry`), eh and re-entry (the
+  runner's exception and re-entry self-tests, `--selftest-eh CreateMutexW`
+  and `--selftest-reenter 1` to an instruction budget), and run (the game
+  from entry_point with the scripted Start Prologue click, and clicks on the
+  loading screen's "Press any key to continue" bar, that the milestone
+  ladder is recorded from, `milestones.LADDER_RUN_ARGS`, until 10 s after
+  the battle probe 0x1018583f; it fails when a rung of the committed ladder
+  is lost).
 - Native test results and failure logs are retained for 14 days. Game files,
   executables, canonical exports, and build-wrapper environment dumps are
   never uploaded by these workflows.

@@ -98,6 +98,18 @@ class LadderTests(unittest.TestCase):
     def test_the_battle_probe_is_built_by_default(self) -> None:
         self.assertIn(milestones.BATTLE_CONFLICT, live_probes.load_defaults())
 
+    def test_the_ladder_run_ends_at_the_battle_probe(self) -> None:
+        """gate.py's run: the recorded click, then the loading screen's bar at the same place until it is dismissed, a
+        stop 10 s after the battle rung's probe, a wall-clock limit, no budget."""
+        args = list(milestones.LADDER_RUN_ARGS)
+        self.assertEqual(args[args.index("--stop-after") + 1], f"{milestones.BATTLE_CONFLICT:08x}+10")
+        events = args[args.index("--input") + 1].split(";")
+        self.assertEqual(events[:3], ["on:TIME TO FIRST FRAME", "250:click:1920,2118@3840x2160", "300:click:1920,2118@3840x2160"])
+        self.assertEqual((len(events), events[-1]), (27, "1500:click:1920,2118@3840x2160"))
+        self.assertLessEqual(4 * (len(events) - 1), 256)  # a click is 4 events; live_input.c holds INP_EVENTS (256)
+        self.assertEqual(args[args.index("--max-insns") + 1], "0")
+        self.assertGreater(int(args[args.index("--max-seconds") + 1]), 360)  # the recorded probe came at 359.8 s
+
 
 class BuildTests(unittest.TestCase):
     """The ladder milestones.build gives for a run log and two watched records."""
@@ -244,6 +256,13 @@ class BuildTests(unittest.TestCase):
                                "called_from": {"original": "100edf2d", "lifted": None}})
         self.assertFalse(ok)
         self.assertIn("to 0x100ed3c0 (original: 100edf2d, lifted: not reached):", text)
+        fresh = root / "verify_entry_fresh.json"  # gate.py reads the result compare_orig.py --entry has just written
+        fresh.write_text(json.dumps(result), encoding="utf-8")
+        self.assertTrue(milestones.entry_check(root, fresh)[0])
+        (root / "generated" / "lifted" / "live").mkdir(parents=True)
+        (root / "generated" / "lifted" / "live" / "last_run.txt").write_text(LOG, encoding="utf-8", newline="\n")
+        self.assertFalse(milestones.build(root, root)["rungs"][1]["compared"])  # the committed one: lifted not reached
+        self.assertTrue(milestones.build(root, root, entry=fresh)["rungs"][1]["compared"])
 
     def test_the_start_up_comparison_read_can_be_another(self) -> None:
         """gate.py reads the result compare_orig.py has just written (generated/lifted/live/verify_init.json), the
@@ -350,12 +369,16 @@ class WriteTests(unittest.TestCase):
         shot.write_bytes(b"BM" + bytes(64))
         log = self.log(LOG + f"REACHED: saved screenshot {shot} (8x8 fmt=28) at frame 120\n"
                        f"REACHED: saved screenshot {self.root / 'gone.bmp'} (8x8 fmt=28) at frame 130\n" + CONFLICT)
+        conditions = {"live_args": ["--max-frames", "9", "--input", "on:TIME TO FIRST FRAME;250:click:1920,2118@3840x2160"],
+                      "client_area": "3840x2160", "compat_layer": r"HKCU AppCompatFlags\Layers: HIGHDPIAWARE",
+                      "source_commit": "c" * 40, "source_changed": False}
         status = {"log_sha256": hashlib.sha256(log.read_bytes()).hexdigest(), "command": "build_live.py --run -- --max-frames 9",
-                  "live_exe_sha256": "e" * 64, "lifted_dll_sha256": "d" * 64}
+                  "live_exe_sha256": "e" * 64, "lifted_dll_sha256": "d" * 64, **conditions}
         (self.live / "status.json").write_text(json.dumps(status), encoding="utf-8")
         self.assertEqual(self.main()[0], 0)
         run = json.loads(milestones.LADDER.read_text(encoding="utf-8"))["run"]
         self.assertEqual((run["command"], run["live_exe_sha256"], run["lifted_dll_sha256"]), (status["command"], "e" * 64, "d" * 64))
+        self.assertEqual({key: run[key] for key in milestones.RUN_CONDITIONS}, conditions)  # the run's conditions, kept with it
         folder = self.archive / run["archive"]
         self.assertEqual(gzip.decompress((folder / "f120.bmp.gz").read_bytes()), shot.read_bytes())
         command = (folder / "command.txt").read_text(encoding="utf-8")
@@ -363,7 +386,9 @@ class WriteTests(unittest.TestCase):
         self.assertIn("screenshots kept: 1 of 2", command)
         log.write_text(LOG + CONFLICT + "one more line\n", encoding="utf-8")  # another log: the status is not its record
         self.assertEqual(self.main()[0], 0)
-        self.assertIsNone(json.loads(milestones.LADDER.read_text(encoding="utf-8"))["run"]["command"])
+        run = json.loads(milestones.LADDER.read_text(encoding="utf-8"))["run"]
+        self.assertIsNone(run["command"])
+        self.assertEqual({key: run[key] for key in milestones.RUN_CONDITIONS}, dict.fromkeys(milestones.RUN_CONDITIONS))
 
     def test_lost_and_gained(self) -> None:
         def ladder(*states: tuple[bool, bool]) -> dict:

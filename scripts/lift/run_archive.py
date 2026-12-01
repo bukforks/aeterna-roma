@@ -39,13 +39,20 @@ def sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def commit(checkout: Path) -> tuple[str, bool]:
-    """The checkout's HEAD and whether tracked files differ from it; ('unknown', False) outside git."""
+# What recording a run rewrites (build_live.py --record, compare_orig.py --record, milestones.py): not sources of a build.
+RECORDS = ("port/lifted_live/status.json", "port/lifted_live/milestones.json", "port/lifted_live/verify_init.json",
+           "port/lifted_live/verify_entry.json", "README.md")
+
+
+def commit(checkout: Path, ignore: tuple[str, ...] = ()) -> tuple[str, bool]:
+    """The checkout's HEAD and whether tracked files other than those ignore names (paths from the checkout's root,
+    with /) differ from it; ('unknown', False) outside git."""
     def git(*args: str) -> str | None:
         proc = subprocess.run(["git", "-C", str(checkout), *args], capture_output=True, text=True, errors="replace")
         return proc.stdout.strip() if proc.returncode == 0 else None
     head = git("rev-parse", "HEAD")
-    return (head, bool(git("status", "--porcelain", "--untracked-files=no"))) if head else ("unknown", False)
+    changed = [re.sub(r"^\s*\S+\s+", "", line) for line in (git("status", "--porcelain", "--untracked-files=no") or "").splitlines()]
+    return (head, any(path not in ignore for path in changed)) if head else ("unknown", False)
 
 
 def find(root: Path, log_sha256: str) -> Path | None:

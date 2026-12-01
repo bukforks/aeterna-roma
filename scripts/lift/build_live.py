@@ -3,6 +3,8 @@
     python scripts/lift/build_live.py              lift everything, build lifted.dll and live.exe
     python scripts/lift/build_live.py --exe-only   rebuild live.exe (loader, dispatch loop, import shims)
     python scripts/lift/build_live.py --run        build, then run once
+    python scripts/lift/build_live.py --run --run-only   run the live.exe and lifted.dll there are, building nothing
+                                                   (gate.py builds before it takes the live-run slot)
     python scripts/lift/build_live.py --run --discover   code the run reaches outside the inventory is added to
                                                    port/lifted_live/extra_functions.tsv (live_extra.py) and the run
                                                    repeated, at most --max-rounds times
@@ -26,10 +28,12 @@ Output in generated/lifted/live/ (git-ignored):
     last_run.txt             output of the last run, written as it comes (run_log.py)
     line_times.tsv           each line of it with the milliseconds since the start (scripts/lift/fps_report.py)
     stall_dump.txt           with --stall, the guest threads of a run that stalled (kept until a run has the slot)
-    status.json              the last run's status: counts, REACHED lines, the log's and binaries' sha256, the command,
-                             the client area and live.exe's compatibility layer when the run started and when it
-                             ended (run_log.compat_layer, read in the slot; the launcher prints the first before the
-                             run) (the committed port/lifted_live/status.json is written only with --record)
+    status.json              the last run's status: counts, REACHED lines, the log's and binaries' sha256, the command
+                             and live.exe's arguments, the client area and live.exe's compatibility layer when the run
+                             started and when it ended (run_log.compat_layer, read in the slot; the launcher prints the
+                             first before the run), the checkout's commit and whether tracked files other than the
+                             records (run_archive.RECORDS) differed from it (the committed port/lifted_live/status.json
+                             is written only with --record, and by gate.py --record)
 
 The inventory's lifted sources are reused while core/.lift_stamp says the tools that wrote them are this checkout's
 (LIFT_SOURCES, the capstone version, the image and the inventory rows read); otherwise, and with --relift, they are
@@ -598,10 +602,13 @@ COUNTERS = {
 
 def run_record(argv: list[str]) -> dict:
     """What a run's status names besides its counts, taken right after the run (a --discover round rebuilds): the
-    log's sha256, the command, and the sha256 of the binaries it ran."""
+    log's sha256, the command, the sha256 of the binaries it ran, and the checkout's commit and whether tracked files
+    other than the records differ from it (the binaries are this checkout's last build)."""
+    head, changed = run_archive.commit(ROOT, run_archive.RECORDS)
     return {"log_sha256": run_archive.sha256(OUT / "last_run.txt"),
             "command": "python scripts/lift/build_live.py " + subprocess.list2cmdline(argv),
-            "live_exe_sha256": run_archive.sha256(OUT / "live.exe"), "lifted_dll_sha256": run_archive.sha256(OUT / "lifted.dll")}
+            "live_exe_sha256": run_archive.sha256(OUT / "live.exe"), "lifted_dll_sha256": run_archive.sha256(OUT / "lifted.dll"),
+            "source_commit": head, "source_changed": changed}
 
 
 def write_status(text: str, run: dict, record: bool = False, archive: Path = run_archive.DEFAULT_ROOT) -> None:
@@ -637,6 +644,8 @@ def main(argv=None) -> int:
     ap.add_argument("--exe-only", action="store_true", help="rebuild live.exe only")
     ap.add_argument("--jobs", type=int, default=None, help="lifter processes")
     ap.add_argument("--run", action="store_true", help="run once after building")
+    ap.add_argument("--run-only", action="store_true",
+                    help="with --run: build nothing, run the live.exe and lifted.dll there are (an error when one is missing)")
     ap.add_argument("--discover", action="store_true",
                     help="with --run: add code the run reaches outside the inventory to port/lifted_live/extra_functions.tsv, "
                          "rebuild and run again")
@@ -665,8 +674,8 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     if args.exe_only and args.log_at:
         ap.error("--log-at builds probes into lifted.dll; --exe-only does not build it")
-    if (args.record or args.discover) and not args.run:
-        ap.error("--record and --discover are about a run: use them with --run")
+    if (args.record or args.discover or args.run_only) and not args.run:
+        ap.error("--record, --discover and --run-only are about a run: use them with --run")
     args.probes = live_probes.merge(live_probes.load_defaults(), args.log_at)
     if args.check_core:
         return check_core(args)
@@ -687,16 +696,21 @@ def build_and_run(args, argv) -> int:
     timings: dict[str, float] = {}
     t_start = time.perf_counter()
     try:
-        if not args.exe_only:
-            build_dll(args, timings)
-        build_exe()
+        if args.run_only:
+            missing = [name for name in ("live.exe", "lifted.dll") if not (OUT / name).exists()]
+            if missing:
+                raise toolchain.BuildError(f"--run-only: no {' and no '.join(missing)} in {OUT}: build them first (build_live.py)")
+        else:
+            if not args.exe_only:
+                build_dll(args, timings)
+            build_exe()
         if args.survey:
             args.live_args += ["--survey", str(stack_bytes_table())]
         code, text, found, run, missing = 0, "", [], {}, None
         for _ in range(args.max_rounds if args.run else 0):
             code, text, layer = run_live(args.live_args, args.lock_wait, args.stall)
             if not args.survey:
-                run = {**run_record(sys.argv[1:] if argv is None else list(argv)), **layer}
+                run = {**run_record(sys.argv[1:] if argv is None else list(argv)), "live_args": list(args.live_args), **layer}
             hit = MISSING_CODE.search(text)
             # A survey run goes on after calls that did nothing, so where it ends up is not evidence of real code.
             missing = int(hit.group(1) or hit.group(2), 16) if hit and not args.survey else None

@@ -2,8 +2,9 @@
 
     python scripts/lift/gate.py            every step
     python scripts/lift/gate.py --quick    the steps that need neither the game nor the built tier (what CI runs)
-    python scripts/lift/gate.py --record   also write the ladder the run gives (port/lifted_live/milestones.json, README)
-                                           and the start-up comparison (port/lifted_live/verify_init.json)
+    python scripts/lift/gate.py --record   also write the ladder the run gives (port/lifted_live/milestones.json, README),
+                                           the run's status (port/lifted_live/status.json) and the start-up and
+                                           entry_point comparisons (port/lifted_live/verify_init.json, verify_entry.json)
     python scripts/lift/gate.py --lock-wait S   wait at most S seconds for this checkout's lock and for the live-run
                                            slot; exit code 3 when one is not free by then
 
@@ -32,19 +33,39 @@ failed:
               as live_main.c does (NOT CHECKED on a machine without an audio output device)
     openssl   scripts/lift/check_openssl_shims.py
               port/lifted_live/openssl_shims.c against the installed OpenSSL DLLs' exports and the image's exit path
+    build     scripts/lift/build_live.py
+              builds lifted.dll and live.exe from this checkout, outside the live-run slot and before the steps
+              that run them; when it fails, those steps fail without running
     start-up  scripts/lift/compare_orig.py (--record under --record)
               the lifted DLL start-up against the original DLL in a 32-bit process; fails when the import calls or
               the DLL entry result differ in the result it has just written (generated/lifted/live/verify_init.json)
-    run       scripts/lift/build_live.py --run
-              builds and runs the game from entry_point. The run ends at a STOP until the port is complete, so its
-              exit code is not the verdict: the step fails when a rung of the committed milestone ladder is no
-              longer reached.
+    entry     scripts/lift/compare_orig.py --entry (--record --entry under --record)
+              both runs on from the DLL entry through entry_point to the call of the game's main function
+              (0x100ed3c0); fails when milestones.entry_check fails on the result it has just written
+              (generated/lifted/live/verify_entry.json): import calls, memory, the engine's VirtualAlloc regions,
+              the files written to the profile folder
+    eh        live.exe --selftest-eh CreateMutexW --max-insns SELFTEST_INSNS (its log: last_eh_run.txt)
+              at the first CreateMutexW call, real throw and fault paths of the image through the runner's guest SEH
+              (live_main.c eh_selftest); fails unless the run says "exception self-test passed" and ends at the
+              instruction budget
+    re-entry  live.exe --selftest-reenter 1 --max-insns SELFTEST_INSNS (its log: last_re-entry_run.txt)
+              a nested guest call before every import call; fails unless the run gets through the DLL entry to
+              entry_point with no re-entry failure and ends at the instruction budget
+    run       scripts/lift/build_live.py --run --run-only -- <milestones.LADDER_RUN_ARGS>
+              runs the game from entry_point with the scripted input the ladder is recorded from (the click on the
+              front end's Start Prologue button, then on the loading screen's "Press any key to continue" bar at the
+              same place every 50 frames) until 10 s after the battle's conflict-phase probe (0x1018583f), at
+              the latest after 900 s; --max-insns 0 lifts the default budget of 200e9 instructions per guest thread.
+              The step fails when a rung of the committed milestone
+              ladder is no longer reached or compared; it shows the client area and the compatibility layer the run
+              had, since the click is given for a 3840x2160 client area and scaled to the real one.
 
-start-up says first when live.exe runs under a Windows compatibility layer (run_log.compat_layer): its result is then
-not comparable on that path. start-up and run need the
-game image and the built tier and are skipped, visibly, without them; openssl reads the game's files and is skipped
+start-up and entry say first when live.exe runs under a Windows compatibility layer (run_log.compat_layer):
+compare_orig.py then runs the lifted side from a path without one (compare_orig.lifted_exe), and only a layer on that
+path too makes the result not comparable. build, start-up, entry, eh, re-entry and run need the game image and the
+built tier and are skipped, visibly, without them; openssl reads the game's files and is skipped
 under --quick and without them; fast-rt needs neither and is skipped the same way in a checkout that has no such
-header. start-up and run each hold the machine's
+header. start-up, entry, eh, re-entry and run each hold the machine's
 live-run slot (scripts/lift/live_lock.py) while they last, waiting for it when another run has it. With more than one
 slot (AETERNA_LIVE_SLOTS), two runs of the same checkout still must not overlap: they share its last_run.txt and
 profile, so the gate holds the lock of its checkout (live_lock.checkout_lock) for all its steps, and a build or run of
@@ -54,6 +75,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 import time
@@ -127,37 +149,131 @@ def step_sync() -> tuple[bool, str]:
 
 
 compat_layer = run_log.compat_layer  # moved to run_log.py: every launcher prints it (run_log.launcher_line)
-FRESH_STARTUP = GENERATED / "live" / "verify_init.json"  # compare_orig.py's result of this gate's run (--record: also committed)
+LIVE = GENERATED / "live"
+FRESH_STARTUP = LIVE / "verify_init.json"  # compare_orig.py's result of this gate's run (--record: also committed)
+FRESH_ENTRY = LIVE / "verify_entry.json"  # compare_orig.py --entry's, the same way
+STATUS = LIVE / "status.json"  # build_live.py's status of the last run (--record: also committed, as RECORDED_STATUS)
+RECORDED_STATUS = ROOT / "port" / "lifted_live" / "status.json"
 LOCK_WAIT: list = [None]  # --lock-wait: seconds the slot is waited for (None: no limit)
+# The self-tests' instruction budget, per guest thread: past the first CreateMutexW call (the exception self-test's
+# place) and past the start of entry_point.
+SELFTEST_INSNS = "30000000000"
+NEEDS_BUILD = ("start-up", "entry", "eh", "re-entry", "run")  # the steps that run what the build step builds
+
+
+def step_build() -> tuple[bool, str]:
+    ok, text = command(str(LIFT / "build_live.py"))  # outside the slot: a run of another checkout goes on meanwhile
+    return ok, "\n".join(line for line in text.splitlines() if ", total " in line) if ok else text[-3000:]
+
+
+def comparison_layers() -> tuple[str, str]:
+    """The compatibility layer of live.exe's path, and that of the path compare_orig.py runs the lifted side from:
+    live.exe's, or while it has one, unlayered\\live.exe's (compare_orig.lifted_exe). Read in the comparison's slot."""
+    exe = LIVE / "live.exe"
+    own = compat_layer(exe)
+    return own, compat_layer(exe.parent / "unlayered" / "live.exe") if own else own
+
+
+def layer_note(own: str, layer: str) -> str:
+    # With a layer the guest's environment has __COMPAT_LAYER, which its CRT copies like any variable: the lifted
+    # start-up makes one HeapAlloc (from 0x116ab77b) more than the original's. Not a code difference.
+    if layer:
+        return (f"NOT COMPARABLE on this path: live.exe runs with a compatibility layer ({layer}), so the lifted start-up "
+                "has one environment variable (and one HeapAlloc, from 0x116ab77b) more than the original's. The comparison:\n")
+    return (f"live.exe's path has a compatibility layer ({own}): the lifted side ran from unlayered\\live.exe, whose path "
+            "has none, as orig32.exe's has none\n") if own else ""
 
 
 def step_startup(record: bool) -> tuple[bool, str]:
     with live_lock.acquire("gate.py start-up", timeout=LOCK_WAIT[0]):  # compare_orig.py runs in this slot; a wait is shown here
         FRESH_STARTUP.unlink(missing_ok=True)  # a result an earlier run left is not this run's (gone only once one starts)
-        layer = compat_layer(GENERATED / "live" / "live.exe")  # the run's, read in its slot (build_live.run_live)
+        own, layer = comparison_layers()  # the run's, read in its slot (build_live.run_live)
         ok, text = command(str(LIFT / "compare_orig.py"), *(["--record"] if record else []))
-    # With a layer the guest's environment has __COMPAT_LAYER, which its CRT copies like any variable: the lifted
-    # start-up makes one HeapAlloc (from 0x116ab77b) more than the original's. Not a code difference.
-    head = (f"NOT COMPARABLE on this path: live.exe runs with a compatibility layer ({layer}), so the lifted start-up "
-            "has one environment variable (and one HeapAlloc, from 0x116ab77b) more than the original's; a renamed copy "
-            "of live.exe has no layer. The comparison:\n") if layer else ""
+    head = layer_note(own, layer)
     if not ok:
         return False, head + text[-3000:]
     ok, text = milestones.startup_check(ROOT, FRESH_STARTUP)
     return ok, head + text
 
 
+def step_entry(record: bool) -> tuple[bool, str]:
+    with live_lock.acquire("gate.py entry", timeout=LOCK_WAIT[0]):  # compare_orig.py --entry runs in this slot
+        FRESH_ENTRY.unlink(missing_ok=True)
+        own, layer = comparison_layers()
+        ok, text = command(str(LIFT / "compare_orig.py"), *(["--record"] if record else []), "--entry")
+    head = layer_note(own, layer)
+    if not ok:
+        return False, head + text[-3000:]
+    ok, text = milestones.entry_check(ROOT, FRESH_ENTRY)
+    return ok, head + text
+
+
+def selftest(name: str, *args: str) -> str:
+    """live.exe with the arguments build_live.run_live gives it and args, in a slot of its own; its log is
+    generated/lifted/live/last_<name>_run.txt and its profile folder selftest_profile. Returns the output."""
+    exe = LIVE / "live.exe"
+    with live_lock.acquire(f"gate.py {name}", timeout=LOCK_WAIT[0]):
+        layer = compat_layer(exe)
+        _, out, err = run_log.run([exe, "--image", LIVE / "image.bin", "--game-dir", IMAGE_PATH.parent,
+                                   "--profile", LIVE / "selftest_profile", *args], LIVE / f"last_{name}_run.txt",
+                                  timeout=1800)
+    return f"launcher: compatibility layer of {exe}: {layer or 'none'}\n" + out + err
+
+
+def budget_stop(text: str) -> tuple[bool, str]:
+    """Whether the run ended at the instruction budget and nowhere else, and its STOP line."""
+    stop = re.search(r"^STOP: (.*)$", text, re.M)
+    return bool(stop) and stop.group(1).startswith("instruction budget reached"), stop.group(0) if stop else "no STOP line"
+
+
+def step_eh() -> tuple[bool, str]:
+    text = selftest("eh", "--selftest-eh", "CreateMutexW", "--max-insns", SELFTEST_INSNS)
+    checks = re.findall(r"^exception self-test: .*$", text, re.M)
+    passed = re.search(r"^exception self-test passed$", text, re.M) is not None
+    at_budget, stop = budget_stop(text)
+    lines = [f"exception self-test {'passed' if passed else 'NOT passed'}: {len(checks)} checks passed", stop]
+    return passed and at_budget, "\n".join(lines) if passed and at_budget else "\n".join(lines) + "\n" + text[-3000:]
+
+
+def step_reentry() -> tuple[bool, str]:
+    text = selftest("re-entry", "--selftest-reenter", "1", "--max-insns", SELFTEST_INSNS)
+    reached = [line for line in re.findall(r"^(?:REACHED: DLL entry returned 1 .*|launcher: blocks .*)$", text, re.M)]
+    at_budget, stop = budget_stop(text)
+    ok = at_budget and len(reached) == 2 and "re-entry self-test failed" not in text
+    return ok, "\n".join([*reached, stop]) if ok else "\n".join([*reached, stop]) + "\n" + text[-3000:]
+
+
+def record_status() -> str:
+    """--record, once the ladder is written: the run's status (build_live.py's) beside it, naming the folder the ladder's
+    log is kept in, as build_live.py --run --record names its own. Nothing when the status is not that log's."""
+    status, run = json.loads(STATUS.read_text(encoding="utf-8")), json.loads(milestones.LADDER.read_text(encoding="utf-8"))["run"]
+    if status.get("log_sha256") != run.get("log_sha256"):
+        return f"not recorded: {STATUS} is not the status of the run the ladder was written from"
+    status["archive"] = run.get("archive")
+    RECORDED_STATUS.write_text(json.dumps(status, indent=2) + "\n", encoding="utf-8", newline="\n")
+    return f"recorded: {milestones.LADDER.name}, {RECORDED_STATUS.name}"
+
+
 def step_run(record: bool) -> tuple[bool, str]:
     with live_lock.acquire("gate.py run", timeout=LOCK_WAIT[0]):
-        _, text = command(str(LIFT / "build_live.py"), "--run")  # ends at a STOP: see the module text
+        STATUS.unlink(missing_ok=True)  # an earlier run's is not this one's (gone only once this one has the slot)
+        _, text = command(str(LIFT / "build_live.py"), "--run", "--run-only", "--", *milestones.LADDER_RUN_ARGS)
     before = json.loads(milestones.LADDER.read_text(encoding="utf-8"))
-    after = milestones.build(ROOT, startup=FRESH_STARTUP)
+    after = milestones.build(ROOT, startup=FRESH_STARTUP, entry=FRESH_ENTRY)
     lost, gained = milestones.lost_and_gained(before, after)
-    if record and not lost:
-        milestones.main([])
-    report = [f"stopped at: {after['run']['stopped_at']}", f"reached: {', '.join(r['title'] for r in after['rungs'] if r['reached']) or 'nothing'}"]
+    status = json.loads(STATUS.read_text(encoding="utf-8")) if STATUS.exists() else {}
+    log = (LIVE / "last_run.txt").read_text(encoding="utf-8", errors="replace") if status else ""
+    report = [f"stopped at: {after['run']['stopped_at']}", f"reached: {', '.join(r['title'] for r in after['rungs'] if r['reached']) or 'nothing'}",
+              f"compared: {', '.join(r['title'] for r in after['rungs'] if r['compared']) or 'nothing'}",
+              f"client area {status.get('client_area') or 'not known'}, compatibility layer {status.get('compat_layer') or 'not known'}; "
+              f"live.exe {subprocess.list2cmdline(milestones.LADDER_RUN_ARGS)}"]
+    report += re.findall(r"^(?:REACHED: guest address .*|REACHED: stopped .*|REACHED: ran .*|window: .*)$", log, re.M)
     report += [f"new: {', '.join(gained)}" + ("" if record else " (not recorded: run with --record)")] if gained else []
     report += [f"LOST: {', '.join(lost)}"] if lost else []
+    if record and not lost:
+        written = milestones.main([]) == 0
+        report += [record_status() if written and status else
+                   "not recorded: " + ("milestones.py wrote no ladder" if not written else f"no {STATUS} of this run")]
     return not lost, "\n".join(report) if after["run"]["stopped_at"] or after["rungs"][0]["reached"] else text[-3000:]
 
 
@@ -187,14 +303,16 @@ def run_steps(args) -> int:
              ("fast-rt", step_fast_rt, no_header), ("native", lambda: step_native(bool(why)), ""), ("sync", step_sync, ""),
              ("audio", step_audio, ""),
              ("openssl", step_openssl, "--quick" if args.quick else "" if IMAGE_PATH.exists() else "no game image in this checkout"),
-             ("start-up", lambda: step_startup(args.record), why), ("run", lambda: step_run(args.record), why)]
+             ("build", step_build, why), ("start-up", lambda: step_startup(args.record), why),
+             ("entry", lambda: step_entry(args.record), why), ("eh", step_eh, why), ("re-entry", step_reentry, why),
+             ("run", lambda: step_run(args.record), why)]
     failed = []
     for name, fn, skip in steps:
         if skip:
             print(f"SKIPPED  {name}: {skip}", flush=True)
             continue
         t0 = time.perf_counter()
-        ok, text = fn()
+        ok, text = (False, "not run: the build step failed") if name in NEEDS_BUILD and "build" in failed else fn()
         print(f"{'ok      ' if ok else 'FAILED  '} {name} ({time.perf_counter() - t0:.0f} s)\n" + "\n".join("    " + line for line in text.splitlines()),
               flush=True)
         if not ok:

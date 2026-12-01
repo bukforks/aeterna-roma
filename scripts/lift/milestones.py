@@ -8,7 +8,10 @@ A rewrite that would lose a rung the committed ladder has reached or compared wr
 rungs ("would lose: ...") and the log; --allow-loss writes it anyway. A rewrite keeps the log it was made from outside
 the checkout (scripts/lift/run_archive.py: %LOCALAPPDATA%\\aeterna\\runs, or --archive DIR) and puts the log's sha256,
 the archive folder's name, the binaries' sha256 and, when generated/lifted/live/status.json is the record of that same
-log, the command that made the run into the ladder's "run" block.
+log, the command that made the run and the run's conditions (RUN_CONDITIONS: live.exe's arguments, among them the
+scripted input; the client area; live.exe's compatibility layer; the checkout's commit and whether tracked files other
+than the records differed from it) into the ladder's "run" block. LADDER_RUN_ARGS are the arguments of the run gate.py
+records the ladder from.
 
 A rung is REACHED when the last run of live.exe (build_live.py --run: generated/lifted/live/last_run.txt) shows
 what the rung's rule below names: a line the runner prints, a line the game prints, or a count in the runner's
@@ -67,6 +70,27 @@ import run_archive
 
 ROOT = Path(__file__).resolve().parents[2]
 BATTLE_CONFLICT = 0x1018583F  # the battle rung's probe (module text); port/lifted_live/probes.tsv lists it
+# The live.exe arguments of the run the ladder is recorded from (gate.py's run step: build_live.py --run -- <these>).
+# The input (live_input.c) clicks the front end's Start Prologue button 250 frames after the game logs its first frame,
+# the click that started the prologue in the battle run of commit 0beb4cd, given in a 3840x2160 client area (live_input.c's
+# usage example). The battle's loading screen then waits on "Press any key to continue", in a bar at the same place
+# (a run of 2026-11-30 that clicked only once reached the deployment probe 0x101857d0 and stayed on that screen until
+# its limit); it is clicked every 50 frames from frame 300 after the first frame's line, while the loading lasts a
+# number of frames that varies (in a run of these arguments the click of frame 400 came between the deployment and
+# the conflict probe). 0beb4cd's run had both probes 1.3 s apart before its next scripted click (frame 450)
+# and no such wait (why is not known: TODO). Its client area was
+# 3840x2160 (its live.exe path had the HIGHDPIAWARE compatibility layer); a path without a layer gets the DPI-scaled
+# 2560x1440 one, where no recorded run has tried the scaled clicks (1280,1412). The ladder's "run" block records the
+# client area, the layer and the arguments of the run it was written from. The run ends 10 s after the battle probe is
+# first executed (--stop-after), at the latest after 900 s; --max-insns 0 lifts the default budget of 200e9
+# instructions per guest thread.
+LADDER_CLICK = "click:1920,2118@3840x2160"
+LADDER_RUN_ARGS = ("--max-insns", "0", "--max-seconds", "900", "--stop-after", f"{BATTLE_CONFLICT:08x}+10",
+                   "--input", ";".join(["on:TIME TO FIRST FRAME", f"250:{LADDER_CLICK}",
+                                        *(f"{frame}:{LADDER_CLICK}" for frame in range(300, 1501, 50))]))
+# What the ladder's "run" block takes from build_live.py's status of the run (generated/lifted/live/status.json), when
+# that status is the record of the log the ladder is written from: the conditions the run had.
+RUN_CONDITIONS = ("live_args", "client_area", "compat_layer", "source_commit", "source_changed")
 LADDER = ROOT / "port" / "lifted_live" / "milestones.json"
 README = ROOT / "README.md"
 ROW = re.compile(r"(?m)^\| Live x64 run milestones \|.*$")
@@ -145,9 +169,11 @@ def startup_check(root: Path, path: Path | None = None) -> tuple[bool, str]:
                     f"{memory['different']:,} of {memory['dwords']:,} dwords of the writable sections differ unexplained")
 
 
-def entry_check(root: Path) -> tuple[bool, str]:
-    """entry_point's comparison: compare_orig.py --entry's record of both runs from the DLL entry to its stop address."""
-    path = root / "port" / "lifted_live" / "verify_entry.json"
+def entry_check(root: Path, path: Path | None = None) -> tuple[bool, str]:
+    """entry_point's comparison: compare_orig.py --entry's record of both runs from the DLL entry to its stop address,
+    the committed one (compare_orig.py --record --entry) unless path names another: gate.py reads the result
+    compare_orig.py --entry has just written to generated/lifted/live/."""
+    path = path or root / "port" / "lifted_live" / "verify_entry.json"
     if not path.exists():
         return False, "not compared: no result of compare_orig.py --entry (port/lifted_live/verify_entry.json)"
     v = json.loads(path.read_text(encoding="utf-8"))
@@ -199,8 +225,9 @@ def d3d_check(records: Path, marker: str, through: bool) -> tuple[bool, str]:
                           f"then original: {call(x)} | lifted: {call(y)}")
 
 
-def build(root: Path, records: Path = RECORDS, startup: Path | None = None) -> dict:
-    """The ladder <root>'s last run gives; startup: the start-up comparison to read (startup_check)."""
+def build(root: Path, records: Path = RECORDS, startup: Path | None = None, entry: Path | None = None) -> dict:
+    """The ladder <root>'s last run gives; startup, entry: the start-up and entry_point comparisons to read
+    (startup_check, entry_check)."""
     log_path = root / "generated" / "lifted" / "live" / "last_run.txt"
     log = log_path.read_text(encoding="utf-8", errors="replace")
     calls: dict[str, int] = {}
@@ -218,7 +245,7 @@ def build(root: Path, records: Path = RECORDS, startup: Path | None = None) -> d
         if check == "start-up":
             passed, comparison = startup_check(root, startup)
         elif check == "entry_point":
-            passed, comparison = entry_check(root)
+            passed, comparison = entry_check(root, entry)
         elif check in compare_rungs.CHECKS:
             passed, comparison = compare_rungs.CHECKS[check](records, log)
         elif check:
@@ -263,7 +290,8 @@ def keep_run(root: Path, archive: Path, ladder: dict, argv: list[str]) -> Path:
                    "run: not known (generated/lifted/live/status.json is not the record of this log)\nbinaries: those in the checkout when the ladder was written")
     folder = run_archive.keep(log, archive, root, f"{run_command}\nladder written by: milestones.py {subprocess.list2cmdline(argv)}", binaries)
     ladder["run"].update({"log_sha256": log_sha256, "archive": folder.name, "command": status.get("command"),
-                          **{f"{name.replace('.', '_')}_sha256": digest for name, digest in binaries.items()}})
+                          **{f"{name.replace('.', '_')}_sha256": digest for name, digest in binaries.items()},
+                          **{key: status.get(key) for key in RUN_CONDITIONS}})
     return folder
 
 

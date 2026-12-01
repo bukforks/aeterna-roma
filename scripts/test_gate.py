@@ -1,0 +1,293 @@
+#!/usr/bin/env python3
+"""scripts/lift/gate.py's live steps with what they start replaced: no game, compiler, slot or live.exe is needed.
+
+The run step replays the recorded input (milestones.LADDER_RUN_ARGS) on the binaries the build step made, in a slot it
+takes only after the build; it fails on a rung the committed ladder reached or compared and the run does not, reports
+a gained one, and writes the ladder and the run's status only under --record and only when nothing is lost. The entry
+step checks the result compare_orig.py --entry has just written. The self-test steps pass on the runner's own lines
+only. A failed build fails the steps after it without running them; --quick and a checkout without the built tier
+skip them visibly.
+"""
+from __future__ import annotations
+
+import contextlib
+import copy
+import hashlib
+import io
+import json
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts" / "lift"))
+import gate  # noqa: E402
+import milestones  # noqa: E402
+
+LADDER = json.loads(milestones.LADDER.read_text(encoding="utf-8"))
+# The fields entry_check reads, as compare_orig.py --entry writes them (scripts/test_live_milestones.py's).
+ENTRY = {"calls": {"original_calls": 61263, "lifted_calls": 61263, "identical": True, "first_difference": None},
+         "memory": {"dwords": 2098567, "different": 0}, "engine_heap": {"dwords": 966656, "different": 0},
+         "stop": {"address": "100ed3c0", "reached": {"original": True, "lifted": True},
+                  "called_from": {"original": "100edf2d", "lifted": "100edf2d"}},
+         "profile_files": {"same": True}}
+# live_main.c's lines (eh_selftest, eh_check, the budget's stop(), main, launch()).
+BUDGET = "STOP: instruction budget reached at 1012abcd\n"
+EH_PASSED = ("REACHED: DLL entry returned 1 for DLL_PROCESS_ATTACH (CRT start-up and static initializers ran)\n"
+             "exception self-test at 100ee5a1 (thread 4)\nexception self-test: fs:[0] is as it was after the call\n"
+             "exception self-test: the catch block ran once\nexception self-test passed\n" + BUDGET)
+REENTERED = ("REACHED: DLL entry returned 1 for DLL_PROCESS_ATTACH (CRT start-up and static initializers ran)\n"
+             "launcher: blocks 12240000 (0x14a00000 bytes), 26c40000 (0x392c0000 bytes)\n" + BUDGET)
+
+
+def ladder(battle_reached: bool = True, entry_compared: bool = True) -> dict:
+    out = copy.deepcopy(LADDER)
+    for rung in out["rungs"]:
+        if rung["id"] == "battle":
+            rung["reached"] = battle_reached
+        if rung["id"] == "entry_point":
+            rung["compared"] = entry_compared
+    return out
+
+
+class GateTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.live = self.tmp / "generated" / "lifted" / "live"
+        (self.live / "core").mkdir(parents=True)
+        self.events: list[str] = []
+        self.ladder_file = self.tmp / "milestones.json"
+        self.ladder_file.write_text(json.dumps(LADDER), encoding="utf-8")
+        for patch in (mock.patch.object(gate, "LIVE", self.live), mock.patch.object(gate, "GENERATED", self.live.parent),
+                      mock.patch.object(gate, "FRESH_STARTUP", self.live / "verify_init.json"),
+                      mock.patch.object(gate, "FRESH_ENTRY", self.live / "verify_entry.json"),
+                      mock.patch.object(gate, "STATUS", self.live / "status.json"),
+                      mock.patch.object(gate, "RECORDED_STATUS", self.tmp / "recorded_status.json"),
+                      mock.patch.object(gate.milestones, "LADDER", self.ladder_file),
+                      mock.patch.object(gate.live_lock, "acquire", self.acquire),
+                      mock.patch.object(gate, "compat_layer", lambda exe: "")):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    @contextlib.contextmanager
+    def acquire(self, what, timeout=None, **kw):
+        self.events.append(f"acquire {what}")
+        yield
+        self.events.append("release")
+
+    def run_command(self, log: str = "REACHED: guest address 1018583f, first at 359.830 s, thread 1\n"):
+        """gate.command replaced: build_live.py --run writes a log and its status, compare_orig.py --entry its result."""
+        def command(*args: str):
+            name = Path(args[0]).name
+            self.events.append(" ".join([name, *args[1:]]))
+            if name == "build_live.py" and "--run" in args:
+                (self.live / "last_run.txt").write_text(log, encoding="utf-8")
+                digest = hashlib.sha256((self.live / "last_run.txt").read_bytes()).hexdigest()
+                (self.live / "status.json").write_text(json.dumps({"log_sha256": digest, "client_area": "3840x2160",
+                                                                   "compat_layer": "none"}), encoding="utf-8")
+            if name == "compare_orig.py" and "--entry" in args:
+                (self.live / "verify_entry.json").write_text(json.dumps(ENTRY), encoding="utf-8")
+            return True, f"{name} done"
+        return command
+
+
+class RunStepTest(GateTest):
+    def step(self, after: dict, record: bool = False, main=None):
+        printed = io.StringIO()
+        with mock.patch.object(gate, "command", self.run_command()), mock.patch.object(gate.milestones, "build", lambda *a, **kw: after), \
+                mock.patch.object(gate.milestones, "main", main or (lambda argv: self.fail("the ladder written"))), \
+                contextlib.redirect_stdout(printed):
+            return gate.step_run(record)
+
+    def test_the_run_replays_the_recorded_input_in_the_slot(self):
+        ok, text = self.step(ladder())
+        self.assertTrue(ok, text)
+        run = f"build_live.py --run --run-only -- {' '.join(milestones.LADDER_RUN_ARGS)}"
+        self.assertEqual(self.events, ["acquire gate.py run", run, "release"])
+        args = milestones.LADDER_RUN_ARGS
+        self.assertTrue(args[args.index("--input") + 1].startswith("on:TIME TO FIRST FRAME;250:click:1920,2118@3840x2160;"))
+        self.assertEqual(args[args.index("--stop-after") + 1], "1018583f+10")
+        self.assertEqual((args[args.index("--max-insns") + 1], args[args.index("--max-seconds") + 1]), ("0", "900"))
+        self.assertIn("reached: DLL init, entry_point, VFS, adapter enumeration, device, window, first Present, menu, battle", text)
+        self.assertIn("client area 3840x2160, compatibility layer none; live.exe --max-insns 0", text)
+        self.assertIn("REACHED: guest address 1018583f, first at 359.830 s", text)
+        self.assertNotIn("LOST", text)
+
+    def test_a_lost_rung_fails_the_step_and_nothing_is_recorded(self):
+        ok, text = self.step(ladder(battle_reached=False), record=True)
+        self.assertFalse(ok)
+        self.assertIn("LOST: battle (reached before)", text)
+        self.assertFalse((self.tmp / "recorded_status.json").exists())
+        ok, text = self.step(ladder(entry_compared=False))
+        self.assertIn("LOST: entry_point (compared before)", text)
+
+    def test_a_gained_rung_is_reported(self):
+        self.ladder_file.write_text(json.dumps(ladder(battle_reached=False)), encoding="utf-8")
+        ok, text = self.step(ladder())
+        self.assertTrue(ok)
+        self.assertIn("new: battle (not recorded: run with --record)", text)
+
+    def test_record_writes_the_ladder_and_the_run_s_status(self):
+        def main(argv):
+            self.events.append("milestones.main")
+            written = ladder()
+            written["run"] = {"log_sha256": json.loads((self.live / "status.json").read_text(encoding="utf-8"))["log_sha256"],
+                              "archive": "20261130-230000-abc"}
+            self.ladder_file.write_text(json.dumps(written), encoding="utf-8")
+            return 0
+        ok, text = self.step(ladder(), record=True, main=main)
+        self.assertTrue(ok, text)
+        self.assertEqual(self.events[-1], "milestones.main")
+        status = json.loads((self.tmp / "recorded_status.json").read_text(encoding="utf-8"))
+        self.assertEqual((status["archive"], status["client_area"]), ("20261130-230000-abc", "3840x2160"))
+        self.assertIn("recorded: milestones.json, recorded_status.json", text)
+
+    def test_the_build_s_other_status_is_not_recorded(self):
+        def main(argv):
+            self.ladder_file.write_text(json.dumps({**ladder(), "run": {"log_sha256": "0" * 64, "archive": "x"}}), encoding="utf-8")
+            return 0
+        ok, text = self.step(ladder(), record=True, main=main)
+        self.assertIn("not recorded: ", text)
+        self.assertFalse((self.tmp / "recorded_status.json").exists())
+
+
+class EntryStepTest(GateTest):
+    def test_the_entry_comparison_just_made_is_the_one_checked(self):
+        (self.live / "verify_entry.json").write_text(json.dumps({**ENTRY, "calls": {**ENTRY["calls"], "identical": False}}), encoding="utf-8")
+        with mock.patch.object(gate, "command", self.run_command()):
+            ok, text = gate.step_entry(True)
+        self.assertTrue(ok, text)
+        self.assertEqual(self.events, ["acquire gate.py entry", "compare_orig.py --record --entry", "release"])
+        self.assertTrue(text.startswith("compare_orig.py --entry, to 0x100ed3c0 (called from 0x100edf2d) on both sides: "
+                                        "61,263 import calls against the original's 61,263, identical"), text)
+
+    def test_a_different_result_fails_it(self):
+        def command(*args):
+            self.events.append(" ".join(Path(a).name for a in args))
+            (self.live / "verify_entry.json").write_text(json.dumps({**ENTRY, "calls": {**ENTRY["calls"], "identical": False}}),
+                                                       encoding="utf-8")
+            return True, ""
+        with mock.patch.object(gate, "command", command):
+            ok, text = gate.step_entry(False)
+        self.assertFalse(ok)
+        self.assertEqual(self.events[1], "compare_orig.py --entry")
+        self.assertIn("different", text)
+
+    def test_a_layer_on_live_exe_s_path_is_said(self):
+        layers = {"live.exe": r"HKCU AppCompatFlags\Layers: HIGHDPIAWARE"}
+        with mock.patch.object(gate, "command", self.run_command()), \
+                mock.patch.object(gate, "compat_layer", lambda exe: layers.get(f"{Path(exe).parent.name}/{Path(exe).name}"
+                                                                               if Path(exe).parent.name == "unlayered" else Path(exe).name, "")):
+            ok, text = gate.step_entry(False)
+        self.assertTrue(ok)
+        self.assertTrue(text.startswith(r"live.exe's path has a compatibility layer (HKCU AppCompatFlags\Layers: HIGHDPIAWARE): "
+                                        r"the lifted side ran from unlayered\live.exe"), text)
+        layers["unlayered/live.exe"] = "HIGHDPIAWARE"
+        with mock.patch.object(gate, "command", self.run_command()), \
+                mock.patch.object(gate, "compat_layer", lambda exe: layers.get(f"{Path(exe).parent.name}/{Path(exe).name}"
+                                                                               if Path(exe).parent.name == "unlayered" else Path(exe).name, "")):
+            ok, text = gate.step_entry(False)
+        self.assertTrue(text.startswith("NOT COMPARABLE on this path"), text)
+
+
+class SelfTestStepTest(GateTest):
+    def selftest(self, text: str):
+        def run(command, log, **kw):
+            self.events.append(" ".join(str(c) for c in command[5:]))
+            return 1, text, ""
+        return mock.patch.object(gate.run_log, "run", run)
+
+    def test_eh_passes_on_the_runner_s_lines(self):
+        with self.selftest(EH_PASSED):
+            ok, text = gate.step_eh()
+        self.assertTrue(ok, text)
+        self.assertEqual(text, "exception self-test passed: 2 checks passed\n" + BUDGET.strip())
+        self.assertEqual(self.events, ["acquire gate.py eh",
+                                       f"--profile {self.live / 'selftest_profile'} --selftest-eh CreateMutexW --max-insns {gate.SELFTEST_INSNS}",
+                                       "release"])
+
+    def test_eh_fails_without_the_pass_line_or_on_another_stop(self):
+        for text in (EH_PASSED.replace("exception self-test passed\n", ""),
+                     EH_PASSED.replace(BUDGET, "STOP: exception self-test failed: the catch block ran once\n"),
+                     EH_PASSED.replace(BUDGET, "")):
+            with self.selftest(text):
+                self.assertFalse(gate.step_eh()[0], text)
+
+    def test_re_entry(self):
+        with self.selftest(REENTERED):
+            ok, text = gate.step_reentry()
+        self.assertTrue(ok, text)
+        self.assertIn("--selftest-reenter 1", self.events[1])
+        for bad in (REENTERED.replace(BUDGET, "STOP: re-entry self-test failed before CreateMutexW (eax 0, ecx 1000)\n"),
+                    REENTERED.replace("launcher: blocks", "launcher: no blocks")):
+            with self.selftest(bad):
+                self.assertFalse(gate.step_reentry()[0], bad)
+
+
+class StepsTest(GateTest):
+    """run_steps: the order, the build before any slot, and what is skipped."""
+
+    def steps(self, *argv: str, build_ok: bool = True, image: bool = True) -> tuple[int, str]:
+        image_path = self.tmp / "empire.retail.dll"
+        if image:
+            image_path.write_bytes(b"MZ")
+        else:
+            image_path.unlink(missing_ok=True)
+        inner = self.run_command()
+
+        def command(*args):
+            if Path(args[0]).name == "build_live.py" and "--run" not in args:
+                self.events.append("build_live.py")
+                return build_ok, "atomic scan 0.0s, extra 5.9s, compile 0.0s, link 14.7s, total 21.9s" if build_ok else "link failed"
+            return inner(*args)
+        printed = io.StringIO()
+        quiet = {name: mock.patch.object(gate, name, lambda *a: (True, "fine")) for name in
+                 ("step_ledger", "step_bridge", "step_input", "step_fast_rt", "step_native", "step_sync", "step_audio", "step_openssl")}
+        with mock.patch.object(gate, "IMAGE_PATH", image_path), mock.patch.object(gate, "command", command), \
+                mock.patch.object(gate, "selftest", lambda name, *a: (self.events.append(f"selftest {name}"),
+                                                                      EH_PASSED if name == "eh" else REENTERED)[1]), \
+                mock.patch.object(gate.milestones, "startup_check", lambda root, path: (True, "identical")), \
+                mock.patch.object(gate.milestones, "build", lambda *a, **kw: ladder()), \
+                mock.patch.object(gate.live_lock, "checkout_lock", lambda *a, **kw: mock.MagicMock()), \
+                contextlib.ExitStack() as stack, contextlib.redirect_stdout(printed):
+            for patch in quiet.values():
+                stack.enter_context(patch)
+            code = gate.main(list(argv))
+        return code, printed.getvalue()
+
+    def test_the_build_comes_first_and_outside_any_slot(self):
+        code, printed = self.steps()
+        self.assertEqual(code, 0, printed)
+        self.assertEqual(self.events, ["build_live.py", "acquire gate.py start-up", "compare_orig.py", "release",
+                                       "acquire gate.py entry", "compare_orig.py --entry", "release", "selftest eh",
+                                       "selftest re-entry", "acquire gate.py run",
+                                       f"build_live.py --run --run-only -- {' '.join(milestones.LADDER_RUN_ARGS)}", "release"])
+        self.assertIn("ok       build (", printed)
+        self.assertIn("total 21.9s", printed)
+        self.assertTrue(printed.rstrip().endswith("gate: passed"), printed)
+
+    def test_a_failed_build_fails_the_live_steps_without_running_them(self):
+        code, printed = self.steps(build_ok=False)
+        self.assertEqual(code, 1)
+        self.assertEqual(self.events, ["build_live.py"])
+        for name in ("build", *gate.NEEDS_BUILD):
+            self.assertIn(f"FAILED   {name} (", printed)
+        self.assertEqual(printed.count("not run: the build step failed"), len(gate.NEEDS_BUILD))
+        self.assertIn("gate: FAILED: build, start-up, entry, eh, re-entry, run", printed)
+
+    def test_quick_and_no_built_tier_skip_them(self):
+        for argv, image, why in ((("--quick",), True, "--quick"), ((), False, "no game image or no built tier in this checkout")):
+            self.events.clear()
+            code, printed = self.steps(*argv, image=image)
+            self.assertEqual((code, self.events), (0, []), printed)
+            for name in ("build", *gate.NEEDS_BUILD):
+                self.assertIn(f"SKIPPED  {name}: {why}", printed)
+            self.assertIn("gate: passed (steps skipped)", printed)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -63,13 +63,18 @@ port/lifted_live/verify_entry.json.
 
 Either way orig32.exe and live.exe run one after the other in one live-run
 slot (scripts/lift/live_lock.py), and the launcher prints the compatibility
-layer of each first (run_log.launcher_line).
+layer of each first (run_log.launcher_line). When Windows gives
+generated/lifted/live/live.exe's path a compatibility layer, the lifted side
+runs from hard links of live.exe and lifted.dll in
+generated/lifted/live/unlayered/, a path without one (lifted_exe), so that
+both processes have the same environment.
 """
 from __future__ import annotations
 
 import difflib
 import hashlib
 import json
+import os
 import re
 import shutil
 import struct
@@ -437,6 +442,32 @@ def write_result(result: dict, name: str, record: bool) -> None:
         (folder / name).write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8", newline="\n")
 
 
+UNLAYERED = "unlayered"  # OUT/<this>/live.exe: the lifted side's path while OUT/live.exe's has a compatibility layer
+
+
+def lifted_exe() -> Path:
+    """The live.exe a comparison runs, called in its slot: OUT/live.exe, or while Windows gives that path a
+    compatibility layer (run_log.compat_layer: a value under the AppCompatFlags Layers keys, which nothing here
+    writes), hard links of live.exe and lifted.dll (copies where links fail) in OUT/unlayered/. Windows hands a
+    process under a layer __COMPAT_LAYER in its environment, which the guest's CRT copies like any variable: one
+    HeapAlloc (from 0x116ab77b) more than orig32.exe's start-up, which has no layer."""
+    exe = OUT / "live.exe"
+    layer = run_log.compat_layer(exe)
+    if not layer:
+        return exe
+    folder = OUT / UNLAYERED
+    folder.mkdir(exist_ok=True)
+    for name in ("live.exe", "lifted.dll"):
+        (folder / name).unlink(missing_ok=True)
+        try:
+            os.link(OUT / name, folder / name)
+        except OSError:
+            shutil.copy2(OUT / name, folder / name)
+    print(f"compare_orig: {exe} has a compatibility layer ({layer}); the lifted side runs {folder / 'live.exe'} "
+          "(hard links of live.exe and lifted.dll), whose path has its own", flush=True)
+    return folder / "live.exe"
+
+
 def run_entry(orig32: Path, game_dir: Path, stop: int, live_args: list[str], record: bool = False) -> int:
     profile, kept = OUT / "entry_profile", OUT / "entry_profile_original"
     for name in ("orig_entry", "lifted_entry"):
@@ -446,7 +477,8 @@ def run_entry(orig32: Path, game_dir: Path, stop: int, live_args: list[str], rec
         shutil.rmtree(folder, ignore_errors=True)
     profile.mkdir()
     with live_lock.acquire("orig32.exe, then live.exe (compare_orig.py --entry)"):  # both runs in one slot
-        print(run_log.launcher_line(orig32) + "\n" + run_log.launcher_line(OUT / "live.exe"), flush=True)
+        exe = lifted_exe()
+        print(run_log.launcher_line(orig32) + "\n" + run_log.launcher_line(exe), flush=True)
         started = time.perf_counter()
         ref = subprocess.run([str(orig32), str(game_dir), str(OUT / "orig_entry"), f"{stop:x}", str(profile)],
                              capture_output=True, text=True, errors="replace", timeout=600)
@@ -456,7 +488,7 @@ def run_entry(orig32: Path, game_dir: Path, stop: int, live_args: list[str], rec
             return 1
         profile.rename(kept)
         profile.mkdir()
-        _, out, err = run_log.run([OUT / "live.exe", "--image", OUT / "image.bin", "--game-dir", game_dir,
+        _, out, err = run_log.run([exe, "--image", OUT / "image.bin", "--game-dir", game_dir,
                                    "--record", OUT / "lifted_entry", "--record-stop", f"{stop:x}", "--mirror", OUT / "orig_entry.env",
                                    "--place", OUT / "orig_entry.valloc", "--profile", profile, *live_args],
                                   OUT / "last_compare_entry_run.txt", timeout=1800)
@@ -496,14 +528,15 @@ def main() -> int:
     for name in ("orig.trace", "orig.mem", "orig.heap", "orig.env", "orig.valloc", "lifted.trace", "lifted.mem", "lifted.heap"):
         (OUT / name).unlink(missing_ok=True)
     slot = live_lock.acquire("orig32.exe, then live.exe (compare_orig.py)")  # released at exit if not before
-    print(run_log.launcher_line(orig32) + "\n" + run_log.launcher_line(OUT / "live.exe"), flush=True)
+    exe = lifted_exe()
+    print(run_log.launcher_line(orig32) + "\n" + run_log.launcher_line(exe), flush=True)
     started = time.perf_counter()
     ref = subprocess.run([str(orig32), str(game_dir), str(OUT / "orig")], capture_output=True, text=True, errors="replace", timeout=600)
     print((ref.stdout + ref.stderr).strip())
     if ref.returncode != 0 or not (OUT / "orig.mem").exists():
         print(f"orig32 failed (exit {ref.returncode})", file=sys.stderr)
         return 1
-    _, out, err = run_log.run([OUT / "live.exe", "--image", OUT / "image.bin", "--game-dir", game_dir,
+    _, out, err = run_log.run([exe, "--image", OUT / "image.bin", "--game-dir", game_dir,
                                "--record", OUT / "lifted", "--mirror", OUT / "orig.env",
                                "--place", OUT / "orig.valloc", *argv], OUT / "last_compare_run.txt", timeout=1800)
     window = time.perf_counter() - started  # both runs, and so any two clock readings of theirs, lie in it
