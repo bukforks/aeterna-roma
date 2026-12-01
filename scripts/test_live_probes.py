@@ -4,7 +4,7 @@
 The text tests need neither the game nor capstone nor a compiler. The lifter tests lift a few instructions written
 here (a test input, not code of the game) and are skipped without capstone. The image tests, skipped without
 capstone or the game's DLL, lift the functions that hold the default probes and read the code of the battle
-probes. Building and running are not tested here: the commit that added this file records a short functional run.
+probes and of the gameplay probes (events, the battle script's phase names, the front end's Quit). Building and running are not tested here: the commit that added this file records a short functional run.
 """
 from __future__ import annotations
 
@@ -144,6 +144,49 @@ class ImageTests(unittest.TestCase):
             self.assertEqual(ins.mnemonic, "mov")
             text = int(ins.op_str.split(", ")[1], 16)
             self.assertEqual(image[text - IMAGE_BASE:text - IMAGE_BASE + len(name)], name, f"{vtable:08x} slot 2")
+
+    EVENT_ROW = re.compile(r"^0x([0-9a-f]{8}) passes the (\w+) event \(vtable 0x([0-9a-f]{8})\) to 0x([0-9a-f]{8})$")
+    PHASE_ROW = re.compile(r"^the battle script's notifier 0x10222380 names the phase (\w+) \(push 0x([0-9a-f]{8})\)")
+
+    def test_the_gameplay_probes_are_what_probes_tsv_says(self) -> None:
+        """Each "passes the X event" row: a call of the dispatcher in that function, the 16 instructions before it store
+        the vtable, whose slot 2 returns the text X. Each phase row: the push of the phase's name in the notifier. The
+        Quit rows: the instruction after 0x11049c1f-0x11049c2f's button_quit test, the quit dialog's entry."""
+        image = load_image()
+        dword = lambda a: struct.unpack_from("<I", image, a - IMAGE_BASE)[0]  # noqa: E731
+        text = lambda a: image[a - IMAGE_BASE:].split(b"\0", 1)[0]  # noqa: E731
+        functions = {f.addr: f for f in load_functions()}
+        rows = dict(row.split("\t", 1) for row in live_probes.DEFAULTS.read_text(encoding="utf-8").splitlines()[1:])
+        events = phases = 0
+        for key, what in rows.items():
+            addr = int(key, 16)
+            if (m := self.EVENT_ROW.match(what)) is not None:
+                fn, name, vtable, target = int(m.group(1), 16), m.group(2), int(m.group(3), 16), int(m.group(4), 16)
+                insns = meta.build_meta(functions[fn]).insns
+                k = next(i for i, ins in enumerate(insns) if ins.address == addr)
+                self.assertEqual((insns[k].mnemonic, insns[k].op_str), ("call", f"0x{target:08x}"), key)
+                self.assertTrue(any(ins.mnemonic == "mov" and ins.op_str.endswith(f", 0x{vtable:08x}") for ins in insns[k - 16:k]), key)
+                slot2 = dword(vtable + 8)
+                ret = list(meta._decoder().disasm(image[slot2 - IMAGE_BASE:slot2 - IMAGE_BASE + 6], slot2))
+                self.assertEqual((ret[0].mnemonic, ret[1].mnemonic), ("mov", "ret"), f"{vtable:08x} slot 2")
+                self.assertEqual(text(int(ret[0].op_str.split(", ")[1], 16)), name.encode(), key)
+                events += 1
+            elif (m := self.PHASE_ROW.match(what)) is not None:
+                ins = next(meta._decoder().disasm(image[addr - IMAGE_BASE:addr - IMAGE_BASE + 5], addr))
+                self.assertEqual((ins.mnemonic, ins.op_str), ("push", f"0x{m.group(2)}"), key)
+                self.assertEqual(text(int(m.group(2), 16)), m.group(1).encode(), key)
+                phases += 1
+        self.assertEqual((events, phases), (14, 3))
+        quit_test = {ins.address: ins for ins in meta.build_meta(functions[0x11049B70]).insns}
+        self.assertEqual(quit_test[0x11049C1F].op_str, "0x11860068")
+        self.assertEqual(text(0x11860068), b"button_quit")
+        self.assertEqual((quit_test[0x11049C25].op_str, quit_test[0x11049C2F].mnemonic), ("0x100f28e0", "je"))
+        self.assertIn(0x11049C35, quit_test)
+        self.assertIn(0x11211180, functions, "the quit dialog's builder is an inventory function")
+        dialog = {ins.address: ins for ins in meta.build_meta(functions[0x11211180]).insns}
+        self.assertEqual([text(int(dialog[a].op_str.split(", ")[1], 16)) for a in (0x112111A8, 0x112111B2, 0x112111B7)],
+                         [b"quit_warning", b"quit_battle", b"quit_game_main"])
+        self.assertEqual(text(0x1186022C), b"ui\\Common UI\\dialogue_box")
 
 
 if __name__ == "__main__":
