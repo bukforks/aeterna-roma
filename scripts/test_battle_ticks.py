@@ -254,12 +254,61 @@ class DriveTests(unittest.TestCase):
 
 
 class SummaryTests(unittest.TestCase):
-    def summary(self, out: str, code: int | None = 0, killed: str | None = None, change: str = "") -> dict:
+    def summary(self, out: str, code: int | None = 0, killed: str | None = None, change: str = "", run_dir: Path | None = None,
+                profile_before: dict | None = None) -> dict:
         result = {"verdict": "v", "stop_requested": False, "killed": killed, "exit_code": code, "out": out, "err": "", "pid": 1,
                   "seconds": 2.04}
-        run_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        run_dir = run_dir or Path(self.enterContext(tempfile.TemporaryDirectory()))
         return battle_ticks.summarize(result, run_dir, mode="front_end", switch_lines=[], command=["live.exe"], shots={},
-                                      display_change=change)
+                                      display_change=change, profile_before=profile_before)
+
+    def test_probes_frames_and_phases(self) -> None:
+        """The item's fixture: 'REACHED: guest address 1018583f' and 'probe hits: 1018583f=2' give those values; the
+        first-hit line also after unfinished guest output (live.exe's report lines are in the form live_main.c prints)."""
+        out = ("Opening database: Done Recruitable unit fixups (10ms delta, 79271ms total, 0MREACHED: guest address 1018583f, "
+               "first at 134.006 s, thread 12636 (main)\nREACHED: guest address 11056dba, first at 135.176 s, thread 9\n"
+               "frames presented:             728, 0 of them answered DXGI_STATUS_OCCLUDED (the window's content not visible)\n"
+               "probe hits:                   1018583f=2 101857d0=0 11056dba=1\n")
+        run_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        write_ticks(run_dir / "ticks", battle(12, {3: 1, 9: 6, 11: 4}), replay=False)
+        s = self.summary(out, run_dir=run_dir)
+        self.assertEqual(s["reached"], ["REACHED: guest address 1018583f, first at 134.006 s, thread 12636 (main)",
+                                        "REACHED: guest address 11056dba, first at 135.176 s, thread 9"])
+        self.assertEqual(s["probes_first"], {"1018583f": 134.006, "11056dba": 135.176})
+        self.assertEqual(s["probe_hits"], {"1018583f": 2, "101857d0": 0, "11056dba": 1})
+        self.assertEqual((s["frames_presented"], s["tick_logs"]), (728, 12))
+        self.assertEqual(s["phases"], [{"tick": 3, "value": "1", "name": "PrebattleWeather"}, {"tick": 9, "value": "6", "name": "Deployed"},
+                                       {"tick": 11, "value": "4", "name": None}])
+        bare = self.summary("")
+        self.assertEqual((bare["probe_hits"], bare["probes_first"], bare["frames_presented"], bare["phases"]), (None, {}, None, []))
+        self.assertEqual(self.summary("probe hits:                   none built in\n")["probe_hits"], {})
+
+    @unittest.skipUnless((SALVAGED / "m_fe_quit" / "run.txt").is_file(), "no front-end run of 2026-12-01 02:09 in this checkout")
+    def test_the_front_end_run_s_probes(self) -> None:
+        """The review's case: run.txt line 1406 has the FrontendScreenTransition probe's first hit after guest output."""
+        text = (SALVAGED / "m_fe_quit" / "run.txt").read_text(encoding="utf-8", errors="replace")
+        s = self.summary(text)
+        self.assertIn("REACHED: guest address 11056dba, first at 134.006 s, thread 12636 (main)", s["reached"])
+        self.assertEqual((s["probe_hits"]["11056dba"], s["probe_hits"]["10eba53b"], s["frames_presented"]), (1, 1, 728))
+
+    def test_the_files_the_game_wrote(self) -> None:
+        run_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        rome2 = run_dir / "profile" / "The Creative Assembly" / "Rome2"
+        (rome2 / "scripts").mkdir(parents=True)
+        (rome2 / "scripts" / "preferences.script.txt").write_bytes(b"a")
+        (rome2 / "scripts" / "user.script.txt").write_bytes(b"")
+        before = battle_ticks.profile_files(run_dir / "profile")
+        self.assertEqual(sorted(before), ["The Creative Assembly/Rome2/scripts/preferences.script.txt",
+                                          "The Creative Assembly/Rome2/scripts/user.script.txt"])
+        (rome2 / "scripts" / "preferences.script.txt").write_bytes(b"bb")
+        (rome2 / "save_games").mkdir()
+        (rome2 / "save_games" / "a.save").write_bytes(b"ccc")
+        write_ticks(rome2 / "logs", {0: []})
+        s = self.summary("", run_dir=run_dir, profile_before=before)
+        self.assertEqual([(f["path"], f["bytes"], f["new"]) for f in s["profile_written"]],
+                         [("The Creative Assembly/Rome2/save_games/a.save", 3, True),
+                          ("The Creative Assembly/Rome2/scripts/preferences.script.txt", 2, False)])
+        self.assertIsNone(self.summary("")["profile_written"], "not read")
 
     def test_the_game_s_quit(self) -> None:
         out = ("[module] GetModuleHandleW(\"mscoree.dll\") from 1168d2ff: not loaded, NULL\nREACHED: guest address 10eba53b, first at 1 s\n"
@@ -279,6 +328,8 @@ class SummaryTests(unittest.TestCase):
 
     def test_what_is_not_clean(self) -> None:
         self.assertFalse(self.summary("STOP: unimplemented import\n")["clean"])
+        glued = self.summary("Opening database: Done (10ms delta, 0MSTOP: unimplemented import\n")
+        self.assertEqual((glued["clean"], glued["stop"]), (False, ["STOP: unimplemented import"]))
         self.assertFalse(self.summary("", code=None, killed="over 9 s")["clean"])
         self.assertFalse(self.summary("", change="the launcher read a before the run and b after it")["clean"])
         self.assertFalse(self.summary("", code=1)["clean"])

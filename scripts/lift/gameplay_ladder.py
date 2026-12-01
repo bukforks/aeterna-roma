@@ -2,130 +2,239 @@
 
     python scripts/lift/gameplay_ladder.py <run log> [<run log> ...]            each rung: REACHED in which log, or not
     python scripts/lift/gameplay_ladder.py <run log> [...] --record             and write port/lifted_live/gameplay_ladder.json
-    python scripts/lift/gameplay_ladder.py --check                              the record's evidence satisfies its rules
+    python scripts/lift/gameplay_ladder.py --check                              the record holds to its rules
 
 It is a record of its own, beside the start-up ladder (scripts/lift/milestones.py, port/lifted_live/milestones.json),
 which it neither reads nor changes: that ladder ends at the battle's conflict phase and counts rungs compared with the
 original; this one counts what a lifted run has done, compared with nothing. A run log is the output of live.exe
-(build_live.py --run's last_run.txt, battle_ticks.py run's run.txt). A rung is REACHED by a log that has every line its
-rule names (each one of the rule's alternatives) and, for the quit rungs, no STOP line. The probe lines are the
-runner's first-hit lines of port/lifted_live/probes.tsv (scripts/lift/live_probes.py), whose rows say what each
-address is in the image (scripts/test_live_probes.py reads them there).
+(build_live.py --run's last_run.txt, battle_ticks.py run's run.txt); its run record is the status.json (build_live.py)
+or summary.json (battle_ticks.py run) beside it whose log_sha256 is the log's. A rung is REACHED by a log that has a
+line for each of its rule's lines, in that order (each line a regular expression; | separates alternatives), has no
+line matching one of its absent lines, and whose run record satisfies its run conditions:
+    mode=M           the run's start-up mode was M (summary.json "mode")
+    wrote=FOLDER     the game wrote a non-empty file into a folder named FOLDER of the run's profile
+                     (summary.json "profile_written")
+The probe lines are the runner's first-hit lines of port/lifted_live/probes.tsv (scripts/lift/live_probes.py), whose
+rows say what each address is in the image (scripts/test_live_probes.py reads them there). None of the patterns is
+anchored at a line's start: the runner's line can follow guest output that has no line end yet on the same stream (a
+run of 2026-12-01 had "...0MREACHED: guest address 11056dba, ...").
 
---record writes every rung the logs given show, with the log's path and SHA-256 and, when a status.json or summary.json
-beside the log is the record of that same log (its log_sha256), the build: live.exe's and lifted.dll's SHA-256, the
-source commit and whether the source differed from it. A rung the committed record has and the logs given do not
+--record keeps each log it records a rung from in the run archive (scripts/lift/run_archive.py: %LOCALAPPDATA%\\aeterna\\
+runs, or --archive DIR) with its run record beside it, and writes for the rung its evidence lines, the archive folder's
+name, the log's SHA-256 and the build from the run record: live.exe's and lifted.dll's SHA-256, the source commit and
+whether tracked files differed from it, the mode, the switches and live.exe's arguments, the checkout's own paths cut
+to paths from the checkout. --record writes nothing when a rung's log has no run record naming its build and source
+commit, or when the record it would write fails --check. A rung the committed record has and the logs given do not
 show stays as it is: a record never loses a rung.
+
+--check: the rungs and their rules are the module's, the counts are the rungs', each REACHED rung's evidence lines
+satisfy its rule in order (and its run conditions), it names its archive folder, log SHA-256, binaries and source
+commit, and the record holds no absolute path. When a rung's archive folder is on this machine, its log is read
+again: its SHA-256 must be the recorded one and the rung must be REACHED by it with the same evidence; a folder not on
+this machine is named in a note, not as a problem.
 """
 from __future__ import annotations
 
 import argparse
 import datetime
+import gzip
 import hashlib
 import json
 import re
+import shutil
+import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import live_probes  # noqa: E402
+import run_archive  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 RECORD = ROOT / "port" / "lifted_live" / "gameplay_ladder.json"
-STOP = re.compile(r"^STOP", re.M)
+RUN_RECORDS = ("status.json", "summary.json")  # build_live.py --run's, battle_ticks.py run's: beside the log
+BUILD_KEYS = ("live_exe_sha256", "lifted_dll_sha256", "source_commit", "source_changed", "mode", "switches")
+ABSOLUTE = re.compile(r"(?<![A-Za-z])[A-Za-z]:[\\/]|\\\\[^\\\s]")  # a drive path or a UNC path in a string
 
 
 def probe(*addrs: int) -> str:
-    """A rule line: the first hit of any of these probes. Not anchored at the line's start: the runner's line can follow
-    guest output that has no line end yet on the same stream (a run of 2026-12-01 had "...0MREACHED: guest address
-    11056dba, ...")."""
+    """A rule line: the first hit of any of these probes."""
     return "|".join(re.escape(live_probes.reached_line(a)) for a in addrs)
 
 
-# live.exe's lines for the game's PostQuitMessage, entry_point's return and the process's end; not anchored either.
+STOP = r"STOP: "  # live.exe's STOP line (port/lifted_live/live_main.c report)
+# live.exe's lines for the game's PostQuitMessage, entry_point's return 0 (a nonzero one asks Rome2.exe to start the
+# game again: [launcher] line), the DLL's DLL_PROCESS_DETACH and the end of the process with code 0, in that order
+# (port/lifted_live/live_main.c: launcher_end, process_exit).
 QUIT = (r"\[quit\] PostQuitMessage\(0\) called from [0-9a-f]{8} ",
-        r"REACHED: entry_point returned \d+$",
+        r"REACHED: entry_point returned 0$",
         r"REACHED: DLL entry returned \d+ for DLL_PROCESS_DETACH ",
-        r"REACHED: process exit, code 0$|REACHED: guest ExitProcess\(\d+\)")
-# (id, name, what it shows, rule lines (regexes, each must match a line), no STOP line in the log)
+        r"REACHED: process exit, code 0$")
+# A WM_CLOSE for the game's window (live.exe's [wm] line, whoever sent it) and a scripted one (--input F:close: the
+# [input] line of the message taken). The game's code sends none: PostMessageA/W are not imported and SendMessageW is
+# called only at 0x100fe34e and 0x100fe607 (in 0x100fd1d0, with 0x31 and 0x28), so a WM_CLOSE comes from a script, a
+# person or Windows. Without one, the game's window is destroyed only by its own teardown: DestroyWindow at 0x100fd120
+# (in 0x100fd0e0, called from 0x100e0810 at 0x100e0fcb).
+CLOSES = (r"\[wm\] WM_CLOSE for the game's window ", r"\[input\] frame=\d+ msg=0x10 ")
+# (id, name, what it shows, rule lines in order, absent lines, run conditions)
 RUNGS = (
     ("menu", "menu", "the front end is up: the game logs its TIME TO FIRST FRAME banner",
-     (r"^\*\*\*  TIME TO FIRST FRAME: \d+seconds$",), False),
-    ("quit", "the game's own quit", "the game ends itself: it calls PostQuitMessage(0), entry_point returns, the game DLL "
-     "gets DLL_PROCESS_DETACH and the process ends with code 0 or the guest's ExitProcess", QUIT, True),
+     (r"^\*\*\*  TIME TO FIRST FRAME: \d+seconds$",), (), ()),
+    ("quit", "the game's own quit", "the game ends itself: it calls PostQuitMessage(0), entry_point returns 0, the game "
+     "DLL gets DLL_PROCESS_DETACH and the process ends with code 0, with no STOP", QUIT, (STOP,), ()),
     # 0x11049b70 builds the front end's quit dialog itself (quit_game_main in ui\Common UI\dialogue_box, 0x11049c51-
     # 0x11049c8e) once past the probe; 0x11211180 (another builder of a quit dialog) is not needed on this path.
     ("frontend_quit", "the front end's Quit", "the front end's Quit button is taken (probe 0x11049c35, where 0x11049b70 "
-     "goes on to build its quit dialog), and the game ends itself as in the rung above", (probe(0x11049C35), *QUIT), True),
+     "goes on to build its quit dialog), then the game ends itself as in the rung above, with no WM_CLOSE for its window "
+     "in the run (none scripted, none sent) and no STOP", (probe(0x11049C35), *QUIT), (STOP, *CLOSES), ()),
     ("battle", "battle conflict", "a battle's conflict phase starts (probe 0x1018583f, milestones.py's battle rung)",
-     (probe(0x1018583F),), False),
+     (probe(0x1018583F),), (), ()),
     ("battle_end", "battle over", "the battle script names the phase Complete (probe 0x102224d8 or 0x10222516)",
-     (probe(0x102224D8, 0x10222516),), False),
-    ("battle_completed", "BattleCompleted", "the BattleCompleted event is passed on (probe 0x10753e83)", (probe(0x10753E83),), False),
-    ("campaign", "campaign world", "a campaign world is created (WorldCreated: probe 0x106ba23e or 0x106bc09b) and its "
-     "first tick runs (FirstTickAfterWorldCreated: 0x106c3a92)", (probe(0x106BA23E, 0x106BC09B), probe(0x106C3A92)), False),
-    ("turn", "campaign turn end", "a faction's turn ends (FactionTurnEnd: probe 0x107b34ba)", (probe(0x107B34BA),), False),
-    ("save", "save", "the game saves (SavingGame: probe 0x107e6da0)", (probe(0x107E6DA0),), False),
-    ("load", "load", "the game loads a save (LoadingGame: probe 0x107e4301)", (probe(0x107E4301),), False),
+     (probe(0x102224D8, 0x10222516),), (), ()),
+    ("battle_completed", "BattleCompleted", "the BattleCompleted event is passed on (probe 0x10753e83)",
+     (probe(0x10753E83),), (), ()),
+    ("campaign", "campaign world", "a campaign world is created (WorldCreated: probe 0x106ba23e or 0x106bc09b) and then "
+     "its first tick runs (FirstTickAfterWorldCreated: 0x106c3a92)", (probe(0x106BA23E, 0x106BC09B), probe(0x106C3A92)), (), ()),
+    ("turn", "campaign turn end", "a faction's turn ends (FactionTurnEnd: probe 0x107b34ba)", (probe(0x107B34BA),), (), ()),
+    # save_games\ is the folder name the image holds at 0x117453dc (UTF-16).
+    ("save", "save", "the game saves (SavingGame: probe 0x107e6da0) and a non-empty file is new or changed in a "
+     "save_games folder of the run's profile, with no STOP", (probe(0x107E6DA0),), (STOP,), ("wrote=save_games",)),
+    ("load", "load", "a campaign_load run loads its save (LoadingGame: probe 0x107e4301) and then the loaded world's "
+     "first tick runs (FirstTickAfterWorldCreated: 0x106c3a92), with no STOP", (probe(0x107E4301), probe(0x106C3A92)),
+     (STOP,), ("mode=campaign_load",)),
 )
+WROTE_LINE = re.compile(r"^summary\.json: wrote (.+) \((\d+) bytes, sha256 [0-9a-f]{64}\)$")
 
 
 def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def evidence(text: str, rule: tuple[str, ...], no_stop: bool) -> list[str] | None:
-    """The first line matching each of the rule's lines, or None when one has none (or a STOP line rules the log out)."""
-    if no_stop and STOP.search(text):
+def evidence(text: str, rule: tuple[str, ...], absent: tuple[str, ...] = ()) -> list[str] | None:
+    """The lines matching the rule's lines in turn, each after the one before; None when one has none, or when a line
+    matches one of absent."""
+    if any(re.search(pattern, text, re.M) for pattern in absent):
         return None
-    found = []
+    found, at = [], 0
     for pattern in rule:
-        hit = re.search(pattern, text, re.M)
+        hit = re.compile(pattern, re.M).search(text, at)
         if hit is None:
             return None
         start = text.rfind("\n", 0, hit.start()) + 1
         end = text.find("\n", hit.start())
-        found.append(text[start:end if end != -1 else len(text)].rstrip("\r"))
+        end = len(text) if end == -1 else end
+        found.append(text[start:end].rstrip("\r"))
+        at = end
     return found
 
 
-def build_of(log: Path) -> dict | None:
-    """The build that wrote the log, from a status.json (build_live.py) or summary.json (battle_ticks.py run) beside it
-    that is the record of that same log; None when there is none."""
+def run_lines(run: dict | None, conditions: tuple[str, ...]) -> list[str] | None:
+    """An evidence line for each run condition from the run record, or None when one does not hold."""
+    found = []
+    for condition in conditions:
+        key, _, value = condition.partition("=")
+        if key == "mode" and (run or {}).get("mode") == value:
+            found.append(f"summary.json: mode {value}")
+        elif key == "wrote":
+            hit = next((f for f in (run or {}).get("profile_written") or []
+                        if value in PureWindowsPath(f["path"]).parts[:-1] and f["bytes"] > 0), None)
+            if hit is None:
+                return None
+            found.append(f"summary.json: wrote {hit['path']} ({hit['bytes']} bytes, sha256 {hit['sha256']})")
+        else:
+            return None
+    return found
+
+
+def run_record(log: Path) -> tuple[Path, dict] | None:
+    """The status.json or summary.json beside the log that is the record of that same log (its log_sha256)."""
     digest = sha256(log)
-    for name in ("status.json", "summary.json"):
+    for name in RUN_RECORDS:
         try:
             found = json.loads((log.parent / name).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
         if found.get("log_sha256") == digest:
-            return {k: found.get(k) for k in ("live_exe_sha256", "lifted_dll_sha256", "source_commit", "source_changed",
-                                              "live_args", "command", "mode", "switches") if k in found}
+            return log.parent / name, found
     return None
+
+
+def checkout_relative(value, root: Path | None = None):
+    """value (a string, or lists and dicts of them) with the checkout's own path cut: paths from the checkout."""
+    root = root or ROOT
+    if isinstance(value, str):
+        return re.sub(re.escape(str(root)) + r"[\\/]?", "", value, flags=re.I)
+    if isinstance(value, list):
+        return [checkout_relative(v, root) for v in value]
+    if isinstance(value, dict):
+        return {k: checkout_relative(v, root) for k, v in value.items()}
+    return value
+
+
+def build_of(run: dict | None, root: Path | None = None) -> dict | None:
+    """The build and launch a run record names: BUILD_KEYS, and live.exe's arguments (summary.json's command without
+    the program, or status.json's live_args), paths from the checkout."""
+    if run is None:
+        return None
+    out = {k: run[k] for k in BUILD_KEYS if k in run}
+    args = run["command"][1:] if isinstance(run.get("command"), list) else run.get("live_args")
+    if args is not None:
+        out["arguments"] = args
+    return checkout_relative(out, root)
+
+
+def reached_by(text: str, run: dict | None, rule, absent, conditions) -> list[str] | None:
+    lines = evidence(text, tuple(rule), tuple(absent))
+    extra = run_lines(run, tuple(conditions)) if lines is not None else None
+    return None if extra is None else lines + extra
 
 
 def assess(logs: list[Path]) -> dict[str, dict]:
     """Each rung the logs show: its evidence lines and the first log (in the order given) that has them."""
     out = {}
-    texts = [(log, log.read_text(encoding="utf-8", errors="replace")) for log in logs]
-    for rung_id, name, shows, rule, no_stop in RUNGS:
-        for log, text in texts:
-            lines = evidence(text, rule, no_stop)
+    runs = [(log, log.read_text(encoding="utf-8", errors="replace"), run_record(log)) for log in logs]
+    for rung_id, _, _, rule, absent, conditions in RUNGS:
+        for log, text, found in runs:
+            lines = reached_by(text, found[1] if found else None, rule, absent, conditions)
             if lines is not None:
-                out[rung_id] = {"status": "REACHED", "evidence": lines, "log": str(log), "log_sha256": sha256(log),
-                                "build": build_of(log)}
+                out[rung_id] = {"status": "REACHED", "evidence": lines, "log": log, "log_sha256": sha256(log),
+                                "run_record": found[0] if found else None, "build": build_of(found[1] if found else None)}
                 break
     return out
+
+
+def keep(found: dict[str, dict], archive: Path, argv: list[str]) -> None:
+    """Keeps each log the found rungs come from in the run archive, with its run record (gzipped, as <name>.gz), and
+    names the archive folder in each rung."""
+    kept: dict[Path, str] = {}
+    for hit in found.values():
+        log = hit["log"]
+        if log not in kept:
+            build = hit["build"] or {}
+            binaries = {name: build[key] for name, key in (("live.exe", "live_exe_sha256"), ("lifted.dll", "lifted_dll_sha256"))
+                        if build.get(key)}
+            folder = run_archive.keep(log, archive, ROOT, f"run: {subprocess.list2cmdline(build.get('arguments') or [])}\n"
+                                      f"run's source: {build.get('source_commit')}" + (" (tracked files changed)" if build.get("source_changed") else "")
+                                      + f"\nrecorded by: gameplay_ladder.py {subprocess.list2cmdline(argv)}", binaries)
+            if hit["run_record"] is not None and not (folder / f"{hit['run_record'].name}.gz").exists():
+                with open(hit["run_record"], "rb") as f, gzip.open(folder / f"{hit['run_record'].name}.gz", "wb") as g:
+                    shutil.copyfileobj(f, g)
+            kept[log] = folder.name
+        hit["archive"] = kept[log]
 
 
 def record(found: dict[str, dict], old: dict | None) -> dict:
     """The record: every rung, REACHED (found now, or kept from the old record) or not established."""
     kept = {r["id"]: r for r in (old or {}).get("rung", []) if r.get("status") == "REACHED"}
     rungs = []
-    for rung_id, name, shows, rule, no_stop in RUNGS:
-        entry = {"id": rung_id, "name": name, "shows": shows, "rule": list(rule), "no_stop": no_stop}
+    for rung_id, name, shows, rule, absent, conditions in RUNGS:
+        entry = {"id": rung_id, "name": name, "shows": shows, "rule": list(rule), "absent": list(absent), "run": list(conditions)}
         if rung_id in found:
-            entry.update(found[rung_id], recorded=datetime.date.today().isoformat())
+            hit = found[rung_id]
+            log = Path(hit["log"])
+            entry.update(status="REACHED", evidence=hit["evidence"], archive=hit.get("archive"), log_sha256=hit["log_sha256"],
+                         log=log.resolve().relative_to(ROOT).as_posix() if log.resolve().is_relative_to(ROOT) else log.name,
+                         build=hit["build"], recorded=datetime.date.today().isoformat())
         elif rung_id in kept:
             entry.update({k: v for k, v in kept[rung_id].items() if k not in entry})
         else:
@@ -136,48 +245,116 @@ def record(found: dict[str, dict], old: dict | None) -> dict:
             "reached": sum(r["status"] == "REACHED" for r in rungs), "rungs": len(rungs), "rung": rungs}
 
 
-def check(rec: dict) -> list[str]:
-    """What is wrong with a record: a REACHED rung whose evidence does not satisfy its rule now, a rule that is not the
-    module's, a count that is not the rungs'."""
-    problems = []
-    rules = {rung_id: (list(rule), no_stop) for rung_id, _, _, rule, no_stop in RUNGS}
-    ids = [r["id"] for r in rec.get("rung", [])]
+def strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, list):
+        for v in value:
+            yield from strings(v)
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            yield k
+            yield from strings(v)
+
+
+def archived(folder: Path) -> tuple[str, str, dict | None]:
+    """An archive folder's log: its SHA-256, its text, and the run record kept beside it (None when none was kept)."""
+    data = gzip.decompress((folder / "last_run.txt.gz").read_bytes())
+    run = next((json.loads(gzip.decompress((folder / f"{name}.gz").read_bytes())) for name in RUN_RECORDS
+                if (folder / f"{name}.gz").is_file()), None)
+    return hashlib.sha256(data).hexdigest(), data.decode("utf-8", errors="replace"), run
+
+
+def check(rec: dict, archive: Path | None = None) -> tuple[list[str], list[str]]:
+    """(problems, notes) of a record: see the module text. archive: the run archive's folder (None: not read)."""
+    problems, notes = [], []
+    rules = {rung_id: (list(rule), list(absent), list(conditions)) for rung_id, _, _, rule, absent, conditions in RUNGS}
+    ids = [r.get("id") for r in rec.get("rung", [])]
     if ids != [r[0] for r in RUNGS]:
         problems.append(f"the rungs are {ids}, not {[r[0] for r in RUNGS]}")
     for r in rec.get("rung", []):
-        if (r.get("rule"), r.get("no_stop")) != rules.get(r["id"]):
-            problems.append(f"{r['id']}: its rule is not the module's")
-        if r.get("status") == "REACHED" and evidence("\n".join(r.get("evidence", [])), tuple(r.get("rule", ())), False) is None:
-            problems.append(f"{r['id']}: its evidence lines do not satisfy its rule")
+        rid = r.get("id")
+        if (r.get("rule"), r.get("absent"), r.get("run")) != rules.get(rid):
+            problems.append(f"{rid}: its rule is not the module's")
+            continue
+        if r.get("status") != "REACHED":
+            continue
+        rule, absent, conditions = rules[rid]
+        lines = r.get("evidence") or []
+        n = len(lines) - len(conditions)
+        if n < 0 or evidence("\n".join(lines[:n]), tuple(rule)) != lines[:n] or not all(
+                ok_condition(c, line) for c, line in zip(conditions, lines[n:])):
+            problems.append(f"{rid}: its evidence lines do not satisfy its rule")
+            continue
+        build = r.get("build") or {}
+        missing = [k for k in ("archive", "log_sha256") if not r.get(k)] + [
+            k for k in ("live_exe_sha256", "lifted_dll_sha256", "source_commit") if not build.get(k)] + (
+            [] if isinstance(build.get("source_changed"), bool) else ["source_changed"])
+        if missing:
+            problems.append(f"{rid}: it names no {', '.join(missing)}")
+        elif archive is not None:
+            folder = archive / r["archive"]
+            if not (folder / "last_run.txt.gz").is_file():
+                notes.append(f"{rid}: its log's archive folder {r['archive']} is not in {archive} on this machine; not read again")
+            else:
+                digest, text, run = archived(folder)
+                if digest != r["log_sha256"]:
+                    problems.append(f"{rid}: the log in {folder} is not the one recorded (sha256 {digest})")
+                elif reached_by(text, run, rule, absent, conditions) != lines:
+                    problems.append(f"{rid}: the log in {folder} does not reach it with the recorded evidence")
     if rec.get("reached") != sum(r.get("status") == "REACHED" for r in rec.get("rung", [])) or rec.get("rungs") != len(RUNGS):
         problems.append("the counts are not the rungs'")
-    return problems
+    paths = sorted({s for s in strings(rec) if ABSOLUTE.search(s)})
+    if paths:
+        problems.append(f"it holds absolute paths: {paths[0]!r}" + (f" and {len(paths) - 1} more" if len(paths) > 1 else ""))
+    return problems, notes
 
 
-def main() -> int:
+def ok_condition(condition: str, line: str) -> bool:
+    """Whether an evidence line is the one run_lines gives for the condition."""
+    key, _, value = condition.partition("=")
+    if key == "mode":
+        return line == f"summary.json: mode {value}"
+    hit = WROTE_LINE.match(line)
+    return key == "wrote" and hit is not None and value in PureWindowsPath(hit.group(1)).parts[:-1] and int(hit.group(2)) > 0
+
+
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("logs", nargs="*", type=Path)
     ap.add_argument("--record", action="store_true", help=f"write {RECORD.relative_to(ROOT)}")
     ap.add_argument("--check", action="store_true", help="check the committed record against the rules")
-    args = ap.parse_args()
+    ap.add_argument("--archive", type=Path, default=run_archive.DEFAULT_ROOT,
+                    help="the run archive: where --record keeps the logs and --check reads them again (default: %(default)s)")
+    args = ap.parse_args(argv)
     if args.check:
-        problems = check(json.loads(RECORD.read_text(encoding="utf-8")))
-        for p in problems:
-            print(f"gameplay_ladder: {p}")
+        problems, notes = check(json.loads(RECORD.read_text(encoding="utf-8")), args.archive)
+        for line in [f"gameplay_ladder: {p}" for p in problems] + [f"gameplay_ladder: note: {n}" for n in notes]:
+            print(line)
         return 1 if problems else 0
     if not args.logs:
         ap.error("give run logs, or --check")
     found = assess(args.logs)
-    for rung_id, name, shows, _, _ in RUNGS:
+    for rung_id, name, *_ in RUNGS:
         hit = found.get(rung_id)
         print(f"{name}: " + (f"REACHED in {hit['log']}" if hit else "not established"))
         for line in (hit or {}).get("evidence", []):
             print(f"    {line}")
     if args.record:
+        unbuilt = sorted({str(h["log"]) for h in found.values() if not (h["build"] or {}).get("source_commit")})
+        if unbuilt:
+            print(f"not written: no run record beside {', '.join(unbuilt)} names the build and its source commit")
+            return 1
         old = json.loads(RECORD.read_text(encoding="utf-8")) if RECORD.is_file() else None
+        keep(found, args.archive, sys.argv[1:] if argv is None else list(argv))
         rec = record(found, old)
+        problems, _ = check(rec, args.archive)
+        if problems:
+            print("not written: " + "; ".join(problems))
+            return 1
         RECORD.write_text(json.dumps(rec, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
-        print(f"written {RECORD}: {rec['reached']} of {rec['rungs']} rungs reached")
+        print(f"written {RECORD}: {rec['reached']} of {rec['rungs']} rungs reached; logs kept in {args.archive}: "
+              + ", ".join(sorted({h['archive'] for h in found.values()})))
     return 0
 
 

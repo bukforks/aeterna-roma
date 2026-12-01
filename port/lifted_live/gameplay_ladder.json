@@ -1,7 +1,7 @@
 {
   "tool": "scripts/lift/gameplay_ladder.py --record",
   "about": "what scripted sessions of the lifted x64 build have done in the game; compared with nothing (the start-up ladder is port/lifted_live/milestones.json)",
-  "reached": 2,
+  "reached": 0,
   "rungs": 10,
   "rung": [
     {
@@ -11,103 +11,43 @@
       "rule": [
         "^\\*\\*\\*  TIME TO FIRST FRAME: \\d+seconds$"
       ],
-      "no_stop": false,
-      "status": "REACHED",
-      "evidence": [
-        "***  TIME TO FIRST FRAME: 135seconds"
-      ],
-      "log": "generated\\lifted\\battle_ticks\\m_fe_quit\\run.txt",
-      "log_sha256": "46ce34133b04b1f253e9527b40273eaed8470e1f774b936947a21a2a2467c6cb",
-      "build": {
-        "live_exe_sha256": "02ce4d1764b8de53939070fd295fdd1cc6edb10abd73419f67daee47fc72132d",
-        "lifted_dll_sha256": "74876618748870435013e71486079d6b72a0cbd2d73e81c4ef71d04b494837bb",
-        "command": [
-          "X:\\Sandbox\\aeterna-m-session\\generated\\lifted\\live\\live.exe",
-          "--image",
-          "X:\\Sandbox\\aeterna-m-session\\generated\\lifted\\live\\image.bin",
-          "--game-dir",
-          "X:\\Sandbox\\aeterna-m-session\\Total War Rome II",
-          "--profile",
-          "X:\\Sandbox\\aeterna-m-session\\generated\\lifted\\battle_ticks\\m_fe_quit\\profile",
-          "--max-insns",
-          "0",
-          "--max-frames",
-          "0",
-          "--max-seconds",
-          "900",
-          "--stop-file",
-          "X:\\Sandbox\\aeterna-m-session\\generated\\lifted\\battle_ticks\\m_fe_quit\\stop.request",
-          "--input",
-          "on:TIME TO FIRST FRAME;250:click:35,1240@3840x2160;330:key:RETURN;700:close",
-          "--screenshots",
-          "300:X:\\Sandbox\\aeterna-m-session\\generated\\lifted\\battle_ticks\\m_fe_quit\\shots\\frame_300.bmp;320:X:\\Sandbox\\aeterna-m-session\\generated\\lifted\\battle_ticks\\m_fe_quit\\shots\\frame_320.bmp;345:X:\\Sandbox\\aeterna-m-session\\generated\\lifted\\battle_ticks\\m_fe_quit\\shots\\frame_345.bmp;400:X:\\Sandbox\\aeterna-m-session\\generated\\lifted\\battle_ticks\\m_fe_quit\\shots\\frame_400.bmp"
-        ],
-        "mode": "front_end",
-        "switches": []
-      },
-      "recorded": "2026-12-01"
+      "absent": [],
+      "run": [],
+      "status": "not established"
     },
     {
       "id": "quit",
       "name": "the game's own quit",
-      "shows": "the game ends itself: it calls PostQuitMessage(0), entry_point returns, the game DLL gets DLL_PROCESS_DETACH and the process ends with code 0 or the guest's ExitProcess",
+      "shows": "the game ends itself: it calls PostQuitMessage(0), entry_point returns 0, the game DLL gets DLL_PROCESS_DETACH and the process ends with code 0, with no STOP",
       "rule": [
         "\\[quit\\] PostQuitMessage\\(0\\) called from [0-9a-f]{8} ",
-        "REACHED: entry_point returned \\d+$",
+        "REACHED: entry_point returned 0$",
         "REACHED: DLL entry returned \\d+ for DLL_PROCESS_DETACH ",
-        "REACHED: process exit, code 0$|REACHED: guest ExitProcess\\(\\d+\\)"
+        "REACHED: process exit, code 0$"
       ],
-      "no_stop": true,
-      "status": "REACHED",
-      "evidence": [
-        "[quit] PostQuitMessage(0) called from 100ed7d4 on thread 12636 at frame 728",
-        "REACHED: entry_point returned 0",
-        "REACHED: DLL entry returned 1 for DLL_PROCESS_DETACH (process exit, lpReserved 1)",
-        "REACHED: process exit, code 0"
+      "absent": [
+        "STOP: "
       ],
-      "log": "generated\\lifted\\battle_ticks\\m_fe_quit\\run.txt",
-      "log_sha256": "46ce34133b04b1f253e9527b40273eaed8470e1f774b936947a21a2a2467c6cb",
-      "build": {
-        "live_exe_sha256": "02ce4d1764b8de53939070fd295fdd1cc6edb10abd73419f67daee47fc72132d",
-        "lifted_dll_sha256": "74876618748870435013e71486079d6b72a0cbd2d73e81c4ef71d04b494837bb",
-        "command": [
-          "X:\\Sandbox\\aeterna-m-session\\generated\\lifted\\live\\live.exe",
-          "--image",
-          "X:\\Sandbox\\aeterna-m-session\\generated\\lifted\\live\\image.bin",
-          "--game-dir",
-          "X:\\Sandbox\\aeterna-m-session\\Total War Rome II",
-          "--profile",
-          "X:\\Sandbox\\aeterna-m-session\\generated\\lifted\\battle_ticks\\m_fe_quit\\profile",
-          "--max-insns",
-          "0",
-          "--max-frames",
-          "0",
-          "--max-seconds",
-          "900",
-          "--stop-file",
-          "X:\\Sandbox\\aeterna-m-session\\generated\\lifted\\battle_ticks\\m_fe_quit\\stop.request",
-          "--input",
-          "on:TIME TO FIRST FRAME;250:click:35,1240@3840x2160;330:key:RETURN;700:close",
-          "--screenshots",
-          "300:X:\\Sandbox\\aeterna-m-session\\generated\\lifted\\battle_ticks\\m_fe_quit\\shots\\frame_300.bmp;320:X:\\Sandbox\\aeterna-m-session\\generated\\lifted\\battle_ticks\\m_fe_quit\\shots\\frame_320.bmp;345:X:\\Sandbox\\aeterna-m-session\\generated\\lifted\\battle_ticks\\m_fe_quit\\shots\\frame_345.bmp;400:X:\\Sandbox\\aeterna-m-session\\generated\\lifted\\battle_ticks\\m_fe_quit\\shots\\frame_400.bmp"
-        ],
-        "mode": "front_end",
-        "switches": []
-      },
-      "recorded": "2026-12-01"
+      "run": [],
+      "status": "not established"
     },
     {
       "id": "frontend_quit",
       "name": "the front end's Quit",
-      "shows": "the front end's Quit button is taken (probe 0x11049c35, where 0x11049b70 goes on to build its quit dialog), and the game ends itself as in the rung above",
+      "shows": "the front end's Quit button is taken (probe 0x11049c35, where 0x11049b70 goes on to build its quit dialog), then the game ends itself as in the rung above, with no WM_CLOSE for its window in the run (none scripted, none sent) and no STOP",
       "rule": [
         "REACHED:\\ guest\\ address\\ 11049c35,\\ first\\ at\\ ",
         "\\[quit\\] PostQuitMessage\\(0\\) called from [0-9a-f]{8} ",
-        "REACHED: entry_point returned \\d+$",
+        "REACHED: entry_point returned 0$",
         "REACHED: DLL entry returned \\d+ for DLL_PROCESS_DETACH ",
-        "REACHED: process exit, code 0$|REACHED: guest ExitProcess\\(\\d+\\)"
+        "REACHED: process exit, code 0$"
       ],
-      "no_stop": true,
+      "absent": [
+        "STOP: ",
+        "\\[wm\\] WM_CLOSE for the game's window ",
+        "\\[input\\] frame=\\d+ msg=0x10 "
+      ],
+      "run": [],
       "status": "not established"
     },
     {
@@ -117,7 +57,8 @@
       "rule": [
         "REACHED:\\ guest\\ address\\ 1018583f,\\ first\\ at\\ "
       ],
-      "no_stop": false,
+      "absent": [],
+      "run": [],
       "status": "not established"
     },
     {
@@ -127,7 +68,8 @@
       "rule": [
         "REACHED:\\ guest\\ address\\ 102224d8,\\ first\\ at\\ |REACHED:\\ guest\\ address\\ 10222516,\\ first\\ at\\ "
       ],
-      "no_stop": false,
+      "absent": [],
+      "run": [],
       "status": "not established"
     },
     {
@@ -137,18 +79,20 @@
       "rule": [
         "REACHED:\\ guest\\ address\\ 10753e83,\\ first\\ at\\ "
       ],
-      "no_stop": false,
+      "absent": [],
+      "run": [],
       "status": "not established"
     },
     {
       "id": "campaign",
       "name": "campaign world",
-      "shows": "a campaign world is created (WorldCreated: probe 0x106ba23e or 0x106bc09b) and its first tick runs (FirstTickAfterWorldCreated: 0x106c3a92)",
+      "shows": "a campaign world is created (WorldCreated: probe 0x106ba23e or 0x106bc09b) and then its first tick runs (FirstTickAfterWorldCreated: 0x106c3a92)",
       "rule": [
         "REACHED:\\ guest\\ address\\ 106ba23e,\\ first\\ at\\ |REACHED:\\ guest\\ address\\ 106bc09b,\\ first\\ at\\ ",
         "REACHED:\\ guest\\ address\\ 106c3a92,\\ first\\ at\\ "
       ],
-      "no_stop": false,
+      "absent": [],
+      "run": [],
       "status": "not established"
     },
     {
@@ -158,27 +102,39 @@
       "rule": [
         "REACHED:\\ guest\\ address\\ 107b34ba,\\ first\\ at\\ "
       ],
-      "no_stop": false,
+      "absent": [],
+      "run": [],
       "status": "not established"
     },
     {
       "id": "save",
       "name": "save",
-      "shows": "the game saves (SavingGame: probe 0x107e6da0)",
+      "shows": "the game saves (SavingGame: probe 0x107e6da0) and a non-empty file is new or changed in a save_games folder of the run's profile, with no STOP",
       "rule": [
         "REACHED:\\ guest\\ address\\ 107e6da0,\\ first\\ at\\ "
       ],
-      "no_stop": false,
+      "absent": [
+        "STOP: "
+      ],
+      "run": [
+        "wrote=save_games"
+      ],
       "status": "not established"
     },
     {
       "id": "load",
       "name": "load",
-      "shows": "the game loads a save (LoadingGame: probe 0x107e4301)",
+      "shows": "a campaign_load run loads its save (LoadingGame: probe 0x107e4301) and then the loaded world's first tick runs (FirstTickAfterWorldCreated: 0x106c3a92), with no STOP",
       "rule": [
-        "REACHED:\\ guest\\ address\\ 107e4301,\\ first\\ at\\ "
+        "REACHED:\\ guest\\ address\\ 107e4301,\\ first\\ at\\ ",
+        "REACHED:\\ guest\\ address\\ 106c3a92,\\ first\\ at\\ "
       ],
-      "no_stop": false,
+      "absent": [
+        "STOP: "
+      ],
+      "run": [
+        "mode=campaign_load"
+      ],
       "status": "not established"
     }
   ]

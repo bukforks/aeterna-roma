@@ -46,7 +46,8 @@ the run killed; so is a run that the stop file has not ended in STOP_GRACE secon
 KILL_GRACE seconds.
 Output: generated/lifted/battle_ticks/<label>/ run.txt (run_log.py: as it comes, then stdout and stderr),
 line_times.tsv, summary.json (the verdict, live.exe's exit code, its REACHED, STOP, [exit], [launcher], [module] and
-display mode lines, the tick logs, the screenshots), ticks/, replays/, shots/, stall_dump_*.txt. Exit 0 for a run that
+display mode lines, each probe's first hit and count, the frames presented, the tick logs and their phase timeline, the
+files the game wrote into the run's profile, the screenshots), ticks/, replays/, shots/, stall_dump_*.txt. Exit 0 for a run that
 ended as the game or the driver ended it, 1 for a STOP, a kill, a changed display mode or the engine's desync report.
 
 compare: ticks both sides logged, how many are identical, and the first differing tick and entry. Exit 1 on a
@@ -311,6 +312,7 @@ def run(args: argparse.Namespace) -> int:
         shutil.copy2(args.replay, rome2 / "replays" / f"{REPLAY_NAME}.replay")
     (rome2 / "scripts").mkdir(parents=True, exist_ok=True)
     (rome2 / "scripts" / "user.script.txt").write_bytes(script_bytes(lines))
+    profile_before = profile_files(profile)
     stop_file = run_dir / STOP_FILE
     cmd = [str(LIVE / "live.exe"), "--image", str(LIVE / "image.bin"), "--game-dir", str(IMAGE_PATH.parent),
            "--profile", str(profile), "--max-insns", "0", "--max-frames", str(args.max_frames),
@@ -347,7 +349,8 @@ def run(args: argparse.Namespace) -> int:
     write_tick_provenance(run_dir / "ticks", "lifted", [provenance.describe_image(LIVE / "live.exe", result["pid"], 64)], command=cmd,
                           game_arguments=[], native=bool(args.native), preferences_at_start=prefs_at_start, verdict=result["verdict"])
     summary = summarize(result, run_dir, mode=mode, switch_lines=lines, command=cmd, shots=shots,
-                        display_change=run_log.display_mode_change(result["out"] + result["err"], modes_before, modes_after))
+                        display_change=run_log.display_mode_change(result["out"] + result["err"], modes_before, modes_after),
+                        profile_before=profile_before)
     head, changed = run_archive.commit(ROOT, run_archive.RECORDS)  # as build_live.py's status says them
     summary.update(log_sha256=sha256(run_dir / "run.txt"), live_exe_sha256=provenance.sha256(LIVE / "live.exe"),
                    lifted_dll_sha256=provenance.sha256(LIVE / "lifted.dll"), source_commit=head, source_changed=changed)
@@ -385,7 +388,7 @@ class Watch:
         self.patterns = [re.compile(p) for p in stop_lines]
         self.last_tick = None if ticks is None else {f"sync_logger_tick_{ticks - 1}.txt", f"sync_logger_tick_{ticks - 1}_replay.txt"}
         self.times = run_dir / "line_times.tsv"
-        self.verdict = self.requested = self.killed = self.pid = None
+        self.verdict = self.requested = self.killed = self.pid = self.thread = None
         self.done = threading.Event()
         self.t0 = time.monotonic()
 
@@ -396,7 +399,8 @@ class Watch:
 
     def started(self, proc: subprocess.Popen) -> None:
         self.pid = proc.pid
-        threading.Thread(target=self.watch, args=(proc,), daemon=True).start()
+        self.thread = threading.Thread(target=self.watch, args=(proc,), daemon=True)
+        self.thread.start()
 
     def watch(self, proc: subprocess.Popen) -> None:
         read, n_ticks, last = 0, -1, time.monotonic()
@@ -433,8 +437,11 @@ class Watch:
         return None, *log_parts(self.run_dir / "run.txt")
 
     def result(self, code: int | None, out: str, err: str) -> dict:
-        """The verdict, the exit code (None when killed), the output, the process id and the seconds."""
+        """The verdict, the exit code (None when killed), the output, the process id and the seconds. The watch has
+        ended first: it reads line_times.tsv, which a caller may move or delete next."""
         self.done.set()
+        if self.thread is not None:
+            self.thread.join()
         code = None if self.killed else code
         verdict = f"killed: {self.killed}" if self.killed else self.verdict or f"live.exe ended by itself, exit code {code}"
         return {"verdict": verdict, "stop_requested": self.requested is not None, "killed": self.killed, "exit_code": code,
@@ -467,18 +474,47 @@ def log_parts(log: Path) -> tuple[str, str]:
     return (log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""), ""
 
 
-SUMMARY_LINES = re.compile(r"^(REACHED: .*|STOP.*|\[(?:exit|launcher|module|wm|quit)\] .*|display mode: .*)$", re.M)
+# The lines of live.exe (port/lifted_live/live_main.c) that summary.json keeps, from the first of these marks in a line
+# on: not anchored at the line's start, since a runner line printed while the guest's stdout line is unfinished follows
+# it on the same line (the front-end run of 2026-12-01 02:09: "...79271ms total, 0MREACHED: guest address 11056dba,
+# first at 134.006 s, ..."). Guest text holding "STOP: " would be read as a STOP, which makes a run not clean.
+RUNNER_LINE = re.compile(r"REACHED: |STOP: |\[(?:exit|launcher|module|wm|quit)\] |display mode: ")
+PROBE_FIRST = re.compile(r"^REACHED: guest address ([0-9a-f]{8}), first at (\d+\.\d+) s")
+PROBE_HITS = re.compile(r"probe hits:[ \t]+(.*)$", re.M)  # the report's counts: "probe hits: 1018583f=2 101857d0=0 ..."
+PROBE_COUNT = re.compile(r"\b([0-9a-f]{8})=(-?\d+)")
+FRAMES = re.compile(r"frames presented:[ \t]+(\d+)", re.M)
 # How a run ended, as live.exe's report says (port/lifted_live/live_main.c): the game's own end, or a limit or stop.
 END_LINES = ("REACHED: entry_point returned", "REACHED: guest ExitProcess", "REACHED: process exit", "REACHED: stop file seen",
              "REACHED: stopped", "REACHED: ran ", "REACHED: rendered ", "[exit]", "[launcher]")
 GUEST_EXIT = re.compile(r"^REACHED: guest ExitProcess\((\d+)\)")  # live.exe then exits with the guest's code
 
 
+def runner_lines(text: str) -> list[str]:
+    """live.exe's lines that summary.json keeps (RUNNER_LINE), each from its mark on."""
+    return [line[m.start():].rstrip("\r") for line in text.splitlines() for m in [RUNNER_LINE.search(line)] if m]
+
+
+def profile_files(profile: Path) -> dict[str, str]:
+    """Every file in a run's profile folder but the engine's tick logs and desync report (ticks/ keeps those): path
+    from the folder, with /, -> SHA-256."""
+    return {f.relative_to(profile).as_posix(): sha256(f) for f in sorted(profile.rglob("*"))
+            if f.is_file() and not (TICK_LOG.match(f.name) or f.name == DESYNC)} if profile.is_dir() else {}
+
+
+def profile_written(before: dict[str, str], profile: Path) -> list[dict]:
+    """The files of the profile folder that are new or changed since `before` (profile_files): the game's own writes
+    (preferences, caches, saves)."""
+    return [{"path": path, "bytes": (profile / path).stat().st_size, "sha256": digest, "new": path not in before}
+            for path, digest in profile_files(profile).items() if before.get(path) != digest]
+
+
 def summarize(result: dict, run_dir: Path, *, mode: str, switch_lines: list[str], command: list, shots: dict,
-              display_change: str) -> dict:
-    """summary.json: what the run was and how it ended, from drive()'s result and live.exe's report lines."""
+              display_change: str, profile_before: dict[str, str] | None = None) -> dict:
+    """summary.json: what the run was and how it ended, from drive()'s result, live.exe's report lines (the probes'
+    first hits and counts, the frames presented), the tick logs' phase timeline and, given profile_before, the files
+    the game wrote into the run's profile folder (run_dir/profile)."""
     text = result["out"] + result["err"]
-    lines = [m.group(1) for m in SUMMARY_LINES.finditer(text)]
+    lines = runner_lines(text)
     stop = [line for line in lines if line.startswith("STOP")]
     end = [line for line in lines if line.startswith(END_LINES) or "DLL_PROCESS_DETACH" in line and line.startswith("REACHED: ")]
     ticks = run_dir / "ticks"
@@ -487,14 +523,21 @@ def summarize(result: dict, run_dir: Path, *, mode: str, switch_lines: list[str]
     guest_exit = next((int(m.group(1)) for m in map(GUEST_EXIT.match, end) if m), None)
     clean = (not stop and result["killed"] is None and not display_change and not desync
              and result["exit_code"] in ({0} if guest_exit is None else {guest_exit}))
+    hits = PROBE_HITS.search(text)
+    frames = FRAMES.search(text)
     return {"written": datetime.datetime.now().isoformat(timespec="seconds"), "tool": "scripts/lift/battle_ticks.py run",
             "mode": mode, "switches": switch_lines, "command": [str(c) for c in command], "verdict": result["verdict"],
             "stop_requested": result["stop_requested"], "killed": result["killed"], "exit_code": result["exit_code"],
             "seconds": round(result["seconds"], 1), "clean": clean, "stop": stop, "end": end,
             "reached": [line for line in lines if line.startswith("REACHED: ")],
+            "probes_first": {m.group(1): float(m.group(2)) for m in map(PROBE_FIRST.match, lines) if m},
+            "probe_hits": {a: int(k) for a, k in PROBE_COUNT.findall(hits.group(1))} if hits else None,
+            "frames_presented": int(frames.group(1)) if frames else None,
             "modules": [line for line in lines if line.startswith("[module]")],
             "display_mode": next((line for line in lines if line.startswith("display mode: ")), None),
             "display_mode_changed": display_change, "tick_logs": n, "desync": desync,
+            "phases": [{"tick": t, "value": f"{v:X}", "name": PHASES[v][0] if v in PHASES else None} for t, v in phases_of(load(ticks))],
+            "profile_written": None if profile_before is None else profile_written(profile_before, run_dir / "profile"),
             "screenshots": {str(f): str(p) for f, p in shots.items() if p.is_file()}}
 
 
