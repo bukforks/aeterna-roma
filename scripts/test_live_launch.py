@@ -394,22 +394,29 @@ class LockWaitOptionTest(unittest.TestCase):
     """--lock-wait: build_live.py and gate.py hand the limit to the locks and exit 3 when it passes."""
 
     def test_build_live(self):
+        """... and a launcher that gets no slot leaves the last run's files alone (OUT a temporary folder here)."""
         try:
             import build_live
         except ImportError as error:  # the lifter's packages (capstone) are not installed
             self.skipTest(f"build_live does not import: {error}")
         asked = []
+        out = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, out, ignore_errors=True)
+        (out / "stall_dump.txt").write_text("== dump 1 of 3\n", encoding="utf-8")
 
         def busy(what, timeout=None, **kw):
             asked.append(timeout)
             raise TimeoutError("no live-run slot free within 7.0 s; held by\n  slot 0: pid 1, a run")
 
-        with mock.patch.object(build_live, "build_exe", lambda: None), mock.patch.object(build_live.live_lock, "acquire", busy), \
+        with mock.patch.object(build_live, "OUT", out), mock.patch.object(build_live, "build_exe", lambda: None), \
+                mock.patch.object(build_live.live_lock, "acquire", busy), \
                 mock.patch.object(build_live.live_lock, "checkout_lock", lambda what, **kw: asked.append(kw) or mock.MagicMock()), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
             self.assertEqual(build_live.main(["--exe-only", "--run", "--lock-wait", "7"]), 3)
         self.assertEqual(asked, [{"timeout": 7.0}, 7.0])
         self.assertIn("held by\n  slot 0: pid 1, a run", err.getvalue())
+        self.assertEqual(read(out / "stall_dump.txt"), "== dump 1 of 3\n")  # the stalled run's dump outlives a wait
+        self.assertEqual(sorted(p.name for p in out.iterdir()), ["stall_dump.txt"])
 
     def test_gate(self):
         import gate
@@ -420,6 +427,101 @@ class LockWaitOptionTest(unittest.TestCase):
         with mock.patch.object(gate.live_lock, "checkout_lock", busy), contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(gate.main(["--quick", "--lock-wait", "1.5"]), 3)
         self.assertIn("not free within 1.5 s; held by pid 1", out.getvalue())
+
+
+class RunLiveTest(unittest.TestCase):
+    """build_live.run_live with the slot, the registry and live.exe replaced (OUT a temporary folder): live.exe's
+    compatibility layer is read in the slot just before live.exe starts, which is what status.json records, and again
+    when it has ended; an earlier run's stall_dump.txt is removed only once the slot is held. gate.py's start-up step
+    likewise."""
+
+    def setUp(self):
+        try:
+            import build_live
+        except ImportError as error:  # the lifter's packages (capstone) are not installed
+            self.skipTest(f"build_live does not import: {error}")
+        self.build_live = build_live
+        self.out = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.out, ignore_errors=True)
+        (self.out / "stall_dump.txt").write_text("an earlier run's dump\n", encoding="utf-8")
+        self.events: list = []
+
+    def acquire(self, what, timeout=None, **kw):
+        self.events.append("acquire")
+        return FakeSlot(self.events)
+
+    def run_live(self, layers: list[str]):
+        values = iter(layers)
+
+        def compat_layer(exe):
+            self.events.append(f"layer of {Path(exe).name}")
+            return next(values)
+
+        def run(command, log, **kw):
+            kept = (self.out / "stall_dump.txt").exists()
+            self.events.append(f"start {Path(command[0]).name}, earlier stall dump {'kept' if kept else 'removed'}")
+            return 0, "out\n", "err\n"
+
+        bl, printed = self.build_live, io.StringIO()
+        with mock.patch.object(bl, "OUT", self.out), mock.patch.object(bl.live_lock, "acquire", self.acquire), \
+                mock.patch.object(bl.run_log, "compat_layer", compat_layer), mock.patch.object(bl.run_log, "run", run), \
+                contextlib.redirect_stdout(printed):
+            result = bl.run_live(["--max-frames", "1"])
+        return result, printed.getvalue()
+
+    def test_the_layer_the_run_started_with_is_the_recorded_one(self):
+        """As in a run of 2026-11-30: no layer when live.exe started, HIGHDPIAWARE for its path by the time it ended."""
+        layer = r"HKCU AppCompatFlags\Layers: HIGHDPIAWARE"
+        (code, text, layers), printed = self.run_live(["", layer])
+        self.assertEqual((code, text), (0, "out\nerr\n"))
+        self.assertEqual(self.events, ["acquire", "layer of live.exe", "start live.exe, earlier stall dump removed",
+                                       "layer of live.exe", "release"])
+        self.assertEqual(layers, {"compat_layer": "none", "compat_layer_at_end": layer})
+        self.assertIn(f"launcher: compatibility layer of {self.out / 'live.exe'}: none; ", printed)
+        self.assertIn(f"changed during the run: none when it started, {layer} when it ended", printed)
+
+    def test_a_layer_that_stays_is_not_remarked(self):
+        layer = r"HKCU AppCompatFlags\Layers: HIGHDPIAWARE"
+        (_, _, layers), printed = self.run_live([layer, layer])
+        self.assertEqual(layers, {"compat_layer": layer, "compat_layer_at_end": layer})
+        self.assertIn(f"{layer}; ", printed)
+        self.assertNotIn("changed during the run", printed)
+
+    def test_no_slot_no_change(self):
+        def busy(what, timeout=None, **kw):
+            raise TimeoutError("no live-run slot free within 1 s")
+
+        with mock.patch.object(self.build_live, "OUT", self.out), mock.patch.object(self.build_live.live_lock, "acquire", busy), \
+                mock.patch.object(self.build_live.run_log, "compat_layer", lambda exe: self.fail("read without a slot")):
+            with self.assertRaises(TimeoutError):
+                self.build_live.run_live([], lock_wait=1)
+        self.assertEqual(read(self.out / "stall_dump.txt"), "an earlier run's dump\n")
+
+    def test_gate_start_up_does_the_same(self):
+        """gate.py's start-up step: the layer it reports and the removal of the last verify_init.json are in its slot."""
+        import gate
+        fresh = self.out / "verify_init.json"
+        fresh.write_text("{}\n", encoding="utf-8")
+
+        def compat_layer(exe):
+            self.events.append(f"layer, last result {'kept' if fresh.exists() else 'removed'}")
+            return ""
+
+        def command(*args):
+            self.events.append(f"start {Path(args[0]).name}")
+            return False, "compare_orig.py failed"
+
+        def busy(what, timeout=None, **kw):
+            raise TimeoutError("no live-run slot free within 1 s")
+
+        with mock.patch.object(gate, "FRESH_STARTUP", fresh), mock.patch.object(gate, "compat_layer", compat_layer), \
+                mock.patch.object(gate, "command", command):
+            with mock.patch.object(gate.live_lock, "acquire", busy), self.assertRaises(TimeoutError):
+                gate.step_startup(False)
+            self.assertEqual((self.events, read(fresh)), ([], "{}\n"))
+            with mock.patch.object(gate.live_lock, "acquire", self.acquire):
+                self.assertEqual(gate.step_startup(False), (False, "compare_orig.py failed"))
+        self.assertEqual(self.events, ["acquire", "layer, last result removed", "start compare_orig.py", "release"])
 
 
 FPS_LOG = """image x, 1 lifted functions (0 in their atomic form), DLL entry 10000000
@@ -1023,6 +1125,7 @@ class RunOutputsTest(unittest.TestCase):
 
     LOG = ("REACHED: DLL entry returned 1 for DLL_PROCESS_ATTACH (x)\ninstructions executed:      10\n"
            "STOP: no lifted code at 12345678\n")
+    LAYERS = {"compat_layer": "none", "compat_layer_at_end": r"HKCU AppCompatFlags\Layers: HIGHDPIAWARE"}  # RunLiveTest's
 
     def setUp(self):
         try:
@@ -1041,14 +1144,15 @@ class RunOutputsTest(unittest.TestCase):
         self.runs, self.builds = [], 0
         for patch in (mock.patch.object(build_live, "OUT", self.out), mock.patch.object(build_live, "run_live", self.fake_run),
                       mock.patch.object(build_live, "build_dll", self.fake_build), mock.patch.object(build_live, "build_exe", lambda: None),
-                      mock.patch.object(build_live.live_lock, "checkout_lock", lambda what, **kw: mock.MagicMock())):  # CheckoutLockTest's
+                      mock.patch.object(build_live.live_lock, "checkout_lock", lambda what, **kw: mock.MagicMock()),  # CheckoutLockTest's
+                      mock.patch.object(build_live.run_log, "compat_layer", lambda exe: self.fail("the layer read after the run"))):
             patch.start()
             self.addCleanup(patch.stop)
 
     def fake_run(self, extra_args, lock_wait=None, stall=None):
         self.runs.append(list(extra_args))
         (self.out / "last_run.txt").write_text(self.LOG + f"run {len(self.runs)}\n", encoding="utf-8", newline="\n")
-        return 3, self.LOG
+        return 3, self.LOG, dict(self.LAYERS)
 
     def fake_build(self, args, timings):
         self.builds += 1
@@ -1079,7 +1183,7 @@ class RunOutputsTest(unittest.TestCase):
         self.assertEqual(fresh["command"], "python scripts/lift/build_live.py --run --max-rounds 5 -- --max-frames 1")
         self.assertNotIn("archive", fresh)
         self.assertIsNone(fresh["client_area"])  # the log has no client area line
-        self.assertEqual(fresh["compat_layer"], self.build_live.run_log.compat_layer(self.out / "live.exe") or "none")
+        self.assertEqual({k: fresh[k] for k in self.LAYERS}, self.LAYERS)  # as run_live read them, not read again
 
     def test_record_writes_the_committed_status_and_keeps_the_log(self):
         recorded = self.tmp / "recorded_status.json"

@@ -25,11 +25,11 @@ Output in generated/lifted/live/ (git-ignored):
     image.bin                the mapped image the runner loads
     last_run.txt             output of the last run, written as it comes (run_log.py)
     line_times.tsv           each line of it with the milliseconds since the start (scripts/lift/fps_report.py)
-    stall_dump.txt           with --stall, the guest threads of a run that stalled
+    stall_dump.txt           with --stall, the guest threads of a run that stalled (kept until a run has the slot)
     status.json              the last run's status: counts, REACHED lines, the log's and binaries' sha256, the command,
-                             the client area and live.exe's compatibility layer (run_log.compat_layer; the launcher
-                             prints it before the run) (the committed port/lifted_live/status.json is written only
-                             with --record)
+                             the client area and live.exe's compatibility layer when the run started and when it
+                             ended (run_log.compat_layer, read in the slot; the launcher prints the first before the
+                             run) (the committed port/lifted_live/status.json is written only with --record)
 
 The inventory's lifted sources are reused while core/.lift_stamp says the tools that wrote them are this checkout's
 (LIFT_SOURCES, the capstone version, the image and the inventory rows read); otherwise, and with --relift, they are
@@ -557,22 +557,31 @@ def dump_threads(pid: int) -> None:
     print(f"guest threads dumped to {OUT / 'stall_dump.txt'}", flush=True)
 
 
-def run_live(extra_args, lock_wait: float | None = None, stall: float | None = None) -> tuple[int, str]:
+def run_live(extra_args, lock_wait: float | None = None, stall: float | None = None) -> tuple[int, str, dict]:
     """last_run.txt grows as live.exe prints (run_log.py) and is stdout then stderr once it ends; line_times.tsv
     beside it has each line's time (fps_report.py). live.exe is passed this launcher's right to take the foreground
-    window, when it has one (run_log.allow_foreground). stall: no line for that long ends the run (dump_threads)."""
-    (OUT / "stall_dump.txt").unlink(missing_ok=True)
+    window, when it has one (run_log.allow_foreground). stall: no line for that long ends the run (dump_threads).
+    Returns the exit code, the output and live.exe's compatibility layer when the run started (read in the slot, just
+    before it) and when it ended: the value can appear while a run goes on. An earlier run's stall_dump.txt is removed
+    only once this run has the slot."""
+    exe = OUT / "live.exe"
     with live_lock.acquire("live.exe (build_live.py --run)", timeout=lock_wait):
-        print(run_log.launcher_line(OUT / "live.exe"), flush=True)
+        layer = run_log.compat_layer(exe)
+        (OUT / "stall_dump.txt").unlink(missing_ok=True)
+        print(run_log.launcher_line(exe, layer=layer), flush=True)
         try:
-            code, out, err = run_log.run([OUT / "live.exe", "--image", OUT / "image.bin", "--game-dir", IMAGE_PATH.parent,
+            code, out, err = run_log.run([exe, "--image", OUT / "image.bin", "--game-dir", IMAGE_PATH.parent,
                                           "--profile", OUT / "profile", *extra_args], OUT / "last_run.txt",
                                          started=lambda proc: print(run_log.allow_foreground(proc.pid), flush=True),
                                          times=OUT / "line_times.tsv", stall=stall, on_stall=dump_threads)
         except run_log.Stalled as stalled:
             print(f"live.exe printed nothing for {stalled.seconds:.0f} s (--stall): it was ended", flush=True)
             code, out, err = 1, stalled.out, stalled.err
-    return code, out + err
+        at_end = run_log.compat_layer(exe)
+    if at_end != layer:
+        print(f"launcher: the compatibility layer of {exe} changed during the run: {layer or 'none'} when it started, "
+              f"{at_end or 'none'} when it ended (status.json records both)", flush=True)
+    return code, out + err, {"compat_layer": layer or "none", "compat_layer_at_end": at_end or "none"}
 
 
 STATUS = LIVE_DIR / "status.json"  # the recorded status (--record); every run's is OUT/status.json
@@ -607,8 +616,7 @@ def write_status(text: str, run: dict, record: bool = False, archive: Path = run
         status[key] = int(hit.group(1)) if hit else None
     client = re.search(r"^client area:\s+(\d+x\d+) at the first Present", text, re.M)
     status["client_area"] = client.group(1) if client else None
-    status["compat_layer"] = run_log.compat_layer(OUT / "live.exe") or "none"
-    status.update(run)
+    status.update(run)  # with compat_layer and compat_layer_at_end (run_live)
     if record:
         folder = run_archive.keep(OUT / "last_run.txt", archive, ROOT, f"run: {run['command']}\nrecorded by: the same command",
                                   {"live.exe": run["live_exe_sha256"], "lifted.dll": run["lifted_dll_sha256"]})
@@ -686,9 +694,9 @@ def build_and_run(args, argv) -> int:
             args.live_args += ["--survey", str(stack_bytes_table())]
         code, text, found, run, missing = 0, "", [], {}, None
         for _ in range(args.max_rounds if args.run else 0):
-            code, text = run_live(args.live_args, args.lock_wait, args.stall)
+            code, text, layer = run_live(args.live_args, args.lock_wait, args.stall)
             if not args.survey:
-                run = run_record(sys.argv[1:] if argv is None else list(argv))
+                run = {**run_record(sys.argv[1:] if argv is None else list(argv)), **layer}
             hit = MISSING_CODE.search(text)
             # A survey run goes on after calls that did nothing, so where it ends up is not evidence of real code.
             missing = int(hit.group(1) or hit.group(2), 16) if hit and not args.survey else None

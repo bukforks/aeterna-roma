@@ -60,10 +60,10 @@ def compat_layer(exe: Path) -> str:
     return "; ".join(found)
 
 
-def launcher_line(exe: Path, env: dict | None = None) -> str:
-    """What a launcher prints before it starts exe: its compatibility layer and how many environment variables it
-    hands on (env, or this process's)."""
-    layer = compat_layer(exe)
+def launcher_line(exe: Path, env: dict | None = None, layer: str | None = None) -> str:
+    """What a launcher prints before it starts exe: its compatibility layer (layer, as compat_layer gave it, or read
+    now) and how many environment variables it hands on (env, or this process's)."""
+    layer = compat_layer(exe) if layer is None else layer
     count = len(os.environ if env is None else env)
     return (f"launcher: compatibility layer of {exe}: {layer or 'none'}; {count} environment variables handed on"
             + (" (Windows adds __COMPAT_LAYER to them)" if layer and "inherited" not in layer else ""))

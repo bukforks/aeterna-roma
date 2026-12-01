@@ -132,9 +132,9 @@ LOCK_WAIT: list = [None]  # --lock-wait: seconds the slot is waited for (None: n
 
 
 def step_startup(record: bool) -> tuple[bool, str]:
-    FRESH_STARTUP.unlink(missing_ok=True)  # a result an earlier run left is not this run's
-    layer = compat_layer(GENERATED / "live" / "live.exe")
     with live_lock.acquire("gate.py start-up", timeout=LOCK_WAIT[0]):  # compare_orig.py runs in this slot; a wait is shown here
+        FRESH_STARTUP.unlink(missing_ok=True)  # a result an earlier run left is not this run's (gone only once one starts)
+        layer = compat_layer(GENERATED / "live" / "live.exe")  # the run's, read in its slot (build_live.run_live)
         ok, text = command(str(LIFT / "compare_orig.py"), *(["--record"] if record else []))
     # With a layer the guest's environment has __COMPAT_LAYER, which its CRT copies like any variable: the lifted
     # start-up makes one HeapAlloc (from 0x116ab77b) more than the original's. Not a code difference.
