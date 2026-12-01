@@ -99,6 +99,14 @@ class RouteTests(unittest.TestCase):
             self.assertEqual(session.main(["run", "s", "--route", "pydna_concede", "--dry-run"]), 0)
         self.assertIn(" run s --mode battle ", out.getvalue())
 
+    def test_pydna_ai_has_no_input(self) -> None:
+        route = session.ROUTES["pydna_ai"]
+        args = session.command("s", route)
+        self.assertNotIn("--input", args)
+        self.assertNotIn("--no-force-exit", args)
+        self.assertEqual(args[args.index("--mode") + 1], "battle_logger")
+        self.assertNotIn("--mode-arg", args)  # battle_ticks.switches' default words, 0 false and the battle
+
     def test_phases_are_checked(self) -> None:
         route = session.ROUTES["pydna_concede"]
         _, problems = session.check("", {"exit_code": 0, "phases": [{"value": "7"}, {"value": "C"}]}, route)
@@ -124,6 +132,14 @@ class KeptRunTests(unittest.TestCase):
         """m_session1 (2026-12-01, aea18d0): the route's events; End Battle at frame 834, DestroyWindow at 839."""
         text, run = session.read_run(RUNS / "m_session1")
         found, problems = session.check(text, run, session.ROUTES["pydna_concede"])
+        self.assertEqual([name for name, line in found if line is None], [])
+        self.assertEqual(problems, [])
+
+    @kept("m_logger")
+    def test_m_logger_is_a_whole_session(self) -> None:
+        """m_logger (2026-12-01, debb76e): battle_logger, no input; phase 8 at tick 3422, C and D at 3525-3526."""
+        text, run = session.read_run(RUNS / "m_logger")
+        found, problems = session.check(text, run, session.ROUTES["pydna_ai"])
         self.assertEqual([name for name, line in found if line is None], [])
         self.assertEqual(problems, [])
 

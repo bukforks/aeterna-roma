@@ -16,7 +16,11 @@ port/lifted_live/probes.tsv and the quit lines of scripts/lift/gameplay_ladder.p
 code 0 (summary.json beside the log, when it is the record of that log), with the battle phases the route names among
 summary.json's (the sync logs' MANAGER::set_battle_phase entries). Exit 0 when the session is whole, 1 when not.
 
-pydna_concede, the one route: the Pydna battle of the battle start-up mode, Start Battle, the opening cinematic
+pydna_ai (no input): the Pydna battle of the battle_logger start-up mode, both sides computer players; it goes into
+its conflict phase by itself and is fought to the end (phases 8 VictoryCountdown, B, C and D), and
+force_exit_after_battle then ends the game the same way (m_logger: 1931 s).
+
+pydna_concede (the default): the Pydna battle of the battle start-up mode, Start Battle, the opening cinematic
 skipped, the Game Menu from the HUD, Concede Defeat and its tick (phases C then D, Complete, in the sync log), End
 Battle on the defeat panel, after which the game destroys its window and quits (PostQuitMessage(0), entry_point
 returns 0, process exit code 0). The start-up mode loads no front end, so the session does not pass through one; a
@@ -105,6 +109,20 @@ ROUTES: dict[str, Route] = {
             *QUIT_MARKERS,
         ),
         limit=1200, stall=600, screenshots="380,470,630,700,800", phases=("C", "D")),
+    "pydna_ai": Route(
+        about="the Pydna battle with both sides computer players (battle_logger start-up mode, its words 0 false and the "
+              "battle), no input: fought to its end, then force_exit_after_battle ends the game",
+        mode="battle_logger", mode_arg=None, force_exit=True, ticks=30000,
+        steps=(),
+        markers=(
+            Marker("conflict", probe(0x1018583F)),
+            Marker("victory countdown", probe(0x102224C1)),
+            Marker("battle over", probe(0x102224D8, 0x10222516)),
+            Marker("DestroyWindow", r"\[wm\] DestroyWindow of the game's window called from [0-9a-f]{8} "),
+            *QUIT_MARKERS,
+        ),
+        # m_logger: 1930.9 s, conflict from tick 10, phase 8 at tick 3422, C and D at 3525-3526
+        limit=3600, stall=900, screenshots="300,1000,2000,4000,8000,12000", phases=("8", "C", "D")),
 }
 
 
@@ -116,7 +134,9 @@ def events_of(route: Route) -> str:
 def command(label: str, route: Route, limit: float | None = None, lock_wait: float | None = None) -> list[str]:
     """battle_ticks.py run's command line for the route."""
     cmd = [sys.executable, str(Path(battle_ticks.__file__)), "run", label, "--mode", route.mode, "--max-frames", "0",
-           "--limit", str(int(limit or route.limit)), "--stall", str(int(route.stall)), "--input", events_of(route)]
+           "--limit", str(int(limit or route.limit)), "--stall", str(int(route.stall))]
+    if route.steps:
+        cmd += ["--input", events_of(route)]
     if route.mode_arg is not None:
         cmd += ["--mode-arg", route.mode_arg]
     if not route.force_exit:
