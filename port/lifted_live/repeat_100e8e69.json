@@ -1,0 +1,269 @@
+{
+  "stop": "100e8e69",
+  "runs": [
+    {
+      "exit": 0,
+      "seconds": 1.6,
+      "reached": true,
+      "lines": [
+        "original: module 715B0000 (error 0), image base 715B0000, entry returned 1",
+        "original: DPI-aware: SetProcessDPIAware succeeded, the process was not DPI-aware before it",
+        "original: launcher blocks 12240000 (0x14a00000 bytes), 26c40000 (0x392c0000 bytes)",
+        "original: stopped at 100e8e69, called from 00000000",
+        "original: 615 import slots observed, 0 left alone, 1406481 calls recorded, 21 from other threads",
+        "original: threads form: 25 threads started by the DLL, 587 calls of theirs recorded"
+      ]
+    },
+    {
+      "exit": 0,
+      "seconds": 1.6,
+      "reached": true,
+      "lines": [
+        "original: module 715B0000 (error 0), image base 715B0000, entry returned 1",
+        "original: DPI-aware: SetProcessDPIAware succeeded, the process was not DPI-aware before it",
+        "original: launcher blocks 12240000 (0x14a00000 bytes), 26c40000 (0x392c0000 bytes)",
+        "original: stopped at 100e8e69, called from 00000000",
+        "original: 615 import slots observed, 0 left alone, 1406481 calls recorded, 21 from other threads",
+        "original: threads form: 25 threads started by the DLL, 587 calls of theirs recorded"
+      ]
+    }
+  ],
+  "main_thread": {
+    "original_calls": 1406481,
+    "lifted_calls": 1406481,
+    "identical": false,
+    "first_difference": 2137,
+    "context": [
+      {
+        "call": 2133,
+        "original": "KERNEL32.dll!EnterCriticalSection from 116a24f2",
+        "lifted": "KERNEL32.dll!EnterCriticalSection from 116a24f2"
+      },
+      {
+        "call": 2134,
+        "original": "KERNEL32.dll!LeaveCriticalSection from 116a253a",
+        "lifted": "KERNEL32.dll!LeaveCriticalSection from 116a253a"
+      },
+      {
+        "call": 2135,
+        "original": "KERNEL32.dll!EnterCriticalSection from 116a24f2",
+        "lifted": "KERNEL32.dll!EnterCriticalSection from 116a24f2"
+      },
+      {
+        "call": 2136,
+        "original": "KERNEL32.dll!LeaveCriticalSection from 116a253a",
+        "lifted": "KERNEL32.dll!LeaveCriticalSection from 116a253a"
+      },
+      {
+        "call": 2137,
+        "original": "KERNEL32.dll!EnterCriticalSection from 116a24f2",
+        "lifted": "KERNEL32.dll!VirtualAlloc from 10123fbb"
+      },
+      {
+        "call": 2138,
+        "original": "KERNEL32.dll!LeaveCriticalSection from 116a253a",
+        "lifted": "KERNEL32.dll!EnterCriticalSection from 116a24f2"
+      },
+      {
+        "call": 2139,
+        "original": "KERNEL32.dll!VirtualAlloc from 10123fbb",
+        "lifted": "KERNEL32.dll!LeaveCriticalSection from 116a253a"
+      },
+      {
+        "call": 2140,
+        "original": "KERNEL32.dll!EnterCriticalSection from 116a24f2",
+        "lifted": "KERNEL32.dll!EnterCriticalSection from 116a24f2"
+      },
+      {
+        "call": 2141,
+        "original": "KERNEL32.dll!LeaveCriticalSection from 116a253a",
+        "lifted": "KERNEL32.dll!LeaveCriticalSection from 116a253a"
+      }
+    ]
+  },
+  "main_thread_without_allocator_virtualalloc": {
+    "calls": [
+      1406117,
+      1406117
+    ],
+    "identical": true,
+    "first_difference": null
+  },
+  "threads": {
+    "1": {
+      "calls": [
+        25,
+        25
+      ],
+      "first_difference": null
+    },
+    "2": {
+      "calls": [
+        23,
+        23
+      ],
+      "first_difference": null
+    },
+    "3": {
+      "calls": [
+        23,
+        23
+      ],
+      "first_difference": null
+    },
+    "4": {
+      "calls": [
+        23,
+        23
+      ],
+      "first_difference": null
+    },
+    "5": {
+      "calls": [
+        23,
+        23
+      ],
+      "first_difference": null
+    },
+    "6": {
+      "calls": [
+        23,
+        23
+      ],
+      "first_difference": null
+    },
+    "7": {
+      "calls": [
+        23,
+        23
+      ],
+      "first_difference": null
+    },
+    "8": {
+      "calls": [
+        23,
+        23
+      ],
+      "first_difference": null
+    },
+    "9": {
+      "calls": [
+        23,
+        23
+      ],
+      "first_difference": null
+    },
+    "10": {
+      "calls": [
+        23,
+        23
+      ],
+      "first_difference": null
+    },
+    "11": {
+      "calls": [
+        23,
+        23
+      ],
+      "first_difference": null
+    },
+    "12": {
+      "calls": [
+        23,
+        23
+      ],
+      "first_difference": null
+    },
+    "13": {
+      "calls": [
+        23,
+        23
+      ],
+      "first_difference": null
+    },
+    "14": {
+      "calls": [
+        23,
+        23
+      ],
+      "first_difference": null
+    },
+    "15": {
+      "calls": [
+        23,
+        23
+      ],
+      "first_difference": null
+    },
+    "16": {
+      "calls": [
+        23,
+        23
+      ],
+      "first_difference": null
+    },
+    "17": {
+      "calls": [
+        23,
+        23
+      ],
+      "first_difference": null
+    },
+    "18": {
+      "calls": [
+        23,
+        23
+      ],
+      "first_difference": null
+    },
+    "19": {
+      "calls": [
+        23,
+        23
+      ],
+      "first_difference": null
+    },
+    "20": {
+      "calls": [
+        23,
+        23
+      ],
+      "first_difference": null
+    },
+    "21": {
+      "calls": [
+        23,
+        23
+      ],
+      "first_difference": null
+    },
+    "22": {
+      "calls": [
+        23,
+        23
+      ],
+      "first_difference": null
+    },
+    "23": {
+      "calls": [
+        23,
+        23
+      ],
+      "first_difference": null
+    },
+    "24": {
+      "calls": [
+        27,
+        27
+      ],
+      "first_difference": null
+    },
+    "25": {
+      "calls": [
+        29,
+        29
+      ],
+      "first_difference": null
+    }
+  }
+}

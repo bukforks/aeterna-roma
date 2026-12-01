@@ -11,6 +11,7 @@ for a run of theirs (live_lock.runners), so they neither wait for nor block a re
 """
 from __future__ import annotations
 
+import array
 import ast
 import contextlib
 import gzip
@@ -21,6 +22,7 @@ import os
 import queue
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -360,6 +362,22 @@ class CompareOrigLockTest(unittest.TestCase):
         self.main()
         self.assertEqual(self.events[:3], ["acquire orig32.exe, then live.exe (compare_orig.py)", "start orig32.exe", "start live.exe"])
 
+    def test_repeat_runs_orig32_twice_inside_the_slot(self):
+        """--repeat: orig32's threads form twice, each with its own empty profile folder; no live.exe."""
+        commands = []
+
+        def subprocess_run(command, **kw):
+            commands.append(command)
+            self.events.append(f"start {Path(command[0]).name}")
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        with mock.patch.object(self, "subprocess_run", subprocess_run):
+            self.assertEqual(self.main("--repeat", "100e8e69"), 1)  # the stand-in writes no .trace: "a run wrote no record"
+        self.assertEqual(self.events, ["acquire orig32.exe, twice (compare_orig.py --repeat)", "start orig32.exe",
+                                       "start orig32.exe", "release"])
+        self.assertEqual([c[3:] for c in commands], [["100e8e69", str(self.tmp / "orig_repeat1_profile"), "threads"],
+                                                     ["100e8e69", str(self.tmp / "orig_repeat2_profile"), "threads"]])
+
     def test_a_layered_live_exe_is_run_from_a_path_without_one(self):
         """While Windows gives OUT/live.exe's path a compatibility layer, both comparisons run hard links of live.exe and
         lifted.dll in OUT/unlayered/ (the layer adds __COMPAT_LAYER to the environment: one HeapAlloc more)."""
@@ -386,6 +404,59 @@ class CompareOrigLockTest(unittest.TestCase):
         with mock.patch.object(self.compare_orig.run_log, "compat_layer", lambda exe: ""), \
                 mock.patch.object(self.compare_orig, "OUT", self.tmp):
             self.assertEqual(self.compare_orig.lifted_exe(), self.tmp / "live.exe")  # no layer: live.exe itself
+
+
+class RepeatHelpersTest(unittest.TestCase):
+    """compare_orig.py --repeat's helpers on records of the shape orig32 writes. The import slots and return addresses
+    are the image's and the measured runs': each thread the DLL starts calls GetLastError from 0x116c106e, then
+    HeapAlloc from 0x116ab77b; the engine allocator's VirtualAlloc returns to 0x10123fbb, a C runtime lock's
+    EnterCriticalSection to 0x116a24f2."""
+
+    GET_LAST_ERROR, HEAP_ALLOC, VIRTUAL_ALLOC, ENTER = 0x172F1D8, 0x172F0E8, 0x172F23C, 0x172F1F0
+    NAMES = {GET_LAST_ERROR: "KERNEL32.dll!GetLastError", HEAP_ALLOC: "KERNEL32.dll!HeapAlloc",
+             VIRTUAL_ALLOC: "KERNEL32.dll!VirtualAlloc", ENTER: "KERNEL32.dll!EnterCriticalSection"}
+
+    def setUp(self):
+        try:
+            import compare_orig
+        except ImportError as error:  # the lifter's packages (capstone) are not installed
+            self.skipTest(f"compare_orig does not import: {error}")
+        self.co = compare_orig
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def test_thread_calls_are_read_by_ordinal_in_order(self):
+        path = self.tmp / "orig_repeat1.threads"
+        rows = [(2, self.GET_LAST_ERROR, 0x116C106E), (1, self.GET_LAST_ERROR, 0x116C106E), (1, self.HEAP_ALLOC, 0x116AB77B)]
+        path.write_bytes(b"".join(struct.pack("<III", *row) for row in rows))
+        self.assertEqual(self.co.thread_calls(path), {1: [(self.GET_LAST_ERROR, 0x116C106E), (self.HEAP_ALLOC, 0x116AB77B)],
+                                                      2: [(self.GET_LAST_ERROR, 0x116C106E)]})
+        self.assertEqual(self.co.thread_calls(self.tmp / "none.threads"), {})
+
+    def test_threads_are_compared_by_ordinal(self):
+        first = (self.GET_LAST_ERROR, 0x116C106E)
+        a = {1: [first, (self.HEAP_ALLOC, 0x116AB77B)], 2: [first]}
+        b = {1: [first], 2: [first]}
+        out = self.co.compare_threads(a, b, self.NAMES)
+        self.assertIsNone(out[2]["first_difference"])
+        self.assertEqual(out[1], {"calls": [2, 1], "first_difference": 1, "at": ["KERNEL32.dll!HeapAlloc from 116ab77b", "(end)"]})
+
+    def test_the_allocator_call_is_left_out(self):
+        """Only the VirtualAlloc calls returning to 0x10123fbb: the main thread's others return to 0x10123ed8."""
+        trace = array.array("I", [self.ENTER, 0x116A24F2, self.VIRTUAL_ALLOC, 0x10123FBB, self.VIRTUAL_ALLOC, 0x10123ED8])
+        self.assertEqual(self.co.without_call(trace, self.NAMES, self.co.ALLOCATOR_CALL),
+                         [(self.ENTER, 0x116A24F2), (self.VIRTUAL_ALLOC, 0x10123ED8)])
+
+
+class RecordedResultsTest(unittest.TestCase):
+    """The imports whose results orig32.c and live_main.c record (<record>.results, compare_orig.import_results) are
+    the same list on both sides."""
+
+    def test_the_results_lists_match(self):
+        lists = [re.findall(r'static const char \*const RESULTS\[\] = \{([^}]*)\}', (ROOT / "port" / "lifted_live" / name)
+                            .read_text(encoding="utf-8")) for name in ("orig32.c", "live_main.c")]
+        self.assertEqual([len(found) for found in lists], [1, 1])
+        self.assertEqual(lists[0], lists[1])
 
 
 class LockCoverageTest(unittest.TestCase):

@@ -1,0 +1,282 @@
+{
+  "original_base": "715b0000",
+  "calls": {
+    "original_calls": 61463,
+    "lifted_calls": 61463,
+    "identical": true,
+    "first_difference": null
+  },
+  "memory": {
+    "dwords": 2098567,
+    "equal": 2081677,
+    "image_address_rebased": 16750,
+    "image_address_partly_overwritten": 0,
+    "heap_or_stack_address_pair": 20,
+    "other_module_address_pair": 51,
+    "process_or_thread_id": 0,
+    "stack_cookie": 40,
+    "encoded_pointer_pair": 10,
+    "environment_answer": 11,
+    "import_result": 5,
+    "other_thread_attach": 3,
+    "different": 0,
+    "difference_runs": 0,
+    "first_runs": [],
+    "explained_last": [
+      {
+        "address": "119ebf38",
+        "rule": "environment_answer",
+        "original": "0000000c",
+        "lifted": "00000002",
+        "what": "FLS index from FlsAlloc (0x116a86a5), stored at 0x116a4848"
+      },
+      {
+        "address": "119ebf4c",
+        "rule": "other_thread_attach",
+        "original": "00000004",
+        "lifted": "00000002",
+        "what": "refcount of the initial locale data 0x119ebf40, + 1 by construct_ptd (0x116a4434) via 0x116b5ca6; 2 blocks made by other threads"
+      },
+      {
+        "address": "119ec210",
+        "rule": "other_thread_attach",
+        "original": "00000001",
+        "lifted": "ffffffff",
+        "what": "refcount of the initial multibyte data, + 1 by construct_ptd (0x116a4434) at 0x116a42ed; 2 blocks made by other threads"
+      },
+      {
+        "address": "119ec750",
+        "rule": "environment_answer",
+        "original": "0000000b",
+        "lifted": "00000001",
+        "what": "FLS index from FlsAlloc (0x116c20c1), stored at 0x116c10f6"
+      },
+      {
+        "address": "119f3ec4",
+        "rule": "environment_answer",
+        "original": "00860000",
+        "lifted": "00010000",
+        "what": "GetProcessHeap (0x100fcda7), stored at 0x100fcdb3"
+      },
+      {
+        "address": "119f3f34",
+        "rule": "environment_answer",
+        "original": "00860000",
+        "lifted": "00010000",
+        "what": "GetProcessHeap (0x100fcda7), stored at 0x100fcdb8"
+      },
+      {
+        "address": "11af4034",
+        "rule": "environment_answer",
+        "original": "000002a8",
+        "lifted": "000002e0",
+        "what": "CreateSemaphoreA's handle (0x1000bac8), stored at 0x1000bace"
+      },
+      {
+        "address": "11af4230",
+        "rule": "import_result",
+        "original": "000003d4",
+        "lifted": "0000034c",
+        "what": "what KERNEL32.dll!CreateSemaphoreA returned to 101144f0 (call 61457) on each side"
+      },
+      {
+        "address": "11afa6e4",
+        "rule": "environment_answer",
+        "original": "54d71da8",
+        "lifted": "54d71878",
+        "what": "GetTickCount (0x101236c5) ^ 0x55555550, & ~7, | 8, stored at 0x101236d6"
+      },
+      {
+        "address": "11afa724",
+        "rule": "environment_answer",
+        "original": "54d71da8",
+        "lifted": "54d71878",
+        "what": "the copy of 0x11afa6e4 stored at 0x1012403f"
+      },
+      {
+        "address": "12031ad0",
+        "rule": "import_result",
+        "original": "00000017",
+        "lifted": "00000003",
+        "what": "what KERNEL32.dll!TlsAlloc returned to 112e1863 (call 61323) on each side"
+      },
+      {
+        "address": "12031ad4",
+        "rule": "import_result",
+        "original": "00000018",
+        "lifted": "00000004",
+        "what": "what KERNEL32.dll!TlsAlloc returned to 112e186a (call 61324) on each side"
+      },
+      {
+        "address": "12031ae8",
+        "rule": "environment_answer",
+        "original": "e4ed89a8",
+        "lifted": "e5011978",
+        "what": "timeGetTime (returning to 0x112e2cb6) times 1000, low half, stored at 0x112e2cc4"
+      },
+      {
+        "address": "12031af0",
+        "rule": "import_result",
+        "original": "01824919",
+        "lifted": "01824e1a",
+        "what": "what WINMM.dll!timeGetTime returned to 112dca04 (call 61269) on each side"
+      },
+      {
+        "address": "12031af4",
+        "rule": "import_result",
+        "original": "01824919",
+        "lifted": "01824e1b",
+        "what": "what WINMM.dll!timeGetTime returned to 112e2cb6 (call 61274) on each side"
+      },
+      {
+        "address": "12125644",
+        "rule": "environment_answer",
+        "original": "00000010",
+        "lifted": "00000000",
+        "what": "the TLS index the loader stores (the TLS directory's AddressOfIndex)"
+      },
+      {
+        "address": "12125c24",
+        "rule": "encoded_pointer_pair",
+        "original": "72056140",
+        "lifted": "8256c1cd",
+        "what": "the handler 0x11687a4a keeps: encoded by 0x1168781e and stored at 0x11687a6b; entry_point calls it with 0x100ee5d0 (pushed at 0x100edf05, the call at 0x100edf0a)"
+      },
+      {
+        "address": "12125c70",
+        "rule": "environment_answer",
+        "original": "f1477612",
+        "lifted": "f1e5f0ec",
+        "what": "QueryPerformanceCounter (0x116a0806), low half, stored at 0x116a081f"
+      },
+      {
+        "address": "12125d90",
+        "rule": "encoded_pointer_pair",
+        "original": "3d596f7f",
+        "lifted": "2396b94f",
+        "what": "onexit tables (atexit, at_quick_exit): _first, _last, _end; set encoded by 0x116a1825 at 0x116a1920, 0x116a1930, 0x116a193f"
+      },
+      {
+        "address": "12125d94",
+        "rule": "encoded_pointer_pair",
+        "original": "3348ef7f",
+        "lifted": "d396be02",
+        "what": "onexit tables (atexit, at_quick_exit): _first, _last, _end; set encoded by 0x116a1825 at 0x116a1920, 0x116a1930, 0x116a193f"
+      },
+      {
+        "address": "12125d98",
+        "rule": "encoded_pointer_pair",
+        "original": "30596f7f",
+        "lifted": "2396be2f",
+        "what": "onexit tables (atexit, at_quick_exit): _first, _last, _end; set encoded by 0x116a1825 at 0x116a1920, 0x116a1930, 0x116a193f"
+      },
+      {
+        "address": "12126170",
+        "rule": "encoded_pointer_pair",
+        "original": "0fef61a6",
+        "lifted": "01e90208",
+        "what": "try_get_function's 34 cached functions: the cookie (encoded null) at 0x116a8bc1, an encoded GetProcAddress result at 0x116a8531, the encoded -1 at 0x116a854c"
+      },
+      {
+        "address": "1212617c",
+        "rule": "encoded_pointer_pair",
+        "original": "97fd61d2",
+        "lifted": "c1e90217",
+        "what": "try_get_function's 34 cached functions: the cookie (encoded null) at 0x116a8bc1, an encoded GetProcAddress result at 0x116a8531, the encoded -1 at 0x116a854c"
+      },
+      {
+        "address": "12126184",
+        "rule": "encoded_pointer_pair",
+        "original": "ee4d61d2",
+        "lifted": "81e90217",
+        "what": "try_get_function's 34 cached functions: the cookie (encoded null) at 0x116a8bc1, an encoded GetProcAddress result at 0x116a8531, the encoded -1 at 0x116a854c"
+      },
+      {
+        "address": "12126188",
+        "rule": "encoded_pointer_pair",
+        "original": "d3d161d2",
+        "lifted": "e1e90217",
+        "what": "try_get_function's 34 cached functions: the cookie (encoded null) at 0x116a8bc1, an encoded GetProcAddress result at 0x116a8531, the encoded -1 at 0x116a854c"
+      },
+      {
+        "address": "121261b8",
+        "rule": "encoded_pointer_pair",
+        "original": "8fa361d2",
+        "lifted": "21e90216",
+        "what": "try_get_function's 34 cached functions: the cookie (encoded null) at 0x116a8bc1, an encoded GetProcAddress result at 0x116a8531, the encoded -1 at 0x116a854c"
+      },
+      {
+        "address": "121261c0",
+        "rule": "encoded_pointer_pair",
+        "original": "c5b961d2",
+        "lifted": "a1e90217",
+        "what": "try_get_function's 34 cached functions: the cookie (encoded null) at 0x116a8bc1, an encoded GetProcAddress result at 0x116a8531, the encoded -1 at 0x116a854c"
+      },
+      {
+        "address": "12126328",
+        "rule": "environment_answer",
+        "original": "00860000",
+        "lifted": "00010000",
+        "what": "GetProcessHeap (0x116b5734), stored at 0x116b573c"
+      },
+      {
+        "address": "1212646c",
+        "rule": "other_thread_attach",
+        "original": "75fd0790",
+        "lifted": "00000000",
+        "what": "vcruntime's try_get_function (0x116c2078) cache, id 2, filled at 0x116c20b5 by another thread's GetProcAddress (1 such calls)"
+      }
+    ]
+  },
+  "engine_heap": {
+    "dwords": 966656,
+    "equal": 953460,
+    "image_address_rebased": 13151,
+    "image_address_partly_overwritten": 43,
+    "heap_or_stack_address_pair": 0,
+    "other_module_address_pair": 0,
+    "process_or_thread_id": 1,
+    "stack_cookie": 0,
+    "encoded_pointer_pair": 0,
+    "environment_answer": 0,
+    "import_result": 1,
+    "different": 0,
+    "difference_runs": 0,
+    "first_runs": [],
+    "explained_last": [
+      {
+        "address": "0ac628a4",
+        "rule": "import_result",
+        "original": "000003d0",
+        "lifted": "00000340",
+        "what": "what KERNEL32.dll!CreateSemaphoreA returned to 100f12d7 (call 61453) on each side"
+      }
+    ]
+  },
+  "original_other_threads": {
+    "calls": 21,
+    "runtime_blocks_made": 2,
+    "vcruntime_lookups": 1
+  },
+  "stop": {
+    "address": "1169b63d",
+    "reached": {
+      "original": true,
+      "lifted": true
+    },
+    "called_from": {
+      "original": "100fcb9d",
+      "lifted": "100fcb9d"
+    }
+  },
+  "profile_files": {
+    "original": {
+      "The Creative Assembly/Rome2/logs/modified.log": "0 bytes, sha256 e3b0c44298fc1c14"
+    },
+    "lifted": {
+      "The Creative Assembly/Rome2/logs/modified.log": "0 bytes, sha256 e3b0c44298fc1c14"
+    },
+    "same": true
+  },
+  "original_exit": 0
+}
