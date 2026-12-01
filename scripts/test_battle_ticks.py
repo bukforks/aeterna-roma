@@ -313,10 +313,31 @@ class BenchTests(unittest.TestCase):
         os.utime(d / "run.txt", (self.STARTED + 112.0, self.STARTED + 112.0))
         return d
 
-    def bench(self, d: Path) -> tuple[int, list[str]]:
+    def bench(self, d: Path, from_tick: int | None = None) -> tuple[int, list[str]]:
         with contextlib.redirect_stdout(io.StringIO()) as out:
-            code = battle_ticks.bench(argparse.Namespace(dir=str(d)))
+            code = battle_ticks.bench(argparse.Namespace(dir=str(d), from_tick=from_tick))
         return code, out.getvalue().splitlines()
+
+    def test_exe_needs_its_dll_and_image(self) -> None:
+        d = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (d / "live.exe").write_bytes(b"")
+        (d / "lifted.dll").write_bytes(b"")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = battle_ticks.run(argparse.Namespace(exe=str(d / "live.exe"), label="unused"))
+        self.assertEqual(code, 2)
+        self.assertTrue(out.getvalue().strip().endswith("not a live.exe beside its lifted.dll and image.bin (image.bin absent)"))
+        self.assertFalse((battle_ticks.OUT / "unused").exists(), "refused before the lock and the run folder")
+
+    def test_from_a_later_tick(self) -> None:
+        d = self.run_dir(True)
+        code, text = self.bench(d, 13)  # tick 13 at 106.5 s, tick 20 at 110 s: of the [fps] lines only the one at 109 s inside
+        self.assertEqual(code, 0)
+        self.assertEqual(text[2:5], ["  conflict phase: MANAGER::set_battle_phase 7 at tick 10, logged at 105.0 s",
+                                     "ticks (--from-tick) 13-20: 7 ticks in 3.5 s, 2.000 ticks a second; tick to tick: median 0.500 s, longest 0.500 s",
+                                     "frames: 1 [fps] line(s) in that span, too few to time"])
+        self.assertEqual(self.bench(d, 5)[1][3][:15], "conflict ticks ", "a tick before the conflict phase changes nothing")
+        self.assertEqual(self.bench(d, 20), (2, self.bench(d, 20)[1]))
+        self.assertTrue(self.bench(d, 20)[1][-1].startswith("  --from-tick 20: no tick log of it, or not before tick 20"))
 
     def test_the_conflict_span(self) -> None:
         for start_line in (True, False):

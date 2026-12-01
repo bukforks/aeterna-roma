@@ -13,7 +13,7 @@ a difference in anything else shows once it moves a squad.
                                          [--live-args ARGS] [--report]
     python scripts/lift/battle_ticks.py compare <dir A> <dir B> [--record PATH]
     python scripts/lift/battle_ticks.py phases <dir>
-    python scripts/lift/battle_ticks.py bench <run dir>
+    python scripts/lift/battle_ticks.py bench <run dir> [--from-tick N]
 
 run: live.exe gives entry_point an empty command line, so the switches go in the run's fresh copy of the build's
 profile, as scripts\\user.script.txt (read after preferences.script.txt):
@@ -39,6 +39,8 @@ live.exe's, and the result line and ticks_provenance.json say at how many looks 
 run.txt's times it was in front or behind (frame and tick rates of a window in the background are not comparable). --live-args passes more arguments to live.exe. --report ends live.exe
 at the last tick through its --stop-file instead of killing it, so run.txt ends with live.exe's report (frames,
 frames in the background, imports called; with --live-args "--import-times F" the window from frame F).
+--exe PATH runs a live.exe that lies beside its own lifted.dll and image.bin (a build saved elsewhere, so that runs of
+two builds can alternate without a rebuild) instead of this checkout's; the profile is still this checkout's.
 
 compare: ticks both sides logged, how many are identical, and the first differing tick and entry. Exit 1 on a
 difference. Tick 0 is named on a line of its own (a tick-0 mismatch switches the engine's own replay check off), and
@@ -261,6 +263,11 @@ def foreground_pid() -> int:
 
 
 def run(args: argparse.Namespace) -> int:
+    exe = Path(args.exe).resolve() if args.exe else LIVE / "live.exe"
+    absent = [p.name for p in (exe, exe.with_name("lifted.dll"), exe.with_name("image.bin")) if not p.is_file()]
+    if exe.name.lower() != "live.exe" or absent:
+        print(f"--exe {exe}: not a live.exe beside its lifted.dll and image.bin" + (f" ({', '.join(absent)} absent)" if absent else ""))
+        return 2
     live_lock.checkout_lock(f"battle_ticks.py run {args.label}")  # this checkout's live.exe and profile; before the slot
     run_dir = OUT / args.label
     shutil.rmtree(run_dir, ignore_errors=True)
@@ -276,7 +283,7 @@ def run(args: argparse.Namespace) -> int:
         shutil.copy2(args.replay, rome2 / "replays" / "det_input.replay")
     (rome2 / "scripts").mkdir(parents=True, exist_ok=True)
     (rome2 / "scripts" / "user.script.txt").write_bytes(script_bytes(lines))
-    cmd = [str(LIVE / "live.exe"), "--image", str(LIVE / "image.bin"), "--game-dir", str(IMAGE_PATH.parent),
+    cmd = [str(exe), "--image", str(exe.with_name("image.bin")), "--game-dir", str(IMAGE_PATH.parent),
            "--profile", str(profile), "--max-insns", "0", "--max-frames", str(args.max_frames)]
     events = ([args.click.replace(":", ":click:", 1)] if args.click else []) + ([args.input] if args.input else [])
     if events:
@@ -288,7 +295,7 @@ def run(args: argparse.Namespace) -> int:
     env = dict(os.environ, LIVE_NATIVE="1" if args.native else "0")
     slot = live_lock.acquire(f"live.exe (battle_ticks.py run {args.label})")  # released after the kill, or at exit
     t0 = time.perf_counter()
-    proc = subprocess.Popen(cmd, cwd=LIVE, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    proc = subprocess.Popen(cmd, cwd=exe.parent, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                             errors="replace", bufsize=1)
     kill = lambda: (subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True), proc.wait())  # noqa: E731
     atexit.register(kill)  # the watch below raising (Ctrl+C): live.exe is killed before the slot goes (last in, first out)
@@ -296,7 +303,7 @@ def run(args: argparse.Namespace) -> int:
     changes: list[tuple[float, bool]] = []
     log = open(run_dir / "run.txt", "w", encoding="utf-8")
     started = time.time() - (time.perf_counter() - t0)
-    for line in (run_log.launcher_line(LIVE / "live.exe", env), run_log.allow_foreground(proc.pid),
+    for line in (run_log.launcher_line(exe, env), run_log.allow_foreground(proc.pid),
                  f"launcher: live.exe started at {started:.3f} ({datetime.datetime.fromtimestamp(started).isoformat(timespec='milliseconds')}),"
                  " the 0 of this file's times"):
         print(line, flush=True)
@@ -358,7 +365,7 @@ def run(args: argparse.Namespace) -> int:
                     shutil.copy2(f, dst / f.name)
     front = (f"live.exe's window in the foreground at {seen['front']} of {seen['looks']} looks (every 3 s from the first tick log); "
              + ", ".join(f"{'in front' if now else 'behind'} from {t:.1f} s" for t, now in changes))
-    write_tick_provenance(run_dir / "ticks", "lifted", [provenance.describe_image(LIVE / "live.exe", proc.pid, 64)], command=cmd,
+    write_tick_provenance(run_dir / "ticks", "lifted", [provenance.describe_image(exe, proc.pid, 64)], command=cmd,
                           game_arguments=[], native=bool(args.native), preferences_at_start=prefs_at_start, verdict=verdict,
                           foreground=front)
     n = len(list((run_dir / "ticks").glob("sync_logger_tick_*.txt")))
@@ -536,11 +543,17 @@ def bench(args: argparse.Namespace) -> int:
         print("  no conflict phase (MANAGER::set_battle_phase 6-A) in the tick logs")
         return 2
     c = conflict[0]
+    print(f"  conflict phase: MANAGER::set_battle_phase {conflict[1]:X} at tick {c}, logged at {times[c]:.1f} s")
+    what = "conflict ticks"
+    if getattr(args, "from_tick", None) is not None and args.from_tick > c:  # a later start: past the first frame
+        if args.from_tick not in times or args.from_tick >= last:
+            print(f"  --from-tick {args.from_tick}: no tick log of it, or not before tick {last}")
+            return 2
+        c, what = args.from_tick, "ticks (--from-tick)"
     span = times[last] - times[c]
     gaps = sorted(times[t] - times[t - 1] for t in range(c + 1, last + 1) if t in times and t - 1 in times)
-    print(f"  conflict phase: MANAGER::set_battle_phase {conflict[1]:X} at tick {c}, logged at {times[c]:.1f} s")
     if span > 0 and gaps:
-        print(f"conflict ticks {c}-{last}: {last - c} ticks in {span:.1f} s, {(last - c) / span:.3f} ticks a second; tick to tick: "
+        print(f"{what} {c}-{last}: {last - c} ticks in {span:.1f} s, {(last - c) / span:.3f} ticks a second; tick to tick: "
               f"median {gaps[len(gaps) // 2]:.3f} s, longest {gaps[-1]:.3f} s")
     fps = [(float(m.group(1)), int(m.group(2)), int(m.group(3)), float(m.group(5))) for m in map(FPS.match, lines) if m]
     inside = [f for f in fps if times[c] <= f[0] <= times[last]]
@@ -575,6 +588,7 @@ def main() -> int:
                                                          "report, waited for 120 s) instead of killing it")
     r.add_argument("--limit", type=float, default=3000.0)
     r.add_argument("--stall", type=float, default=300.0)
+    r.add_argument("--exe", help="a live.exe beside its own lifted.dll and image.bin to run instead of this checkout's build")
     c = sub.add_parser("compare")
     c.add_argument("a")
     c.add_argument("b")
@@ -583,6 +597,8 @@ def main() -> int:
     f.add_argument("dir")
     b = sub.add_parser("bench")
     b.add_argument("dir", help="a run's folder: run.txt and ticks/")
+    b.add_argument("--from-tick", type=int, help="time the span from this tick instead of the conflict phase's first "
+                                                 "(a later one, past the first frame)")
     args = p.parse_args()
     return {"run": run, "compare": compare, "phases": phases, "bench": bench}[args.what](args)
 
