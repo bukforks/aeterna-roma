@@ -32,6 +32,13 @@ command's handler 0x100e7c20 keeps the mode word at +0x4c of the launch options 
 (0x100e7d40-0x100e7d51); battle_logger reads two values before it (0x100e7c93, 0x100e7ca4), replay a flag word after it
 (loop_replay, continue_past_replay_end). --mode-arg is those words as the switch line carries them: by default battle's
 is --battle and replay's det_input, with --replay FILE copied to replays\\det_input.replay; the other modes have none.
+campaign's is the folder of data/campaigns/<folder>/startpos.esf (main_rome: Rome's grand campaign). campaign_load's
+is a save's file name: the load object 0x100e7492 makes (0x106c5640: the name at +4, its 8th argument, 0, at +0x44)
+hands it to 0x106ba2e0 (0x106c59e3) with no campaign folder, that byte and its last argument 0, and 0x106ba2e0 then
+takes a name with no / or \\ as a file of the save_games folder (0x106ba8c4-0x106ba8ee: 0x10121350 with type 0, the folder, the name, and .save
+(0x117453d0) after it unless the name ends with it, 0x101213ab-0x101214ea) and any other as a path. The game's
+end-of-turn autosave is save_games\\auto_save.save: --mode campaign_load --mode-arg auto_save --profile-from LABEL loads
+the one run LABEL wrote (2026-12-01, t3_load from t2_end_turn).
 A battle waits in deployment until "Start Battle" is pressed: --click F:X,Y clicks it at presented frame F, X,Y in
 pixels of the game window's client area as live.exe sees it (in a 3840x2160 one the button is at 1920,147; a
 live.exe that Windows scales for DPI sees a smaller one, so F:1920,147@3840x2160 names the size they are in).
