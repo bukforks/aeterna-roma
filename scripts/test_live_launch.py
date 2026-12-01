@@ -200,6 +200,20 @@ class RunnerOutputTest(unittest.TestCase):
         self.assertIn("g_event_stop_hit != 0", main[main.rindex("return (stopped"):])
         self.assertIn("INP_STOP_USAGE", self.between(main, 'die("usage: live', ");"))
 
+    def test_every_run_prints_frame_rates_and_thread_counts(self):
+        text = self.source()
+        present = self.between(text, "LONGLONG n = _InterlockedIncrement64(&g_present_count);", "DXGI_STATUS_OCCLUDED")
+        self.assertIn("fps_line((uint64_t)n);", present)  # not under inp_active, as the [frame] line is
+        self.assertNotIn("inp_active", present)
+        self.assertIn('printf("[fps] frames %llu-%llu: %llu.%02llu fps, run %llu.%03llu s\\n"', text)
+        report = self.between(text, "static void report(int stopped) {", "\n}\n")
+        self.assertIn("report_frame_times();", report)
+        self.assertIn('printf("instructions by thread:', report)
+        self.assertIn("running_steps += g_workers[running]->steps;", report)
+        worker = self.between(text, "static DWORD WINAPI worker_thread_proc(", "\n}\n")
+        self.assertIn("worker_track(g_c, 1);", worker)
+        self.assertIn("worker_track(g_c, 0);", worker)
+
 
 class LockWaitOptionTest(unittest.TestCase):
     """--lock-wait: build_live.py and gate.py hand the limit to the locks and exit 3 when it passes."""
@@ -231,6 +245,76 @@ class LockWaitOptionTest(unittest.TestCase):
         with mock.patch.object(gate.live_lock, "checkout_lock", busy), contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(gate.main(["--quick", "--lock-wait", "1.5"]), 3)
         self.assertIn("not free within 1.5 s; held by pid 1", out.getvalue())
+
+
+FPS_LOG = """image x, 1 lifted functions (0 in their atomic form), DLL entry 10000000
+[fps] frames 1-50: 20.00 fps, run 100.000 s
+[fps] frames 50-100: 20.00 fps, run 102.500 s
+[stop-after] the log line "***  TIME TO FIRST FRAME: 101seconds" came at 103.000 s, frame 120: the run ends 15 s later
+[fps] frames 100-150: 25.00 fps, run 104.500 s
+[fps] frames 150-200: 25.00 fps, run 106.500 s
+[fps] frames 200-250: 25.00 fps, run 108.500 s
+[input] frame=240 msg=0x200 wp=0x0 lp=0x0 client=(1,1) of 2560x1440 screen=(1,1) taken at 100ed000
+[fps] frames 250-300: 25.00 fps, run 110.500 s
+REACHED: guest address 1018583f, first at 111.000 s, thread 7
+[fps] frames 300-350: 5.00 fps, run 120.500 s
+[fps] frames 350-400: 5.00 fps, run 130.500 s
+[fps] frames 400-450: 5.00 fps, run 140.500 s
+REACHED: saved screenshot X:\\shot.bmp (3840x2160 fmt=87) at frame 420
+REACHED: stopped 15 s after the log line "***  TIME TO FIRST FRAME: 101seconds", 450 frames presented (--stop-after)
+frames presented:             450, {occluded} of them answered DXGI_STATUS_OCCLUDED (the window's content not visible)
+frame times:                  450 frames, median 40.00 ms, 95th percentile 200.00 ms (Present to Present)
+client area:                  2560x1440 at the first Present, 2560x1440 at the end
+guest:
+***  TIME TO FIRST FRAME: 101seconds
+"""
+
+
+class FpsReportTest(unittest.TestCase):
+    """scripts/lift/fps_report.py on a made-up log in live.exe's format."""
+
+    def setUp(self):
+        import fps_report
+        self.fps = fps_report
+
+    def test_menu_and_battle_rates(self):
+        lines, code = self.fps.report(FPS_LOG.format(occluded=0))
+        text = "\n".join(lines)
+        self.assertEqual(code, 0, text)
+        # menu: from frame 120 (the [stop-after] line) to the first scripted message (frame 240): points 150..200
+        self.assertIn("menu: 25.00 fps over frames 150-200 (2.0 s, run 104.5-106.5 s)", text)
+        self.assertIn("to the first scripted message (frame 240)", text)
+        # battle: the [fps] lines after the probe: 350-450, 100 frames in 20 s
+        self.assertIn("battle: 5.00 fps over frames 350-450 (20.0 s", text)
+        self.assertIn("backbuffer: 3840x2160 (saved screenshots)", text)
+        self.assertIn("client area: 2560x1440 at the first Present", text)
+        self.assertIn("frame times: 450 frames, median 40.00 ms", text)
+        self.assertIn("valid for timing", text)
+
+    def test_occluded_presents_make_it_invalid(self):
+        lines, code = self.fps.report(FPS_LOG.format(occluded=3))
+        self.assertEqual(code, 1)
+        self.assertIn("NOT VALID FOR TIMING: 3 of 450 Presents", "\n".join(lines))
+        lines, code = self.fps.report("[fps] frames 1-50: 20.00 fps, run 1.000 s\n")
+        self.assertEqual(code, 1)
+        self.assertIn("NOT VALID FOR TIMING: no \"frames presented\" line", "\n".join(lines))
+
+    def test_the_menu_frame_from_line_times(self):
+        """Without a line that gives its frame, the first [fps] line that came after the game's line in line_times.tsv."""
+        log = FPS_LOG.format(occluded=0).replace("[stop-after]", "[note]")
+        rows = [(100000, "out", "[fps] frames 1-50: 20.00 fps, run 100.000 s"), (102500, "out", "[fps] frames 50-100: 20.00 fps, run 102.500 s"),
+                (103000, "err", "***  TIME TO FIRST FRAME: 101seconds"), (104500, "out", "[fps] frames 100-150: 25.00 fps, run 104.500 s")]
+        times = "".join(f"{ms}\t{stream}\t{line}\n" for ms, stream, line in rows)
+        text = "\n".join(self.fps.report(log, times)[0])
+        self.assertIn("menu: 25.00 fps over frames 150-200", text)
+        self.assertIn("(frame 150, the first [fps] line after it (line_times.tsv))", text)
+        self.assertIn("menu: the frame of \"TIME TO FIRST FRAME\" is not known", "\n".join(self.fps.report(log)[0]))
+
+    def test_a_stop_after_line_behind_guest_text(self):
+        """live.exe's [stop-after] line can follow guest text that had no line end yet, as in a run of 2026-11-30."""
+        log = FPS_LOG.format(occluded=0).replace("\n[stop-after]", "\nguest: Opening database: Done (11ms delta, 85365m[stop-after]")
+        text = "\n".join(self.fps.report(log)[0])
+        self.assertIn("menu: 25.00 fps over frames 150-200", text)
 
 
 class Child:

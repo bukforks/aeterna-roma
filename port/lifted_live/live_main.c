@@ -133,6 +133,9 @@ static inp_stop_after g_stop_after;
 static int g_stop_after_on;
 static volatile LONG g_stop_after_armed, g_event_stop_hit;
 static char g_stop_after_what[192];
+/* Each Present's QueryPerformanceCounter, by frame (the first FRAME_STAMPS frames): [fps] lines and report(). */
+#define FRAME_STAMPS (1u << 18)
+static LONG64 g_frame_qpc[FRAME_STAMPS];
 
 typedef struct shot_req {
     uint64_t frame;
@@ -1978,6 +1981,33 @@ static void write_teb(uint32_t teb, uint32_t stack_top, uint32_t stack_size, uin
     wr32(teb + 0x30u, PEB_ADDR);
 }
 
+/* The contexts of the worker threads that run, so report() counts their instructions too; a worker that ends moves
+ * its count to g_other_steps under the same lock. */
+#define WORKERS_MAX 1024u
+static SRWLOCK g_workers_lock = SRWLOCK_INIT;
+static lift_ctx *g_workers[WORKERS_MAX];
+static uint32_t g_nworkers;
+static uint64_t g_workers_ended;
+
+static void worker_track(lift_ctx *c, int running) {
+    uint32_t k;
+    AcquireSRWLockExclusive(&g_workers_lock);
+    if (running) {
+        if (g_nworkers < WORKERS_MAX) {
+            g_workers[g_nworkers++] = c;
+        }
+    } else {
+        for (k = 0u; k < g_nworkers && g_workers[k] != c; ++k) {
+        }
+        if (k < g_nworkers) {
+            g_workers[k] = g_workers[--g_nworkers];
+        }
+        _InterlockedExchangeAdd64(&g_other_steps, (LONG64)c->steps);
+        ++g_workers_ended;
+    }
+    ReleaseSRWLockExclusive(&g_workers_lock);
+}
+
 static DWORD WINAPI worker_thread_proc(LPVOID raw) {
     worker_start *p = (worker_start *)raw;
     uint32_t i, args[3] = {LM_IMAGE_BASE, DLL_THREAD_ATTACH, 0u};
@@ -1985,6 +2015,7 @@ static DWORD WINAPI worker_thread_proc(LPVOID raw) {
     int stopped = 0;
 
     g_c = live_ctx_create_worker(g_pt);
+    worker_track(g_c, 1);
     lift_set_image(g_c, GP(LM_IMAGE_BASE), g_image_size);
     lift_set_thunks(g_c, g_core->thunks, g_core->n_thunks);
     lift_set_env(g_c, p->teb, NULL, NULL, 0u);
@@ -2028,7 +2059,7 @@ static DWORD WINAPI worker_thread_proc(LPVOID raw) {
         }
     }
 
-    _InterlockedExchangeAdd64(&g_other_steps, (LONG64)g_c->steps);
+    worker_track(g_c, 0); /* its steps go to g_other_steps */
     _InterlockedExchangeAdd64(&g_other_transfers, (LONG64)g_thread_transfers);
     if (g_stopping == 0) {
         if (p->tls_block != 0u) {
@@ -4641,6 +4672,22 @@ static int eh_selftest(lift_ctx *c) {
     return 0;
 }
 
+/* [fps] after every 50th Present: the rate from frame a's Present to frame b's, and the run time. On a guest thread,
+ * so integer arithmetic only (the guest's MXCSR is live). */
+static void fps_line(uint64_t b) {
+    LARGE_INTEGER freq;
+    uint64_t a = b > 50u ? b - 50u : 1u, t0 = (uint64_t)g_frame_qpc[a - 1u], t1 = (uint64_t)g_frame_qpc[b - 1u], centi, ms;
+    QueryPerformanceFrequency(&freq);
+    if (t0 == 0u || t1 <= t0) {
+        return; /* a Present of another thread has not stamped its frame yet */
+    }
+    centi = (b - a) * (uint64_t)freq.QuadPart * 100u / (t1 - t0);
+    ms = (t1 - (uint64_t)g_started.QuadPart) * 1000u / (uint64_t)freq.QuadPart;
+    printf("[fps] frames %llu-%llu: %llu.%02llu fps, run %llu.%03llu s\n", (unsigned long long)a, (unsigned long long)b,
+           (unsigned long long)(centi / 100u), (unsigned long long)(centi % 100u), (unsigned long long)(ms / 1000u),
+           (unsigned long long)(ms % 1000u));
+}
+
 /* Runs lifted code from c->eip until it returns to RET_SENTINEL (0) or something stops it (1). */
 static int run(uint32_t ceil) {
     lift_ctx *c = g_c;
@@ -4800,6 +4847,14 @@ static int run(uint32_t ceil) {
             }
             if (im->is_present) {
                 LONGLONG n = _InterlockedIncrement64(&g_present_count);
+                LARGE_INTEGER now;
+                QueryPerformanceCounter(&now);
+                if ((uint64_t)n <= FRAME_STAMPS) {
+                    g_frame_qpc[n - 1] = now.QuadPart;
+                    if (n % 50 == 0) {
+                        fps_line((uint64_t)n);
+                    }
+                }
                 if (c->r[LM_EAX] == 0x087a0001u) { /* DXGI_STATUS_OCCLUDED */
                     _InterlockedIncrement64(&g_present_occluded);
                 }
@@ -5221,11 +5276,48 @@ static DWORD WINAPI time_limit_thread(LPVOID unused) {
     return 0u;
 }
 
+static int cmp_u64(const void *pa, const void *pb) {
+    uint64_t a = *(const uint64_t *)pa, b = *(const uint64_t *)pb;
+    return a < b ? -1 : (a > b);
+}
+
+/* The times between consecutive Presents (g_frame_qpc): their median and 95th percentile (nearest rank). */
+static void report_frame_times(void) {
+    LARGE_INTEGER freq;
+    uint64_t n = (uint64_t)g_present_count, k, m = 0u, *d;
+    if (n > FRAME_STAMPS) n = FRAME_STAMPS;
+    d = n > 1u ? malloc((size_t)(n - 1u) * sizeof *d) : NULL;
+    for (k = 1u; d != NULL && k < n; ++k) {
+        if (g_frame_qpc[k - 1u] != 0 && g_frame_qpc[k] > g_frame_qpc[k - 1u]) {
+            d[m++] = (uint64_t)(g_frame_qpc[k] - g_frame_qpc[k - 1u]);
+        }
+    }
+    QueryPerformanceFrequency(&freq);
+    if (m == 0u) {
+        printf("frame times:                  %llu frames, too few to time\n", (unsigned long long)n);
+    } else {
+        qsort(d, (size_t)m, sizeof *d, cmp_u64);
+        printf("frame times:                  %llu frames%s, median %.2f ms, 95th percentile %.2f ms (Present to Present)\n",
+               (unsigned long long)n, (uint64_t)g_present_count > n ? " (the first ones)" : "",
+               (double)d[(m - 1u) / 2u] * 1000.0 / (double)freq.QuadPart,
+               (double)d[(m * 95u + 99u) / 100u - 1u] * 1000.0 / (double)freq.QuadPart);
+    }
+    free(d);
+}
+
 static void report(int stopped) {
-    uint32_t i, fns = 0u, shimmed = 0u;
-    uint64_t insns = 0u, total = g_cov_off[g_core->n_fns];
-    uint64_t total_steps = (g_main_ctx != NULL ? g_main_ctx->steps : 0ull) + (uint64_t)g_other_steps;
+    uint32_t i, fns = 0u, shimmed = 0u, running = 0u;
+    uint64_t insns = 0u, total = g_cov_off[g_core->n_fns], ended_steps, running_steps = 0u, workers_ended;
+    uint64_t main_steps = g_main_ctx != NULL ? g_main_ctx->steps : 0ull, total_steps;
     uint64_t total_transfers = g_thread_transfers + (uint64_t)g_other_transfers;
+    AcquireSRWLockShared(&g_workers_lock); /* a worker that ends meanwhile is counted once */
+    for (; running < g_nworkers; ++running) {
+        running_steps += g_workers[running]->steps;
+    }
+    ended_steps = (uint64_t)g_other_steps;
+    workers_ended = g_workers_ended;
+    ReleaseSRWLockShared(&g_workers_lock);
+    total_steps = main_steps + ended_steps + running_steps;
     for (i = 0u; i < g_core->n_fns; ++i) {
         fns += g_entered[i] != 0u;
     }
@@ -5262,6 +5354,9 @@ static void report(int stopped) {
         printf("\n");
     }
     printf("instructions executed:        %llu\n", (unsigned long long)total_steps);
+    printf("instructions by thread:       main %llu; %llu workers ended, %llu; %u workers running, %llu\n",
+           (unsigned long long)main_steps, (unsigned long long)workers_ended, (unsigned long long)ended_steps, running,
+           (unsigned long long)running_steps);
     if (g_started.QuadPart != 0) {
         LARGE_INTEGER now, freq;
         double seconds;
@@ -5277,6 +5372,7 @@ static void report(int stopped) {
     printf("static imports with a shim:   %u of %u\n", shimmed, g_static_imports);
     printf("frames presented:             %llu, %llu of them answered DXGI_STATUS_OCCLUDED (the window's content not "
            "visible)\n", (unsigned long long)g_present_count, (unsigned long long)g_present_occluded);
+    report_frame_times();
     printf("guest heap:                   %llu allocations, %llu bytes live\n", (unsigned long long)g_heap_allocs,
            (unsigned long long)g_heap_live);
     printf("guest virtual memory:         %llu MiB reserved, %llu MiB committed\n", (unsigned long long)(g_vm_reserved >> 8),

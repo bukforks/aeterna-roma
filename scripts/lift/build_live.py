@@ -22,6 +22,7 @@ Output in generated/lifted/live/ (git-ignored):
     live.exe                 port/lifted_live/live_main.c
     image.bin                the mapped image the runner loads
     last_run.txt             output of the last run, written as it comes (run_log.py)
+    line_times.tsv           each line of it with the milliseconds since the start (scripts/lift/fps_report.py)
     status.json              the last run's status: counts, REACHED lines, the log's and binaries' sha256, the command
                              (the committed port/lifted_live/status.json is written only with --record)
 
@@ -538,12 +539,14 @@ def stack_bytes_table() -> Path:
 
 
 def run_live(extra_args, lock_wait: float | None = None) -> tuple[int, str]:
-    """last_run.txt grows as live.exe prints (run_log.py) and is stdout then stderr once it ends. live.exe is passed
-    this launcher's right to take the foreground window, when it has one (run_log.allow_foreground)."""
+    """last_run.txt grows as live.exe prints (run_log.py) and is stdout then stderr once it ends; line_times.tsv
+    beside it has each line's time (fps_report.py). live.exe is passed this launcher's right to take the foreground
+    window, when it has one (run_log.allow_foreground)."""
     with live_lock.acquire("live.exe (build_live.py --run)", timeout=lock_wait):
         code, out, err = run_log.run([OUT / "live.exe", "--image", OUT / "image.bin", "--game-dir", IMAGE_PATH.parent,
                                       "--profile", OUT / "profile", *extra_args], OUT / "last_run.txt",
-                                     started=lambda proc: print(run_log.allow_foreground(proc.pid), flush=True))
+                                     started=lambda proc: print(run_log.allow_foreground(proc.pid), flush=True),
+                                     times=OUT / "line_times.tsv")
     return code, out + err
 
 
