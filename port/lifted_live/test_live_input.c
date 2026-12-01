@@ -262,8 +262,50 @@ static void test_front(void) {
     DestroyWindow(w);
 }
 
+/* live.exe --stop-after SPEC[+SECONDS] (inp_parse_stop_after). */
+static void test_stop_after(void) {
+    static const char *bad[] = {"", "1018583", "1018583f0", "0x1018583f", "1018583g", "1018583f+", "1018583f+86401",
+                                "1018583f+123456", "log:", "log:+15", "lo:TEXT+1", "+15"};
+    inp_stop_after s;
+    uint32_t i;
+    CHECK(inp_parse_stop_after("1018583f+10", &s) == NULL && !s.is_log && s.addr == 0x1018583fu && s.seconds == 10u);
+    CHECK(inp_parse_stop_after("1018583F", &s) == NULL && !s.is_log && s.addr == 0x1018583fu && s.seconds == 0u);
+    CHECK(inp_parse_stop_after("100edd70+86400", &s) == NULL && s.addr == 0x100edd70u && s.seconds == 86400u);
+    CHECK(inp_parse_stop_after("log:TIME TO FIRST FRAME+15", &s) == NULL && s.is_log
+          && strcmp(s.text, "TIME TO FIRST FRAME") == 0 && s.seconds == 15u && s.addr == 0u);
+    CHECK(inp_parse_stop_after("log:TIME TO FIRST FRAME", &s) == NULL && s.is_log
+          && strcmp(s.text, "TIME TO FIRST FRAME") == 0 && s.seconds == 0u);
+    CHECK(inp_parse_stop_after("log:a+b", &s) == NULL && strcmp(s.text, "a+b") == 0 && s.seconds == 0u);
+    CHECK(inp_parse_stop_after("log:x+1+2", &s) == NULL && strcmp(s.text, "x+1") == 0 && s.seconds == 2u);
+    CHECK(inp_parse_stop_after("log:+", &s) == NULL && strcmp(s.text, "+") == 0);
+    for (i = 0u; i < sizeof bad / sizeof bad[0]; ++i) {
+        const char *err = inp_parse_stop_after(bad[i], &s);
+        CHECK(err != NULL);
+        if (err == NULL) printf("  \"%s\" parsed\n", bad[i]);
+    }
+    CHECK(strstr(INP_STOP_USAGE, "--stop-after SPEC[+S]") != NULL);
+}
+
+/* inp_line_of: the line of a (multi-line) log text that holds the match. */
+static void test_line_of(void) {
+    static const char banner[] = "\n\n*******************************************\n***  TIME TO FIRST FRAME: 146seconds\n"
+                                 "*******************************************\n";
+    static const char one[] = "Done Finished VFS load_release", crlf[] = "a\r\nbXc\r\n", longer[] = "0123456789X";
+    char line[64];
+    inp_line_of(banner, strstr(banner, "TIME TO FIRST FRAME"), line, sizeof line);
+    CHECK(strcmp(line, "***  TIME TO FIRST FRAME: 146seconds") == 0);
+    inp_line_of(one, strstr(one, "VFS"), line, sizeof line);
+    CHECK(strcmp(line, "Done Finished VFS load_release") == 0);
+    inp_line_of(crlf, strstr(crlf, "X"), line, sizeof line);
+    CHECK(strcmp(line, "bXc") == 0);
+    inp_line_of(longer, strstr(longer, "X"), line, 6u);
+    CHECK(strcmp(line, "01234") == 0);
+}
+
 int main(void) {
     test_front();
+    test_stop_after();
+    test_line_of();
     test_parse();
     test_click();
     test_mouse();

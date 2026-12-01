@@ -280,6 +280,56 @@ static int inp_log(inp_state *s, const char *text, uint64_t cur) {
     return 1;
 }
 
+/* live.exe --stop-after SPEC[+SECONDS] (live_main.c): the run ends SECONDS (default 0, at most 86400) after the first
+ * execution of a probe address (SPEC: 8 hex digits) or the first line of the game's log that holds TEXT (SPEC:
+ * log:TEXT, 1 to 127 characters). SECONDS follows the last '+' when only digits follow it, so a TEXT that itself ends
+ * in + and digits needs an explicit +SECONDS after it. NULL, or what is wrong. */
+#define INP_STOP_USAGE \
+    "  --stop-after SPEC[+S]  end the run cleanly S seconds (default 0) after SPEC: a probe address (8 hex digits,\n" \
+    "                        one built into lifted.dll) is first executed, or (log:TEXT) the game first logs a line\n" \
+    "                        holding TEXT. Example: --stop-after \"log:TIME TO FIRST FRAME+15\"\n"
+
+typedef struct inp_stop_after {
+    int is_log;          /* log:TEXT; otherwise a guest address */
+    uint32_t addr;
+    char text[INP_TEXT];
+    uint32_t seconds;
+} inp_stop_after;
+
+static const char *inp_parse_stop_after(const char *spec, inp_stop_after *out) {
+    const char *plus = strrchr(spec, '+');
+    size_t n = strlen(spec);
+    memset(out, 0, sizeof *out);
+    if (plus != NULL && plus[1] != '\0' && strspn(plus + 1, "0123456789") == strlen(plus + 1)) {
+        if (strlen(plus + 1) > 5u || strtoul(plus + 1, NULL, 10) > 86400ul) return "SECONDS: at most 86400";
+        out->seconds = (uint32_t)strtoul(plus + 1, NULL, 10);
+        n = (size_t)(plus - spec);
+    }
+    if (n >= 4u && strncmp(spec, "log:", 4u) == 0) {
+        if (n == 4u || n - 4u >= INP_TEXT) return "log:TEXT needs a text of 1 to 127 characters";
+        out->is_log = 1;
+        memcpy(out->text, spec + 4, n - 4u);
+        out->text[n - 4u] = '\0';
+        return NULL;
+    }
+    if (n != 8u || strspn(spec, "0123456789abcdefABCDEF") < 8u) return "SPEC is a guest address (8 hex digits) or log:TEXT";
+    out->addr = (uint32_t)strtoul(spec, NULL, 16); /* stops at the '+' */
+    return NULL;
+}
+
+/* The line of a game log text that holds match (a pointer into text), into out (cut to cap - 1 characters). One
+ * OutputDebugString text can hold several lines: the game's first-frame banner is a row of asterisks, the
+ * "TIME TO FIRST FRAME" line and another row, after two newlines. */
+static void inp_line_of(const char *text, const char *match, char *out, size_t cap) {
+    const char *start = match;
+    size_t n;
+    while (start > text && start[-1] != '\n' && start[-1] != '\r') --start;
+    n = (size_t)(match - start) + strcspn(match, "\r\n");
+    if (n >= cap) n = cap - 1u;
+    memcpy(out, start, n);
+    out[n] = '\0';
+}
+
 /* The next scripted message due once cur frames have been presented, with its message in [wmin, wmax] (both 0:
  * any), as PeekMessageW gives it (hwnd and time left to the caller); origin is where the client area's top-left
  * corner is on the screen, client its size (what X,Y@WxH is scaled to). With remove it leaves the script, and the position, buttons, keys and motion it leaves

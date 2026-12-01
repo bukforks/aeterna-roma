@@ -2,11 +2,13 @@
  * live_main.c - live runner for the lifted engine code.
  *
  *   live.exe --image <image.bin> [--game-dir <dir>] [--max-insns <n>] [--max-frames <n>] [--max-seconds <s>]
- *            [--trace <n>] [--input <events>]  (scripted keyboard and mouse: live_input.c, INP_USAGE)
+ *            [--stop-after SPEC[+S]] [--trace <n>] [--input <events>]  (scripted keyboard and mouse: live_input.c)
  *
  * --max-frames and --max-seconds end the run cleanly at that many presented frames, or seconds after the DLL entry
  * call: every guest thread leaves at its next import call, the report (counts, imports called, probe hits) is printed
- * and the exit code is 0. The instruction budget (--max-insns, 0 for none) ends it with a STOP line and exit code 1.
+ * and the exit code is 0. --stop-after does the same S seconds after a probe address is first executed or the game
+ * first logs a line holding a text (INP_STOP_USAGE). The instruction budget (--max-insns, 0 for none) ends it with a
+ * STOP line and exit code 1.
  *
  * Loads the mapped game image into a flat 4 GiB guest address space, binds
  * every import slot to a host implementation (shim) where one exists, and
@@ -125,6 +127,12 @@ static volatile LONG g_d3d_fail_logged = 0;
 static HWND g_main_hwnd = NULL;
 #include "live_input.c"
 static inp_state g_inp; /* --input; read and changed under g_win_lock */
+/* --stop-after (live_input.c, inp_parse_stop_after): armed once, by the first hit of its probe or the first game log
+ * line holding its text; a host thread then ends the run its seconds later, as --max-seconds does. */
+static inp_stop_after g_stop_after;
+static int g_stop_after_on;
+static volatile LONG g_stop_after_armed, g_event_stop_hit;
+static char g_stop_after_what[192];
 
 typedef struct shot_req {
     uint64_t frame;
@@ -615,8 +623,57 @@ SHIM(SwitchToThread) { return (uint32_t)SwitchToThread(); }
 SHIM(EncodePointer) { return a[0]; }
 SHIM(DecodePointer) { return a[0]; }
 SHIM(SetUnhandledExceptionFilter) { uint32_t old = g_unhandled_filter; g_unhandled_filter = a[0]; return old; }
-/* A line of the game's log: the next --input on: entry waits for it. */
+/* --stop-after: a host thread (no guest context) that ends the run once its seconds have passed since it was armed,
+ * the way time_limit_thread does for --max-seconds. */
+static DWORD WINAPI stop_after_thread(LPVOID unused) {
+    (void)unused;
+    if (WaitForSingleObject(g_stop_event, g_stop_after.seconds * 1000u) == WAIT_TIMEOUT) {
+        _InterlockedExchange(&g_event_stop_hit, 1);
+        _InterlockedExchange(&g_stopping, 1);
+        SetEvent(g_stop_event);
+    }
+    return 0u;
+}
+
+/* Arms --stop-after once: what came ("guest address ..." or the log line) is kept for report(). Called on guest
+ * threads, so integer arithmetic only (the guest's MXCSR is live). */
+static void stop_after_arm(const char *kind, const char *what) {
+    LARGE_INTEGER now, freq;
+    uint64_t ms;
+    size_t n;
+    HANDLE t;
+    if (_InterlockedExchange(&g_stop_after_armed, 1) != 0) {
+        return;
+    }
+    while (*what == '\r' || *what == '\n' || *what == ' ') {
+        ++what;
+    }
+    n = strcspn(what, "\r\n");
+    snprintf(g_stop_after_what, sizeof g_stop_after_what, "%s%.*s%s", kind, (int)(n < 150u ? n : 150u), what,
+             kind[0] != '\0' && kind[strlen(kind) - 1u] == '"' ? "\"" : "");
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&freq);
+    ms = (uint64_t)(now.QuadPart - g_started.QuadPart) * 1000u / (uint64_t)freq.QuadPart;
+    printf("[stop-after] %s came at %llu.%03llu s, frame %llu: the run ends %u s later\n", g_stop_after_what,
+           (unsigned long long)(ms / 1000u), (unsigned long long)(ms % 1000u), (unsigned long long)g_present_count,
+           g_stop_after.seconds);
+    t = CreateThread(NULL, 0u, stop_after_thread, NULL, 0u, NULL);
+    if (t == NULL) {
+        stop("--stop-after: cannot start its thread (error %lu)", GetLastError());
+        return;
+    }
+    CloseHandle(t);
+}
+
+/* A line of the game's log: the next --input on: entry waits for it, and --stop-after log:TEXT. */
 static void input_log(const char *text) {
+    const char *hit;
+    if (g_stop_after_on && g_stop_after.is_log && g_stop_after_armed == 0
+        && (hit = strstr(text, g_stop_after.text)) != NULL) {
+        char line[160];
+        inp_line_of(text, hit, line, sizeof line); /* the text can hold several lines */
+        stop_after_arm("the log line \"", line);
+    }
     if ((uint32_t)g_inp.fired < g_inp.ntrig) {
         uint64_t cur = (uint64_t)g_present_count;
         int fired;
@@ -5138,6 +5195,11 @@ static void probe_first_hit(lift_ctx *c, uint32_t i) {
            (unsigned long long)(ms / 1000u), (unsigned long long)(ms % 1000u), GetCurrentThreadId(),
            c == g_main_ctx ? " (main)" : "");
     fflush(stdout);
+    if (g_stop_after_on && !g_stop_after.is_log && g_probe_addrs[i] == g_stop_after.addr) {
+        char what[32];
+        snprintf(what, sizeof what, "guest address %08x", g_probe_addrs[i]);
+        stop_after_arm("", what);
+    }
 }
 
 static void probes_init(void) {
@@ -5179,6 +5241,9 @@ static void report(int stopped) {
     } else if (g_time_limit_hit != 0 && g_stop[0] == '\0') {
         printf("REACHED: ran %llu s, %llu frames presented (stopped at --max-seconds %llu)\n",
                (unsigned long long)g_max_seconds, (unsigned long long)g_present_count, (unsigned long long)g_max_seconds);
+    } else if (g_event_stop_hit != 0 && g_stop[0] == '\0') {
+        printf("REACHED: stopped %u s after %s, %llu frames presented (--stop-after)\n", g_stop_after.seconds,
+               g_stop_after_what, (unsigned long long)g_present_count);
     } else if (stopped || g_stopping != 0) {
         const uint32_t *rr = g_stopping != 0 ? g_stop_r : g_c->r;
         uint32_t reip = g_stopping != 0 ? g_stop_eip : g_c->eip;
@@ -5338,6 +5403,13 @@ int main(int argc, char **argv) {
         } else if (strcmp(argv[i], "--max-seconds") == 0) {
             g_max_seconds = strtoull(argv[i + 1], NULL, 0);
             if (g_max_seconds > 86400ull) die("--max-seconds: at most 86400");
+        } else if (strcmp(argv[i], "--stop-after") == 0) {
+            const char *err = inp_parse_stop_after(argv[i + 1], &g_stop_after);
+            if (err != NULL) {
+                fprintf(stderr, "live: --stop-after \"%s\": %s\n%s", argv[i + 1], err, INP_STOP_USAGE);
+                exit(2);
+            }
+            g_stop_after_on = 1;
         } else if (strcmp(argv[i], "--screenshot") == 0) {
             GetFullPathNameA(argv[i + 1], sizeof g_screenshot_path, g_screenshot_path, NULL);
         } else if (strcmp(argv[i], "--screenshot-frame") == 0) {
@@ -5400,7 +5472,8 @@ int main(int argc, char **argv) {
     }
     if (image == NULL) {
         die("usage: live --image <image.bin> [--game-dir <dir>] [--max-insns <n>] [--max-frames <n>] [--max-seconds <s>]\n"
-            "            [--trace <n>] [--input <events>]\n"
+            "            [--stop-after SPEC[+S]] [--trace <n>] [--input <events>]\n"
+            INP_STOP_USAGE
             INP_USAGE);
     }
     if (GetFullPathNameA(g_game_dir, sizeof path, path, NULL) != 0u) {
@@ -5409,6 +5482,19 @@ int main(int argc, char **argv) {
 
     g_core = live_core_get();
     probes_init();
+    if (g_stop_after_on && !g_stop_after.is_log) {
+        uint32_t k;
+        for (k = 0u; k < g_probe_n && g_probe_addrs[k] != g_stop_after.addr; ++k) {
+        }
+        if (k == g_probe_n) {
+            fprintf(stderr, "live: --stop-after %08x: not a probe built into this lifted.dll; its probes:", g_stop_after.addr);
+            for (k = 0u; k < g_probe_n; ++k) {
+                fprintf(stderr, " %08x", g_probe_addrs[k]);
+            }
+            fprintf(stderr, "%s\n", g_probe_n == 0u ? " none" : "");
+            exit(2);
+        }
+    }
     g_main_ctx = g_c = lift_ctx_create();
     g_pt = g_c->pt;
     {
@@ -5495,5 +5581,6 @@ int main(int argc, char **argv) {
         record_end(0xffffffffu); /* --record-stop not reached */
     }
     report(stopped);
-    return (stopped || g_stopping != 0) && !((g_frame_limit_hit != 0 || g_time_limit_hit != 0) && g_stop[0] == '\0');
+    return (stopped || g_stopping != 0)
+           && !((g_frame_limit_hit != 0 || g_time_limit_hit != 0 || g_event_stop_hit != 0) && g_stop[0] == '\0');
 }

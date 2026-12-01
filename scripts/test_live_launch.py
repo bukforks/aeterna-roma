@@ -178,6 +178,28 @@ class RunnerOutputTest(unittest.TestCase):
         printed = [i for i in (main.find("printf("), main.find("puts("), main.find("fwrite(")) if i != -1]
         self.assertLess(call, min(printed))
 
+    def source(self) -> str:
+        return (ROOT / "port" / "lifted_live" / "live_main.c").read_text(encoding="utf-8", errors="replace")
+
+    def between(self, text: str, start: str, end: str) -> str:
+        return text[text.index(start):text.index(end, text.index(start))]
+
+    def test_stop_after_is_an_option_with_a_clean_end(self):
+        """--stop-after SPEC[+S] (live_input.c parses it; test_live_input.c tests the parser): armed by the probe hook
+        and by the game's log lines, ended by a host thread like --max-seconds, reported as REACHED, exit code 0."""
+        text = self.source()
+        self.assertIn('strcmp(argv[i], "--stop-after") == 0', text)
+        self.assertIn("inp_parse_stop_after(argv[i + 1], &g_stop_after)", text)
+        self.assertIn("stop_after_arm(", self.between(text, "static void probe_first_hit(", "static void probes_init("))
+        self.assertIn("stop_after_arm(", self.between(text, "static void input_log(", "SHIM(OutputDebugStringA)"))
+        thread = self.between(text, "static DWORD WINAPI stop_after_thread(", "static void stop_after_arm(")
+        self.assertIn("_InterlockedExchange(&g_event_stop_hit, 1);", thread)
+        self.assertIn("_InterlockedExchange(&g_stopping, 1);", thread)
+        self.assertIn('printf("REACHED: stopped %u s after %s, %llu frames presented (--stop-after)\\n"', text)
+        main = text[text.index("\nint main(int argc, char **argv) {"):]
+        self.assertIn("g_event_stop_hit != 0", main[main.rindex("return (stopped"):])
+        self.assertIn("INP_STOP_USAGE", self.between(main, 'die("usage: live', ");"))
+
 
 class LockWaitOptionTest(unittest.TestCase):
     """--lock-wait: build_live.py and gate.py hand the limit to the locks and exit 3 when it passes."""
