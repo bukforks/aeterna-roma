@@ -11,11 +11,12 @@ a difference in anything else shows once it moves a squad.
     python scripts/lift/battle_ticks.py run <label> [--mode MODE] [--mode-arg WORDS] [--ticks N] [--battle XML | --replay FILE]
                                          [--set NAME=VALUE ...] [--click F:X,Y] [--input EVENTS] [--screenshots F,F,...]
                                          [--stop-on-line REGEX ...] [--save-replay] [--native] [--max-frames N] [--limit S]
+                                         [--stop-after SPEC[+S]] [--last-frame] [--survey]
     python scripts/lift/battle_ticks.py compare <dir A> <dir B> [--record PATH]
     python scripts/lift/battle_ticks.py phases <dir>
 
 run: live.exe gives entry_point an empty command line, so the switches go in the run's fresh copy of the build's
-profile, as scripts\\user.script.txt (read after preferences.script.txt):
+profile (an empty one when the build has none yet), as scripts\\user.script.txt (read after preferences.script.txt):
     constant_random_seed true;              battle seed 0x6394 instead of timeGetTime() (0x10caec30); not in front_end
     ALWAYS_SAVE_BATTLE_REPLAY true;         with --save-replay: replays\\battle_live.replay, written as it plays
     DUMP_TICKLOGS N;                        with --ticks N
@@ -36,7 +37,12 @@ live.exe that Windows scales for DPI sees a smaller one, so F:1920,147@3840x2160
 as F:key:ESCAPE, mouse buttons, on:TEXT to wait for a log line). Frames are not ticks (host clocks pace the model),
 so two live runs with the same click can start the battle at different ticks; a replay is what repeats one battle
 exactly.
---screenshots F,F,... saves the frames presented as F to shots/frame_<F>.bmp.
+--screenshots F,F,... saves the frames presented as F to shots/frame_<F>.bmp; --last-frame the frame presented as
+the run is made to end (--stop-after, the stop file, --limit) to shots/last_frame.bmp. --stop-after SPEC[+S] is
+live.exe's: the run ends S seconds after a probe built into lifted.dll is first executed, or after the game first logs
+a line holding log:TEXT. --survey is live.exe's with build_live.py's table: an import without a shim returns 0 and the
+run goes on; summary.json's "survey" lists them in first-call order, and such a run is never clean (what follows the
+first of them did not happen in the real program).
 The run ends as the game ends it (its own quit: live.exe reports entry_point returned, or the guest's ExitProcess),
 or cleanly from outside: once tick N-1 is logged or a line of live.exe's output matches a --stop-on-line expression,
 the driver creates the stop file live.exe was given (--stop-file), and live.exe prints its report and exits within a
@@ -122,6 +128,7 @@ BATTLE_MODES = ("battle", "battle_logger", "replay", "benchmark")  # they start 
 DEFAULT_BATTLE = "script\\py_pydna\\py_battle.xml"
 REPLAY_NAME = "det_input"  # --replay FILE is copied to replays\det_input.replay
 STOP_FILE = "stop.request"  # in the run's folder: live.exe --stop-file
+LAST_FRAME = "last_frame.bmp"  # in shots/: live.exe --last-frame, the frame presented as the run is made to end
 STOP_GRACE = 60.0  # seconds live.exe has to end once the stop file is there
 KILL_GRACE = 120.0  # seconds past --limit before the driver kills live.exe (live.exe's --max-seconds ends it first)
 SWITCH_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -298,7 +305,10 @@ def run(args: argparse.Namespace) -> int:
     shutil.rmtree(run_dir, ignore_errors=True)
     run_dir.mkdir(parents=True)
     profile = run_dir / "profile"
-    shutil.copytree(LIVE / "profile", profile)
+    if (LIVE / "profile").is_dir():
+        shutil.copytree(LIVE / "profile", profile)
+    else:  # a lane seeded by robocopy /XD profile (docs/parallel_lanes.md step 3) has none until build_live.py --run
+        profile.mkdir()
     rome2 = profile / "The Creative Assembly" / "Rome2"
     prefs = rome2 / "scripts" / "preferences.script.txt"
     prefs_at_start = f"sha256 {sha256(prefs)} (from {LIVE / 'profile'})" if prefs.is_file() else "none"
@@ -325,9 +335,16 @@ def run(args: argparse.Namespace) -> int:
     if events:
         cmd += ["--input", ";".join(events)]
     shots = screenshot_paths(args.screenshots, run_dir / "shots")
-    if shots:
+    if shots or args.last_frame:
         (run_dir / "shots").mkdir()
+    if shots:
         cmd += ["--screenshots", ";".join(f"{f}:{p}" for f, p in shots.items())]
+    if args.last_frame:
+        cmd += ["--last-frame", str(run_dir / "shots" / LAST_FRAME)]
+    if args.stop_after:
+        cmd += ["--stop-after", args.stop_after]
+    if args.survey:
+        cmd += ["--survey", str(survey_table())]
     env = dict(os.environ, LIVE_NATIVE="1" if args.native else "0")
     print(run_log.launcher_line(LIVE / "live.exe", env))
     slot = live_lock.acquire(f"live.exe (battle_ticks.py run {args.label})")  # released after the run, or at exit
@@ -366,6 +383,12 @@ def run(args: argparse.Namespace) -> int:
         print(f"  DISPLAY MODE CHANGED: {summary['display_mode_changed']}")
     print(f"  {run_dir}")
     return 0 if summary["clean"] else 1
+
+
+def survey_table() -> Path:
+    """--survey: build_live.py's table of the stdcall argument bytes of Win32 functions (made once, from the SDK)."""
+    import build_live  # noqa: PLC0415 (the compiler's environment, only for a survey)
+    return build_live.stack_bytes_table()
 
 
 def screenshot_paths(frames: str | None, folder: Path) -> dict[int, Path]:
@@ -482,6 +505,9 @@ def log_parts(log: Path) -> tuple[str, str]:
 # it on the same line (the front-end run of 2026-12-01 02:09: "...79271ms total, 0MREACHED: guest address 11056dba,
 # first at 134.006 s, ..."). Guest text holding "STOP: " would be read as a STOP, which makes a run not clean.
 RUNNER_LINE = re.compile(r"REACHED: |STOP: |\[(?:exit|launcher|module|wm|quit)\] |display mode: ")
+# live.exe --survey's report: the imports without a shim that returned 0, in first-call order ("  DLL!name xN" rows).
+SURVEY = re.compile(r"SURVEY RUN, NOT EXECUTION: [^\n]*\n((?:  \S+![^\n]* x\d+\r?\n)*)")
+LAST_FRAME_SAVED = re.compile(rf"REACHED: saved screenshot [^\n]*?{re.escape(LAST_FRAME)}[ ]\(\d+x\d+ fmt=\d+\) at frame \d+")
 PROBE_FIRST = re.compile(r"^REACHED: guest address ([0-9a-f]{8}), first at (\d+\.\d+) s")
 PROBE_HITS = re.compile(r"probe hits:[ \t]+(.*)$", re.M)  # the report's counts: "probe hits: 1018583f=2 101857d0=0 ..."
 PROBE_COUNT = re.compile(r"\b([0-9a-f]{8})=(-?\d+)")
@@ -524,7 +550,9 @@ def summarize(result: dict, run_dir: Path, *, mode: str, switch_lines: list[str]
     n = len(list(ticks.glob("sync_logger_tick_*.txt"))) if ticks.is_dir() else 0
     desync = (ticks / DESYNC).is_file()
     guest_exit = next((int(m.group(1)) for m in map(GUEST_EXIT.match, end) if m), None)
-    clean = (not stop and result["killed"] is None and not display_change and not desync
+    surveyed = SURVEY.search(text)
+    survey = [row.strip() for row in surveyed.group(1).splitlines() if row.strip()] if surveyed else []
+    clean = (not stop and result["killed"] is None and not display_change and not desync and not surveyed
              and result["exit_code"] in ({0} if guest_exit is None else {guest_exit}))
     hits = PROBE_HITS.search(text)
     frames = FRAMES.search(text)
@@ -541,7 +569,9 @@ def summarize(result: dict, run_dir: Path, *, mode: str, switch_lines: list[str]
             "display_mode_changed": display_change, "tick_logs": n, "desync": desync,
             "phases": [{"tick": t, "value": f"{v:X}", "name": PHASES[v][0] if v in PHASES else None} for t, v in phases_of(load(ticks))],
             "profile_written": None if profile_before is None else profile_written(profile_before, run_dir / "profile"),
-            "screenshots": {str(f): str(p) for f, p in shots.items() if p.is_file()}}
+            "screenshots": {str(f): str(p) for f, p in shots.items() if p.is_file()},
+            "last_frame": next((m.group(0) for m in [LAST_FRAME_SAVED.search(text)] if m), None),
+            "survey": survey}
 
 
 def load(d: Path) -> dict[int, tuple[str, int, list]]:
@@ -688,6 +718,12 @@ def main() -> int:
     r.add_argument("--click", help="F:X,Y  click at presented frame F, client position X,Y (or X,Y@WxH)")
     r.add_argument("--input", help="more live.exe --input events, after the click (live.exe's usage text)")
     r.add_argument("--screenshots", metavar="F,F,...", help="save the frames presented as F to shots/frame_<F>.bmp")
+    r.add_argument("--last-frame", action="store_true", help=f"live.exe --last-frame shots/{LAST_FRAME}: the frame "
+                   "presented as --stop-after, the stop file or --limit ends the run")
+    r.add_argument("--stop-after", metavar="SPEC[+S]", help="live.exe --stop-after: end S seconds after a probe built "
+                   "into lifted.dll is first executed, or after the game first logs a line holding log:TEXT")
+    r.add_argument("--survey", action="store_true", help="live.exe --survey: an import without a shim returns 0 and the "
+                   "run goes on (a SURVEY RUN line lists them; what follows the first is not real execution)")
     r.add_argument("--stop-on-line", action="append", metavar="REGEX", help="stop the run cleanly at a matching output line (repeatable)")
     r.add_argument("--save-replay", action="store_true")
     r.add_argument("--native", action="store_true", help="LIVE_NATIVE=1: the native stand-ins of port/native/")

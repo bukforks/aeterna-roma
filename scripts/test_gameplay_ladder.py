@@ -121,6 +121,14 @@ class RuleTests(unittest.TestCase):
         self.assertNotIn("campaign", gameplay_ladder.assess([self.log("c.txt", hit(0x106C3A92) + hit(0x106BA23E))]),
                          "the first tick before the world")
 
+    def test_a_survey_that_called_an_import_without_a_shim_is_no_evidence(self) -> None:
+        """live.exe --survey's report (live_main.c report) after an import without a shim returned 0: no rung."""
+        text = hit(0x106BC09B) + hit(0x106C3A92)
+        surveyed = text + ("SURVEY RUN, NOT EXECUTION: 3 calls to 1 imports without a shim returned 0. In first-call order:\n"
+                           "  KERNEL32.dll!GetFileTime x3\n")
+        self.assertEqual(sorted(gameplay_ladder.assess([self.log("a.txt", text)])), ["campaign"], "a survey that called none")
+        self.assertEqual(gameplay_ladder.assess([self.log("b.txt", surveyed)]), {})
+
     def test_the_save_needs_its_file(self) -> None:
         log = self.log("s/run.txt", hit(0x107E6DA0))
         self.assertNotIn("save", gameplay_ladder.assess([log]), "no run record")

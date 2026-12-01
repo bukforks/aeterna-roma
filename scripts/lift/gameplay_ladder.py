@@ -10,7 +10,8 @@ original; this one counts what a lifted run has done, compared with nothing. A r
 (build_live.py --run's last_run.txt, battle_ticks.py run's run.txt); its run record is the status.json (build_live.py)
 or summary.json (battle_ticks.py run) beside it whose log_sha256 is the log's. A rung is REACHED by a log that has a
 line for each of its rule's lines, in that order (each line a regular expression; | separates alternatives), has no
-line matching one of its absent lines, and whose run record satisfies its run conditions:
+line matching one of its absent lines nor live.exe --survey's "SURVEY RUN, NOT EXECUTION" report (an import without a
+shim returned 0 there), and whose run record satisfies its run conditions:
     mode=M           the run's start-up mode was M (summary.json "mode")
     wrote=FOLDER     the game wrote a non-empty file into a folder named FOLDER of the run's profile
                      (summary.json "profile_written")
@@ -63,6 +64,9 @@ def probe(*addrs: int) -> str:
 
 
 STOP = r"STOP: "  # live.exe's STOP line (port/lifted_live/live_main.c report)
+# live.exe --survey's report when an import without a shim was called and returned 0: what followed did not happen in
+# the real program, so such a log is evidence for no rung (a survey run that called none is a real run).
+NOT_EXECUTION = r"SURVEY RUN, NOT EXECUTION: "
 # live.exe's lines for the game's PostQuitMessage, entry_point's return 0 (a nonzero one asks Rome2.exe to start the
 # game again: [launcher] line), the DLL's DLL_PROCESS_DETACH and the end of the process with code 0, in that order
 # (port/lifted_live/live_main.c: launcher_end, process_exit).
@@ -184,7 +188,7 @@ def build_of(run: dict | None, root: Path | None = None) -> dict | None:
 
 
 def reached_by(text: str, run: dict | None, rule, absent, conditions) -> list[str] | None:
-    lines = evidence(text, tuple(rule), tuple(absent))
+    lines = evidence(text, tuple(rule), tuple(absent) + (NOT_EXECUTION,))
     extra = run_lines(run, tuple(conditions)) if lines is not None else None
     return None if extra is None else lines + extra
 

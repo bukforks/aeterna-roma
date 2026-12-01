@@ -326,6 +326,18 @@ class SummaryTests(unittest.TestCase):
         self.assertTrue(self.summary(out, code=3)["clean"])
         self.assertFalse(self.summary(out, code=1)["clean"])
 
+    def test_the_survey_and_the_last_frame(self) -> None:
+        """live.exe --survey's report (its imports in first-call order) makes a run not clean; --last-frame's screenshot
+        line is kept. A survey run that called no import without a shim prints no report and stays clean."""
+        survey = ("SURVEY RUN, NOT EXECUTION: 4 calls to 2 imports without a shim returned 0. In first-call order:\n"
+                  "  KERNEL32.dll!GetFileTime x3\n  WS2_32.dll!WSAIoctl x1\nimports called: Sleep=4\n")
+        s = self.summary(survey)
+        self.assertEqual((s["survey"], s["clean"]), (["KERNEL32.dll!GetFileTime x3", "WS2_32.dll!WSAIoctl x1"], False))
+        shot = "REACHED: saved screenshot X:\\a b\\shots\\last_frame.bmp (3840x2160 fmt=28) at frame 548\n"
+        s = self.summary(shot)
+        self.assertEqual((s["survey"], s["clean"], s["last_frame"]), ([], True, shot.rstrip("\n")))
+        self.assertIsNone(self.summary("REACHED: saved screenshot X:\\shots\\frame_300.bmp (3840x2160 fmt=28) at frame 300\n")["last_frame"])
+
     def test_what_is_not_clean(self) -> None:
         self.assertFalse(self.summary("STOP: unimplemented import\n")["clean"])
         glued = self.summary("Opening database: Done (10ms delta, 0MSTOP: unimplemented import\n")
