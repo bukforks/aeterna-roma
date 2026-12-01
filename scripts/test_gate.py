@@ -192,6 +192,21 @@ class RunStepTest(GateTest):
         self.assertEqual(built, [((gate.ROOT, records), {"startup": self.live / "verify_init.json", "entry": self.live / "verify_entry.json"})])
         self.assertEqual(written, [["--records", str(records)]])
 
+    def test_without_records_the_default_folder_is_used_and_named(self):
+        """milestones.default_records: this checkout's d3d_watch when it holds a record of the original, else the
+        canonical folder; the run step's report names the one used."""
+        canonical, built = self.tmp / "canonical", []
+
+        def build(*args, **kw):
+            built.append(args)
+            return ladder()
+        with mock.patch.object(gate.milestones, "default_records", lambda root: canonical):
+            with mock.patch.object(gate, "command", self.run_command()), mock.patch.object(gate.milestones, "build", build), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                ok, text = gate.step_run(False)
+        self.assertEqual(built, [(gate.ROOT, canonical)])
+        self.assertIn(f"watched records: {canonical}", text)
+
 
 class EntryStepTest(GateTest):
     def test_the_entry_comparison_just_made_is_the_one_checked(self):

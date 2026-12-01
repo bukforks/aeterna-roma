@@ -7,8 +7,9 @@
                                            entry_point comparisons (port/lifted_live/verify_init.json, verify_entry.json)
     python scripts/lift/gate.py --lock-wait S   wait at most S seconds for this checkout's lock and for the live-run
                                            slot; exit code 3 when one is not free by then
-    python scripts/lift/gate.py --records <dir>   compare the run's rungs by the watched records in <dir>
-                                           (default generated/lifted/d3d_watch; docs/lifted_tier.md names the shared folder)
+    python scripts/lift/gate.py --records <dir>   compare the run's rungs by the watched records in <dir> (default
+                                           milestones.default_records: generated/lifted/d3d_watch when it holds a record
+                                           of the original game, else the canonical X:\\Sandbox\\aeterna-k\\records)
 
 Steps, cheapest first; a failed step does not keep the later ones from running, and the exit code is 1 when any
 failed:
@@ -62,7 +63,7 @@ failed:
               ladder is no longer reached or compared, and when the run changed the desktop's display mode
               (status.json display_mode_changed: live.exe's report or build_live.py's readings before and after);
               it shows the client area, the compatibility layer and the display mode the run had, since the click
-              is given for a 3840x2160 client area and scaled to the real one.
+              is given for a 3840x2160 client area and scaled to the real one, and the watched records' folder.
     display   the desktop's display mode when the gate began and when it ended (run_log.desktop_modes); fails when
               they differ: no step may change it
 
@@ -260,7 +261,8 @@ def record_status() -> str:
     return f"recorded: {milestones.LADDER.name}, {RECORDED_STATUS.name}"
 
 
-def step_run(record: bool, records: Path = milestones.RECORDS) -> tuple[bool, str]:
+def step_run(record: bool, records: Path | None = None) -> tuple[bool, str]:
+    records = milestones.default_records(ROOT) if records is None else records
     with live_lock.acquire("gate.py run", timeout=LOCK_WAIT[0]):
         STATUS.unlink(missing_ok=True)  # an earlier run's is not this one's (gone only once this one has the slot)
         _, text = command(str(LIFT / "build_live.py"), "--run", "--run-only", "--", *milestones.LADDER_RUN_ARGS)
@@ -272,7 +274,7 @@ def step_run(record: bool, records: Path = milestones.RECORDS) -> tuple[bool, st
     report = [f"stopped at: {after['run']['stopped_at']}", f"reached: {', '.join(r['title'] for r in after['rungs'] if r['reached']) or 'nothing'}",
               f"compared: {', '.join(r['title'] for r in after['rungs'] if r['compared']) or 'nothing'}",
               f"client area {status.get('client_area') or 'not known'}, compatibility layer {status.get('compat_layer') or 'not known'}; "
-              f"live.exe {subprocess.list2cmdline(milestones.LADDER_RUN_ARGS)}"]
+              f"live.exe {subprocess.list2cmdline(milestones.LADDER_RUN_ARGS)}", f"watched records: {records}"]
     report += re.findall(r"^(?:REACHED: guest address .*|REACHED: stopped .*|REACHED: ran .*|window: .*)$", log, re.M)
     report += [f"new: {', '.join(gained)}" + ("" if record else " (not recorded: run with --record)")] if gained else []
     report += [f"LOST: {', '.join(lost)}"] if lost else []
@@ -302,8 +304,9 @@ def main(argv=None) -> int:
     ap.add_argument("--record", action="store_true", help="write the milestone ladder the run gives")
     ap.add_argument("--lock-wait", type=float, default=None, metavar="SECONDS",
                     help="wait at most this long for this checkout's lock and for a live-run slot (exit 3 after)")
-    ap.add_argument("--records", type=Path, default=milestones.RECORDS,
-                    help="folder of the watched records the run's rungs are compared by (milestones.py --records)")
+    ap.add_argument("--records", type=Path, default=None,
+                    help="folder of the watched records the run's rungs are compared by (milestones.py --records; "
+                         "default: milestones.default_records)")
     args = ap.parse_args(argv)
     LOCK_WAIT[0] = args.lock_wait
     try:
@@ -326,7 +329,7 @@ def run_steps(args) -> int:
              ("openssl", step_openssl, "--quick" if args.quick else "" if IMAGE_PATH.exists() else "no game image in this checkout"),
              ("build", step_build, why), ("start-up", lambda: step_startup(args.record), why),
              ("entry", lambda: step_entry(args.record), why), ("eh", step_eh, why), ("re-entry", step_reentry, why),
-             ("run", lambda: step_run(args.record, args.records.resolve()), why)]
+             ("run", lambda: step_run(args.record, args.records.resolve() if args.records else None), why)]
     display_at_start = run_log.desktop_modes()
     steps.append(("display", lambda: display_check(display_at_start), ""))
     failed = []

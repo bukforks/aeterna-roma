@@ -20,8 +20,9 @@ what the rung's rule below names: a line the runner prints, a line the game prin
 
 DLL init is checked by compare_orig.py's record of start-up. The three Direct3D rungs (adapter enumeration, device,
 first Present) are checked by two records of DXGI calls and Direct3D 11 resources watched from outside, in the form
-scripts/lift/watch_d3d.py writes: original.txt of the original game and lifted.txt of the lifted run, in
-generated/lifted/d3d_watch/ of this checkout or the folder --records names. Each rung takes the lines of both records
+scripts/lift/watch_d3d.py writes: original.txt of the original game and lifted.txt of the lifted run, in the folder
+--records names, by default generated/lifted/d3d_watch/ of the checkout when it holds a record of the original game,
+else the canonical records folder X:\\Sandbox\\aeterna-k\\records (default_records). Each rung takes the lines of both records
 up to its marker line and compare_d3d.py compares them thread by thread. Without both records, without the marker in
 both, or (adapter enumeration) without an adapter before the device in both, the rung is not compared and says why.
 The VFS, window and menu rungs are checked by scripts/lift/compare_rungs.py, on records in the same folder: the game's
@@ -85,6 +86,7 @@ import compare_rungs
 import live_probes
 import provenance
 import run_archive
+import run_original
 
 ROOT = Path(__file__).resolve().parents[2]
 BATTLE_CONFLICT = 0x1018583F  # the battle rung's probe (module text); port/lifted_live/probes.tsv lists it
@@ -118,6 +120,9 @@ AFTER = re.compile(r"(?m)^\| Lifted C differential tests \|.*$")  # the row goes
 
 # The two watched records the Direct3D rungs are compared by (<records>/<name>.txt), and what records them.
 RECORDS = ROOT / "generated" / "lifted" / "d3d_watch"
+# The records folder outside the repository that every checkout reads (run_original.py's STATE): the original game's
+# records are kept there, so a lane or the integration checkout finds them without a copy (default_records).
+CANONICAL_RECORDS = run_original.STATE
 WATCHED = (("original", "the original game"), ("lifted", "the lifted run"))
 WATCH = "python scripts/lift/watch_game.py"
 
@@ -295,9 +300,20 @@ def d3d_check(records: Path, marker: str, through: bool, live: Path | None = Non
                           f"then original: {call(x)} | lifted: {call(y)}") + note
 
 
-def build(root: Path, records: Path = RECORDS, startup: Path | None = None, entry: Path | None = None) -> dict:
-    """The ladder <root>'s last run gives; startup, entry: the start-up and entry_point comparisons to read
-    (startup_check, entry_check)."""
+def default_records(root: Path = ROOT) -> Path:
+    """The folder of watched records a ladder of <root> is compared by when none is named: <root>'s
+    generated/lifted/d3d_watch when it holds a record of the original game (an original_* record of provenance.RECORD),
+    else CANONICAL_RECORDS."""
+    here = root / "generated" / "lifted" / "d3d_watch"
+    if any((here / name.format(role="original")).is_file() for name in provenance.RECORD.values()):
+        return here
+    return CANONICAL_RECORDS
+
+
+def build(root: Path, records: Path | None = None, startup: Path | None = None, entry: Path | None = None) -> dict:
+    """The ladder <root>'s last run gives; records: the watched records' folder (default_records(root) when None);
+    startup, entry: the start-up and entry_point comparisons to read (startup_check, entry_check)."""
+    records = default_records(root) if records is None else records
     live = root / "generated" / "lifted" / "live"  # the build the lifted records must be of
     log_path = live / "last_run.txt"
     log = log_path.read_text(encoding="utf-8", errors="replace")
@@ -390,7 +406,9 @@ def row(ladder: dict) -> str:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--root", type=Path, default=ROOT, help="checkout whose last run and start-up comparison are read")
-    ap.add_argument("--records", type=Path, default=RECORDS, help="folder of the watched records original.txt and lifted.txt")
+    ap.add_argument("--records", type=Path, default=None,
+                    help="folder of the watched records original.txt and lifted.txt (default: the checkout's "
+                         f"generated/lifted/d3d_watch when it holds a record of the original, else {CANONICAL_RECORDS})")
     ap.add_argument("--check", action="store_true", help="only check that the README row is the ladder's")
     ap.add_argument("--allow-loss", "--allow-regress", dest="allow_loss", action="store_true",
                     help="write the ladder even when it loses a rung the committed one has reached or compared")

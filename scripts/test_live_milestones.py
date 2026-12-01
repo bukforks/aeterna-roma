@@ -163,6 +163,46 @@ class LadderTests(unittest.TestCase):
         self.assertGreater(int(args[args.index("--max-seconds") + 1]), 360)  # the recorded probe came at 359.8 s
 
 
+class DefaultRecordsTests(unittest.TestCase):
+    """The watched records a ladder is compared by when no folder is named: the checkout's generated/lifted/d3d_watch
+    when it holds a record of the original game, else the canonical folder every checkout reads (run_original.STATE),
+    so a lane or the integration checkout finds the original's records without a copy."""
+
+    def test_the_canonical_folder_is_run_original_s(self) -> None:
+        import run_original
+        self.assertEqual(milestones.CANONICAL_RECORDS, run_original.STATE)
+        self.assertEqual(milestones.CANONICAL_RECORDS, Path(r"X:\Sandbox\aeterna-k\records"))
+
+    def test_the_checkout_s_folder_only_with_a_record_of_the_original(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        here = root / "generated" / "lifted" / "d3d_watch"
+        self.assertEqual(milestones.default_records(root), milestones.CANONICAL_RECORDS)  # no folder
+        here.mkdir(parents=True)
+        for name in ("lifted.txt", "lifted_log.txt", "original_20261128_230604.etl", "monitor.log"):  # the main checkout's kind
+            (here / name).write_text("x", encoding="utf-8")
+        self.assertEqual(milestones.default_records(root), milestones.CANONICAL_RECORDS)
+        for name in provenance.RECORD.values():
+            record = here / name.format(role="original")
+            record.write_text("x", encoding="utf-8")
+            self.assertEqual(milestones.default_records(root), here, record.name)
+            record.unlink()
+
+    def test_build_and_main_use_it_when_no_folder_is_named(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        live = root / "generated" / "lifted" / "live"
+        live.mkdir(parents=True)
+        (live / "last_run.txt").write_text(LOG, encoding="utf-8", newline="\n")
+        asked = []
+
+        def default_records(where: Path) -> Path:
+            asked.append(where)
+            return root
+        with mock.patch.object(milestones, "default_records", default_records):
+            vfs = {r["id"]: r for r in milestones.build(root)["rungs"]}["vfs"]
+        self.assertEqual(asked, [root])
+        self.assertIn("original_mods.log.txt", vfs["comparison"])  # looked for in the folder default_records gave
+
+
 class BuildTests(unittest.TestCase):
     """The ladder milestones.build gives for a run log and two watched records."""
 
