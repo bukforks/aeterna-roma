@@ -192,6 +192,8 @@ reproducible against the pinned artifacts in `port/` and `generated/canonical/`.
 | Ghidra | **12.1.3** | 12.1.3 | Vendored in-tree at `ghidra_12.1.3_PUBLIC/`. Do not mix with a system Ghidra; the export scripts depend on this layout. |
 | JDK | **Eclipse Adoptium OpenJDK 25 LTS** | 25.0.4.1+101 | `C:\Program Files\Eclipse Adoptium\jdk-25.0.4.101-hotspot`. Ghidra 12.1.3 requires a JDK ≥ 21. |
 | Python | **3.15** | 3.15.0 (`C:\Python315`) | Automation, static gates, provenance tests. CI also runs 3.14. |
+| capstone (Python package) | the version `port/lifted/manifest.json` records: **5.0.7**, as `capstone.__version__` reports it | pip `capstone` 5.0.9, whose module reports 5.0.7 | The x86 decoder of the lifted tier (`scripts/lift/`) and of `scripts/build_whole_binary_contracts.py`. `build_live.py` keeps the version in `core/.lift_stamp` and lifts again when it changes. CI does not install it. |
+| pefile (Python package) | not pinned | 2024.8.26 | Only `scripts/lift/check_openssl_shims.py`, the gate's `openssl` step. CI does not install it. |
 | MSVC | **Visual Studio Build Tools 2026** | 18.10.12224.181 | x64-only. MSVC toolset 14.51.36231. `/Brepro` + `/WX` builds are hash-locked, so the exact toolset version affects committed hashes. |
 | Windows SDK | **10.0.26100.0** | 10.0.26100.0 | Provides the Win32 headers the port targets use. |
 | CMake | **4.3.1** | 4.3.1-msvc1 (VS-bundled) | The build scripts resolve CMake from the VS install, *not* from `PATH`. |
@@ -201,13 +203,20 @@ reproducible against the pinned artifacts in `port/` and `generated/canonical/`.
 
 Project dir: `X:/decompilation`; Ghidra project: `workspace/TW2`.
 
-There are **no third-party Python or Node dependencies**, so there is no
-`requirements.txt` or `package.json`. Every module under `scripts/` uses only
-the standard library plus sibling scripts. PE parsing in `scripts/pe_info.py`
-is hand-rolled on `struct` on purpose: the export contract depends on exact
-byte offsets. If a third-party import is ever added, pin its exact version,
-because several static gates assert on generated output byte-for-byte. Node
-24 is installed only to host the global `rea` npm shim.
+The Python tools use the standard library and sibling scripts, except the
+lifted tier, which needs the two packages in the table. The lifter
+(`scripts/lift/lifter.py`, `driver.py`, `ops/`) and the tools built on it
+(`build_live.py`, `compare_orig.py`, `live_verify.py`, `profile_live.py` and
+others in `scripts/lift/`) import `capstone` when they load, and
+`curl_api_sites.py` and `scripts/build_whole_binary_contracts.py` when they
+run, so `build_live.py` and the full `gate.py` below fail without it;
+`check_openssl_shims.py` also imports `pefile`. There is no
+`requirements.txt`. The public tests (`run_public_tests.py`) and
+`gate.py --quick` run without either package, as CI runs them: the tests that
+need capstone are skipped and say so (89 in each Python job of Tests run
+46294443387). PE parsing in `scripts/pe_info.py` is hand-rolled on `struct` on
+purpose: the export contract depends on exact byte offsets. Node 24 is
+installed only to host the global `rea` npm shim; there is no `package.json`.
 
 `scripts/build_compile_island.bat` and `scripts/test_compile.bat` call bare
 `python`. If `where python` lists `C:\Python314\` first, the shell inherited a

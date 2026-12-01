@@ -12,6 +12,9 @@ It uses GitHub-hosted Windows Server 2025 / Visual Studio 2026 runners.
   report those skips explicitly. Original-byte `*_provenance` modules, the
   original-image return-domain module, and evidence-gate-v2 tests that read
   local canonical decompilations are identified as local-only by the runner.
+  The workflow installs no Python package, so the tests that need `capstone`
+  (the lifted tier's, see the README toolchain table) are skipped and say so:
+  89 in each Python job of run 46294443387.
 - The standalone `tests/native` CMake project compiles the ported runtime and
   recovered types, then runs their CTest suites and the terminal scenario
   driver. Both optimized profiles use `/W4 /WX`; assertions remain enabled.
@@ -23,8 +26,8 @@ It uses GitHub-hosted Windows Server 2025 / Visual Studio 2026 runners.
   later steps through `GITHUB_ENV`. It replaced `ilammy/msvc-dev-cmd`,
   which is built for Node.js 20 only.
 - The live-tier job runs `python scripts/lift/gate.py --quick`. It needs no
-  game files, and it never builds `lifted.dll` or `live.exe`, so it proves
-  nothing about the lifted game's own run. Its steps (`scripts/lift/gate.py`
+  game files and no Python package, and it never builds `lifted.dll` or
+  `live.exe`, so it proves nothing about the lifted game's own run. Its steps (`scripts/lift/gate.py`
   lists them, and `scripts/test_gate.py` requires each name here):
   - `ledger`: the lifted-tier ledgers and the milestone ladder agree with the
     README rows and with the files they test, and `build_live.py` refuses an
