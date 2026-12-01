@@ -7,7 +7,8 @@ a gained one, and writes the ladder and the run's status only under --record and
 step checks the result compare_orig.py --entry has just written. The self-test steps pass on the runner's own lines
 only. A failed build fails the steps after it without running them; --quick and a checkout without the built tier
 skip them visibly. A run that changed the desktop's display mode fails the run step and is not recorded, and a mode that
-differs at the gate's end from its start fails the gate's last step.
+differs at the gate's end from its start fails the gate's last step. Under GITHUB_ACTIONS a NOT CHECKED line becomes a
+warning annotation, and docs/continuous_integration.md names every step.
 """
 from __future__ import annotations
 
@@ -16,6 +17,8 @@ import copy
 import hashlib
 import io
 import json
+import os
+import re
 import shutil
 import sys
 import tempfile
@@ -284,7 +287,8 @@ class SelfTestStepTest(GateTest):
 class StepsTest(GateTest):
     """run_steps: the order, the build before any slot, and what is skipped."""
 
-    def steps(self, *argv: str, build_ok: bool = True, image: bool = True) -> tuple[int, str]:
+    def steps(self, *argv: str, build_ok: bool = True, image: bool = True, said: dict | None = None) -> tuple[int, str]:
+        """said: the text a quiet step returns, by step function name (default "fine")."""
         image_path = self.tmp / "empire.retail.dll"
         if image:
             image_path.write_bytes(b"MZ")
@@ -298,7 +302,7 @@ class StepsTest(GateTest):
                 return build_ok, "atomic scan 0.0s, extra 5.9s, compile 0.0s, link 14.7s, total 21.9s" if build_ok else "link failed"
             return inner(*args)
         printed = io.StringIO()
-        quiet = {name: mock.patch.object(gate, name, lambda *a: (True, "fine")) for name in
+        quiet = {name: mock.patch.object(gate, name, lambda *a, t=(said or {}).get(name, "fine"): (True, t)) for name in
                  ("step_ledger", "step_bridge", "step_input", "step_fast_rt", "step_native", "step_sync", "step_audio", "step_openssl")}
         with mock.patch.object(gate, "IMAGE_PATH", image_path), mock.patch.object(gate, "command", command), \
                 mock.patch.object(gate, "selftest", lambda name, *a: (self.events.append(f"selftest {name}"),
@@ -352,6 +356,50 @@ class StepsTest(GateTest):
             for name in ("build", *gate.NEEDS_BUILD):
                 self.assertIn(f"SKIPPED  {name}: {why}", printed)
             self.assertIn("gate: passed (steps skipped)", printed)
+
+    def test_not_checked_lines_are_warnings_under_github_actions_only(self):
+        said = {"step_bridge": "\n".join([BRIDGE_NOT_CHECKED, "d3d11 bridge, linked: 599 checks passed", BRIDGE_NOT_CHECKED]),
+                "step_audio": AUDIO_NOT_CHECKED}
+        warnings = [f"::warning title=gate bridge::{BRIDGE_NOT_CHECKED}", f"::warning title=gate audio::{AUDIO_NOT_CHECKED}"]
+        with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
+            code, printed = self.steps("--quick", said=said)
+        self.assertEqual(code, 0, printed)
+        self.assertEqual([line for line in printed.splitlines() if line.startswith("::")], warnings)
+        self.assertTrue(printed.rstrip().endswith("gate: passed (steps skipped)"), printed)
+        with mock.patch.dict(os.environ):
+            os.environ.pop("GITHUB_ACTIONS", None)
+            code, printed = self.steps("--quick", said=said)
+        self.assertEqual(code, 0, printed)
+        self.assertNotIn("::warning", printed)
+        self.assertIn(f"    {AUDIO_NOT_CHECKED}", printed)
+
+
+# The two NOT CHECKED lines of the "Live tier gate" job of Tests run 46607506359 (ebbe18b), as gate.py --quick printed them.
+BRIDGE_NOT_CHECKED = ("d3dx11_42.dll is not installed: the bridge stops the run at a D3DX11 call. "
+                      "NOT CHECKED: the four D3DX11 functions")
+AUDIO_NOT_CHECKED = ("test_audio_bridge: NOT CHECKED: no audio output device (IDirectSound8::Initialize returned 88780078); "
+                     "18 checks passed before it")
+
+
+class AnnotationTest(unittest.TestCase):
+    def test_one_warning_per_distinct_not_checked_line(self):
+        self.assertEqual(gate.annotations("bridge", f"{BRIDGE_NOT_CHECKED}\nd3d11 bridge: 599 checks passed\n{BRIDGE_NOT_CHECKED}"),
+                         [f"::warning title=gate bridge::{BRIDGE_NOT_CHECKED}"])
+        self.assertEqual(gate.annotations("audio", f"  {AUDIO_NOT_CHECKED}"), [f"::warning title=gate audio::{AUDIO_NOT_CHECKED}"])
+        self.assertEqual(gate.annotations("sync", "test_live_sync: 31 scenarios, 394 values compared with Windows, passed"), [])
+        self.assertEqual(gate.annotations("audio", "NOT CHECKED: 100% of it"), ["::warning title=gate audio::NOT CHECKED: 100%25 of it"])
+
+
+class CiDocTest(unittest.TestCase):
+    """docs/continuous_integration.md names every step of gate.py, so that a step added to the gate is described there:
+    which run in the public live-tier job (gate.py --quick) and which only in a checkout with the game."""
+
+    def test_every_gate_step_is_named_in_the_ci_doc(self):
+        source = (ROOT / "scripts" / "lift" / "gate.py").read_text(encoding="utf-8")
+        steps = re.findall(r'\("([a-z-]+)", (?:step_|lambda)', source[source.index("def run_steps"):])
+        self.assertEqual((steps[0], steps[-1], len(steps)), ("ledger", "display", len(set(steps))), steps)
+        doc = (ROOT / "docs" / "continuous_integration.md").read_text(encoding="utf-8")
+        self.assertEqual([name for name in steps if f"`{name}`" not in doc], [], "gate steps not named in the CI doc")
 
 
 if __name__ == "__main__":

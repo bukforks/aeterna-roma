@@ -77,11 +77,15 @@ live-run slot (scripts/lift/live_lock.py) while they last, waiting for it when a
 slot (AETERNA_LIVE_SLOTS), two runs of the same checkout still must not overlap: they share its last_run.txt and
 profile, so the gate holds the lock of its checkout (live_lock.checkout_lock) for all its steps, and a build or run of
 the same checkout started meanwhile waits for it.
+
+Under GitHub Actions (GITHUB_ACTIONS set) each distinct NOT CHECKED line of a step is also printed as a warning
+annotation (annotations()); the verdict and the last line are the same as without it.
 """
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -290,6 +294,14 @@ def step_run(record: bool, records: Path | None = None) -> tuple[bool, str]:
                                       else text[-3000:] + ("\n" + report[-1] if changed else ""))
 
 
+def annotations(name: str, text: str) -> list[str]:
+    """A GitHub Actions warning for each distinct line of a step's text that says NOT CHECKED, so that a step passing
+    with parts it could not check (bridge without d3dx11_42.dll, audio without an output device) shows as one on the
+    run's page. Printed only under GITHUB_ACTIONS; the step's verdict is unchanged."""
+    return [f"::warning title=gate {name}::{line.strip().replace('%', '%25')}"
+            for line in dict.fromkeys(text.splitlines()) if "NOT CHECKED" in line]
+
+
 def display_check(at_start: str) -> tuple[bool, str]:
     """The last step: the desktop's display mode as the gate began (at_start) and now."""
     now = run_log.desktop_modes()
@@ -341,6 +353,8 @@ def run_steps(args) -> int:
         ok, text = (False, "not run: the build step failed") if name in NEEDS_BUILD and "build" in failed else fn()
         print(f"{'ok      ' if ok else 'FAILED  '} {name} ({time.perf_counter() - t0:.0f} s)\n" + "\n".join("    " + line for line in text.splitlines()),
               flush=True)
+        for line in annotations(name, text) if os.environ.get("GITHUB_ACTIONS") else []:
+            print(line, flush=True)
         if not ok:
             failed.append(name)
     print("gate: " + (f"FAILED: {', '.join(failed)}" if failed else "passed" + (" (steps skipped)" if why or no_header else "")))
