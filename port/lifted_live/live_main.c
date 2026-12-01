@@ -119,6 +119,7 @@ static int g_log_d3d_fail = 0;
 static uint32_t g_profile_top = 0u;
 static volatile LONG64 g_present_count = 0;
 static volatile LONG64 g_present_occluded = 0; /* of them, answered DXGI_STATUS_OCCLUDED: the window's content not visible */
+static volatile LONG64 g_present_background = 0; /* of them, made while the game's window was not the foreground one */
 static volatile LONG g_frame_limit_hit = 0;
 static uint64_t g_max_seconds = 0ull;    /* --max-seconds: wall-clock limit from the DLL entry call, 0 none */
 static volatile LONG g_time_limit_hit = 0;
@@ -4901,6 +4902,9 @@ static int run(uint32_t ceil) {
                 if (c->r[LM_EAX] == 0x087a0001u) { /* DXGI_STATUS_OCCLUDED */
                     _InterlockedIncrement64(&g_present_occluded);
                 }
+                if (g_main_hwnd != NULL && GetForegroundWindow() != g_main_hwnd) { /* fps_report.py: not valid for timing */
+                    _InterlockedIncrement64(&g_present_background);
+                }
                 if (g_max_frames != 0ull && (uint64_t)n >= g_max_frames) {
                     _InterlockedExchange(&g_frame_limit_hit, 1);
                     _InterlockedExchange(&g_stopping, 1);
@@ -5415,6 +5419,8 @@ static void report(int stopped) {
     printf("static imports with a shim:   %u of %u\n", shimmed, g_static_imports);
     printf("frames presented:             %llu, %llu of them answered DXGI_STATUS_OCCLUDED (the window's content not "
            "visible)\n", (unsigned long long)g_present_count, (unsigned long long)g_present_occluded);
+    printf("frames in the background:     %llu of them made while the game's window was not the foreground one\n",
+           (unsigned long long)g_present_background);
     report_frame_times();
     if (g_client_first.right > 0) {
         RECT now = {0, 0, 0, 0};

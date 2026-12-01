@@ -15,8 +15,11 @@ that came after it in line_times.tsv (written beside the log by build_live.py --
 stderr, where the game's lines are). The log defaults to generated/lifted/live/last_run.txt.
 
 Exit 1 when the run is not valid for timing: a Present was answered DXGI_STATUS_OCCLUDED (the window's content was not
-visible, so the game's frames were not all drawn), or the log has no "frames presented" line (the run did not end with
-its report).
+visible, so the game's frames were not all drawn); a Present was made while the game's window was not the foreground
+one ("frames in the background" line; in a log without it, live.exe's "window:" line saying that the foreground
+stayed with another window, or with none): the rate is then not comparable with a run in front (two menu runs of
+2026-11-30: 30.00 fps with the window behind another program's, 153.91 fps in front); or the log has no "frames
+presented" line (the run did not end with its report).
 """
 from __future__ import annotations
 
@@ -38,6 +41,9 @@ SHOT = re.compile(r"^REACHED: saved screenshot .+? \((\d+x\d+) fmt=\d+\) at fram
 CLIENT = re.compile(r"^client area:\s+(.*)$", re.M)
 TIMES = re.compile(r"^frame times:\s+(.*)$", re.M)
 PRESENTED = re.compile(r"^frames presented:\s+(\d+), (\d+) of them answered DXGI_STATUS_OCCLUDED", re.M)
+BACKGROUND = re.compile(r"^frames in the background:\s+(\d+) of them made while the game's window was not the foreground", re.M)
+# live_input.c inp_front_text, printed once when the game first brings its window to the top; can follow guest text
+WINDOW_BEHIND = re.compile(r"window: ((?:the foreground stays with|no window has the foreground)[^\n]*)")
 
 
 def points(lines: list[str]) -> list[tuple[int, int, float]]:
@@ -110,7 +116,18 @@ def report(text: str, times: str | None = None) -> tuple[list[str], int]:
         out.append(f"NOT VALID FOR TIMING: {occluded} of {n} Presents were answered DXGI_STATUS_OCCLUDED (the window's "
                    "content was not visible)")
         return out, 1
-    out.append(f"frames presented: {n}, none answered DXGI_STATUS_OCCLUDED: valid for timing")
+    background = BACKGROUND.search(text)
+    if background is not None and int(background.group(1)):
+        out.append(f"NOT VALID FOR TIMING: {background.group(1)} of {n} Presents were made while the game's window was "
+                   "not the foreground one (the rate is not comparable with a run in front)")
+        return out, 1
+    behind = WINDOW_BEHIND.search(text)
+    if background is None and behind is not None:
+        out.append(f"NOT VALID FOR TIMING: the game's window did not get the foreground (\"window: {behind.group(1)[:90]}"
+                   "...\"), and the log does not count the Presents made in the background")
+        return out, 1
+    out.append(f"frames presented: {n}, none answered DXGI_STATUS_OCCLUDED"
+               + (", none made in the background" if background is not None else "") + ": valid for timing")
     return out, 0
 
 

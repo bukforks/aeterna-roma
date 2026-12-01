@@ -210,7 +210,13 @@ class RunnerOutputTest(unittest.TestCase):
         self.assertIn("fps_line((uint64_t)n);", present)  # not under inp_active, as the [frame] line is
         self.assertNotIn("inp_active", present)
         self.assertIn('printf("[fps] frames %llu-%llu: %llu.%02llu fps, run %llu.%03llu s\\n"', text)
+        counted = self.between(text, "DXGI_STATUS_OCCLUDED */", "if (g_max_frames != 0ull && (uint64_t)n >= g_max_frames)")
+        self.assertIn("GetForegroundWindow() != g_main_hwnd", counted)  # every Present, not under inp_active either
+        self.assertIn("_InterlockedIncrement64(&g_present_background);", counted)
+        self.assertNotIn("inp_active", counted)
         report = self.between(text, "static void report(int stopped) {", "\n}\n")
+        self.assertIn('printf("frames in the background:     %llu of them made while the game\'s window was not the '
+                      'foreground one\\n"', report)
         self.assertIn("report_frame_times();", report)
         self.assertIn('printf("instructions by thread:', report)
         self.assertIn("running_steps += g_workers[running]->steps;", report)
@@ -525,6 +531,7 @@ class RunLiveTest(unittest.TestCase):
 
 
 FPS_LOG = """image x, 1 lifted functions (0 in their atomic form), DLL entry 10000000
+window: the game's window has the foreground (given by SetForegroundWindow after the game's own BringWindowToTop)
 [fps] frames 1-50: 20.00 fps, run 100.000 s
 [fps] frames 50-100: 20.00 fps, run 102.500 s
 [stop-after] the log line "***  TIME TO FIRST FRAME: 101seconds" came at 103.000 s, frame 120: the run ends 15 s later
@@ -540,11 +547,20 @@ REACHED: guest address 1018583f, first at 111.000 s, thread 7
 REACHED: saved screenshot X:\\shot.bmp (3840x2160 fmt=87) at frame 420
 REACHED: stopped 15 s after the log line "***  TIME TO FIRST FRAME: 101seconds", 450 frames presented (--stop-after)
 frames presented:             450, {occluded} of them answered DXGI_STATUS_OCCLUDED (the window's content not visible)
+frames in the background:     {background} of them made while the game's window was not the foreground one
 frame times:                  450 frames, median 40.00 ms, 95th percentile 200.00 ms (Present to Present)
 client area:                  2560x1440 at the first Present, 2560x1440 at the end
 guest:
 ***  TIME TO FIRST FRAME: 101seconds
 """
+# live_input.c inp_front_text's line when Windows refused the game's window the foreground: a run of 2026-11-30
+WINDOW_BEHIND = ("window: the foreground stays with a window of class \"SDL_app\" of bg3.exe: Windows refused the game's "
+                 "window the foreground (SetForegroundWindow), so it is not active; this live.exe may not take the "
+                 "foreground (it was not started from the foreground window, or its launcher did not pass it the right)")
+
+
+def fps_log(occluded: int = 0, background: int = 0) -> str:
+    return FPS_LOG.format(occluded=occluded, background=background)
 
 
 class FpsReportTest(unittest.TestCase):
@@ -555,7 +571,7 @@ class FpsReportTest(unittest.TestCase):
         self.fps = fps_report
 
     def test_menu_and_battle_rates(self):
-        lines, code = self.fps.report(FPS_LOG.format(occluded=0))
+        lines, code = self.fps.report(fps_log())
         text = "\n".join(lines)
         self.assertEqual(code, 0, text)
         # menu: from frame 120 (the [stop-after] line) to the first scripted message (frame 240): points 150..200
@@ -569,16 +585,38 @@ class FpsReportTest(unittest.TestCase):
         self.assertIn("valid for timing", text)
 
     def test_occluded_presents_make_it_invalid(self):
-        lines, code = self.fps.report(FPS_LOG.format(occluded=3))
+        lines, code = self.fps.report(fps_log(occluded=3))
         self.assertEqual(code, 1)
         self.assertIn("NOT VALID FOR TIMING: 3 of 450 Presents", "\n".join(lines))
         lines, code = self.fps.report("[fps] frames 1-50: 20.00 fps, run 1.000 s\n")
         self.assertEqual(code, 1)
         self.assertIn("NOT VALID FOR TIMING: no \"frames presented\" line", "\n".join(lines))
 
+    def test_presents_in_the_background_make_it_invalid(self):
+        """A window behind another program's ran the menu at 30.00 fps, in front at 153.91 (two runs of 2026-11-30)."""
+        lines, code = self.fps.report(fps_log(background=12))
+        self.assertEqual(code, 1)
+        self.assertIn("NOT VALID FOR TIMING: 12 of 450 Presents were made while the game's window was not the foreground one",
+                      "\n".join(lines))
+        lines, code = self.fps.report(fps_log())
+        self.assertEqual(code, 0)
+        self.assertIn("none answered DXGI_STATUS_OCCLUDED, none made in the background: valid for timing", "\n".join(lines))
+
+    def test_without_the_count_the_window_line_decides(self):
+        """A log of a live.exe that does not count the Presents made in the background (before 2026-11-30)."""
+        old = "\n".join(line for line in fps_log().splitlines() if not line.startswith("frames in the background:")) + "\n"
+        lines, code = self.fps.report(old)
+        self.assertEqual(code, 0, lines)  # the window had the foreground
+        self.assertIn("none answered DXGI_STATUS_OCCLUDED: valid for timing", "\n".join(lines))
+        behind = re.sub(r"(?m)^window: .*$", lambda m: "guest: no line end" + WINDOW_BEHIND, old)  # behind guest text too
+        lines, code = self.fps.report(behind)
+        self.assertEqual(code, 1)
+        self.assertIn("NOT VALID FOR TIMING: the game's window did not get the foreground (\"window: the foreground stays "
+                      "with a window of class \"SDL_app\" of bg3.exe", "\n".join(lines))
+
     def test_the_menu_frame_from_line_times(self):
         """Without a line that gives its frame, the first [fps] line that came after the game's line in line_times.tsv."""
-        log = FPS_LOG.format(occluded=0).replace("[stop-after]", "[note]")
+        log = fps_log().replace("[stop-after]", "[note]")
         rows = [(100000, "out", "[fps] frames 1-50: 20.00 fps, run 100.000 s"), (102500, "out", "[fps] frames 50-100: 20.00 fps, run 102.500 s"),
                 (103000, "err", "***  TIME TO FIRST FRAME: 101seconds"), (104500, "out", "[fps] frames 100-150: 25.00 fps, run 104.500 s")]
         times = "".join(f"{ms}\t{stream}\t{line}\n" for ms, stream, line in rows)
@@ -589,7 +627,7 @@ class FpsReportTest(unittest.TestCase):
 
     def test_a_stop_after_line_behind_guest_text(self):
         """live.exe's [stop-after] line can follow guest text that had no line end yet, as in a run of 2026-11-30."""
-        log = FPS_LOG.format(occluded=0).replace("\n[stop-after]", "\nguest: Opening database: Done (11ms delta, 85365m[stop-after]")
+        log = fps_log().replace("\n[stop-after]", "\nguest: Opening database: Done (11ms delta, 85365m[stop-after]")
         text = "\n".join(self.fps.report(log)[0])
         self.assertIn("menu: 25.00 fps over frames 150-200", text)
 
