@@ -290,6 +290,10 @@ def condition_differences(a: dict, b: dict) -> tuple[list[str], list[str], list[
 
 def run(args: argparse.Namespace) -> int:
     live_lock.checkout_lock(f"battle_ticks.py run {args.label}")  # this checkout's live.exe and profile; before the slot
+    # The checkout's commit and whether tracked files other than the records differ from it, read once its lock is held:
+    # no build changes live.exe or lifted.dll from here on, while the slot wait and the run may last long enough for an
+    # edit or a commit (summary.json's source_commit and source_changed).
+    head, changed = run_archive.commit(ROOT, run_archive.RECORDS)
     run_dir = OUT / args.label
     shutil.rmtree(run_dir, ignore_errors=True)
     run_dir.mkdir(parents=True)
@@ -351,7 +355,6 @@ def run(args: argparse.Namespace) -> int:
     summary = summarize(result, run_dir, mode=mode, switch_lines=lines, command=cmd, shots=shots,
                         display_change=run_log.display_mode_change(result["out"] + result["err"], modes_before, modes_after),
                         profile_before=profile_before)
-    head, changed = run_archive.commit(ROOT, run_archive.RECORDS)  # as build_live.py's status says them
     summary.update(log_sha256=sha256(run_dir / "run.txt"), live_exe_sha256=provenance.sha256(LIVE / "live.exe"),
                    lifted_dll_sha256=provenance.sha256(LIVE / "lifted.dll"), source_commit=head, source_changed=changed)
     (run_dir / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
