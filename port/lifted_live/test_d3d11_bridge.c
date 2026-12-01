@@ -1936,6 +1936,119 @@ static void test_swapchain(void) {
     no_stop();
 }
 
+/* ---- the desktop's display mode ---------------------------------------------------------------- */
+
+/* Every attached display's current mode, as text. */
+static void desktop_modes(char *out, size_t cap) {
+    DISPLAY_DEVICEA dd;
+    DEVMODEA dm;
+    DWORD i;
+    size_t n = 0u;
+    out[0] = '\0';
+    for (i = 0u; memset(&dd, 0, sizeof dd), dd.cb = sizeof dd, EnumDisplayDevicesA(NULL, i, &dd, 0u); ++i) {
+        if (!(dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP)) {
+            continue;
+        }
+        memset(&dm, 0, sizeof dm);
+        dm.dmSize = sizeof dm;
+        CHECK(EnumDisplaySettingsA(dd.DeviceName, ENUM_CURRENT_SETTINGS, &dm));
+        n += (size_t)snprintf(out + n, cap - n, "%s %lux%lu %lu Hz %lu bpp; ", dd.DeviceName, dm.dmPelsWidth, dm.dmPelsHeight,
+                              dm.dmDisplayFrequency, dm.dmBitsPerPel);
+        MUST(n < cap);
+    }
+}
+
+static uint32_t display_refusals(void) {
+    uint32_t n;
+    g_in_bridge = 1;
+    n = d3d11_bridge_display_refusals();
+    g_in_bridge = 0;
+    return n;
+}
+
+/* No guest request for full-screen reaches DXGI (d3d11_bridge.c, above b11_swap_desc_in). The window is never shown
+ * and the device is WARP's, so DXGI could not go full-screen here even if the bridge passed a request on: the checks
+ * tell the bridge's answers from DXGI's. A full-screen creation DXGI cannot carry out answers DXGI_STATUS_OCCLUDED
+ * (0x087a0001, as in generated/lifted/d3d_watch/lifted.txt of the main checkout); the bridge's windowed one S_OK. */
+static void test_display_mode(void) {
+    HWND window = CreateWindowExA(0, "STATIC", "d3d11 bridge display test", WS_POPUP, 0, 0, 64, 64, NULL, NULL, NULL, NULL);
+    uint32_t hwnd32 = (uint32_t)(uintptr_t)window, *sd = gmem(60u), *gd = gmem(60u), *level = gmem(4u), *got = gmem(4u);
+    uint32_t *pswap = gmem(4u), *pdev = gmem(4u), *pctx = gmem(4u), *mode = gmem(28u), swap, dev, ctx, factory, swap2;
+    uint32_t objects = live_objects(), refused = display_refusals();
+    char before[1024], after[1024];
+    DXGI_SWAP_CHAIN_DESC hd;
+    CHECK(window != NULL);
+    desktop_modes(before, sizeof before);
+
+    memset(sd, 0, 60u);
+    sd[0] = 64u;                                   /* BufferDesc.Width */
+    sd[1] = 64u;                                   /* BufferDesc.Height */
+    sd[4] = DXGI_FORMAT_R8G8B8A8_UNORM;            /* BufferDesc.Format; RefreshRate 0/0 as the game gives it */
+    sd[7] = 1u;                                    /* SampleDesc.Count */
+    sd[9] = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    sd[10] = 2u;                                   /* BufferCount */
+    sd[11] = hwnd32;                               /* OutputWindow */
+    sd[12] = 0u;                                   /* Windowed: FALSE, full-screen asked for */
+    sd[13] = DXGI_SWAP_EFFECT_DISCARD;
+    sd[14] = DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH; /* as the game's */
+    *level = D3D_FEATURE_LEVEL_11_0;
+    CHECK(ECALL(D3D11CreateDeviceAndSwapChain, 0u, D3D_DRIVER_TYPE_WARP, 0u, 0u, G(level), 1u, D3D11_SDK_VERSION, G(sd), G(pswap), G(pdev),
+                G(got), G(pctx)) == (uint32_t)S_OK);
+    swap = *pswap;
+    dev = *pdev;
+    ctx = *pctx;
+    CHECK(display_refusals() == refused + 1u && sd[12] == 0u);
+    CHECK(SUCCEEDED(IDXGISwapChain_GetDesc((IDXGISwapChain *)host_object(swap), &hd)) && hd.Windowed
+          && hd.Flags == DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH && hd.BufferDesc.Width == 64u);
+    CHECK_HR(CALL(swap, IDXGISwapChain, GetDesc, G(gd)));
+    CHECK(gd[12] == 1u && gd[11] == hwnd32);
+
+    /* SetFullscreenState(TRUE) is the bridge's to answer; FALSE goes to DXGI. */
+    CHECK(CALL(swap, IDXGISwapChain, SetFullscreenState, 1u, 0u) == (uint32_t)DXGI_ERROR_NOT_CURRENTLY_AVAILABLE);
+    CHECK(display_refusals() == refused + 2u);
+    CHECK_HR(CALL(swap, IDXGISwapChain, GetFullscreenState, G(got), G(g_out)));
+    CHECK(*got == 0u && *g_out == 0u);
+    CHECK_HR(CALL(swap, IDXGISwapChain, SetFullscreenState, 0u, 0u));
+    CHECK(display_refusals() == refused + 2u);
+
+    /* ResizeTarget on the windowed swap chain sizes the window and is passed on. */
+    memset(mode, 0, 28u);
+    mode[0] = 96u;
+    mode[1] = 48u;
+    mode[4] = DXGI_FORMAT_R8G8B8A8_UNORM;
+    CHECK_HR(CALL(swap, IDXGISwapChain, ResizeTarget, G(mode)));
+    CHECK(display_refusals() == refused + 2u);
+
+    /* The same through the factory's CreateSwapChain, after a window association without DXGI_MWA_NO_ALT_ENTER. */
+    CHECK_HR(CALL(swap, IDXGIObject, GetParent, GI(IID_IDXGIFactory), G(g_out)));
+    factory = *g_out;
+    CHECK_HR(CALL(factory, IDXGIFactory, MakeWindowAssociation, hwnd32, 0u));
+    CHECK(CALL(factory, IDXGIFactory, CreateSwapChain, dev, G(sd), G(g_out)) == (uint32_t)S_OK);
+    swap2 = *g_out;
+    CHECK(display_refusals() == refused + 3u);
+    CHECK(SUCCEEDED(IDXGISwapChain_GetDesc((IDXGISwapChain *)host_object(swap2), &hd)) && hd.Windowed);
+    CHECK(CALL(swap2, IDXGISwapChain, SetFullscreenState, 1u, 0u) == (uint32_t)DXGI_ERROR_NOT_CURRENTLY_AVAILABLE);
+    CHECK(display_refusals() == refused + 4u);
+
+    CHECK(RELEASE(swap2) == 0u);
+    RELEASE(factory);
+    CHECK(RELEASE(swap) == 0u);
+    CALL0(ctx, ID3D11DeviceContext, ClearState);
+    CALL0(ctx, ID3D11DeviceContext, Flush);
+    RELEASE(ctx);
+    CHECK(RELEASE(dev) == 0u);
+    DestroyWindow(window);
+    CHECK(live_objects() == objects);
+    desktop_modes(after, sizeof after);
+    if (strcmp(before, after) != 0) {
+        printf("FAIL: the display mode changed during the test: %s before, %s after\n", before, after);
+        exit(1);
+    }
+    ++g_checks;
+    no_stop();
+    printf("display mode: 4 requests for full-screen answered by the bridge, none passed to DXGI; desktop %s\n", before);
+}
+
 /* ---- several guest threads ---------------------------------------------------------------------- */
 
 #define THREADS 4u
@@ -2443,6 +2556,7 @@ int main(int argc, char **argv) {
     test_reflection();
     test_d3dx();
     test_swapchain();
+    test_display_mode();
     test_threads();
     test_stops();
     test_teardown();

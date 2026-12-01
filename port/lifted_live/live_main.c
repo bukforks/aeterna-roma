@@ -139,6 +139,50 @@ static char g_stop_after_what[192];
 static LONG64 g_frame_qpc[FRAME_STAMPS];
 static RECT g_client_first; /* the game window's client area at the first Present */
 
+/* ---- the desktop's display mode ----
+ * No run may change it. The guest's calls that could are answered without Windows: a full-screen swap chain, DXGI's
+ * SetFullscreenState(TRUE) and ResizeTarget of one that is not windowed (d3d11_bridge.c, above b11_swap_desc_in), and
+ * ChangeDisplaySettingsW (its shim). live.exe also declares itself DPI-aware before anything else
+ * (SetProcessDPIAware, the declaration the HIGHDPIAWARE compatibility layer makes for a process), so the game sees
+ * the desktop at its real size on every path: on the 3840x2160 desktop at 150% a path without that layer had a
+ * 2560x1440 client area, a path with it 3840x2160. The modes of the displays attached to the desktop are read at the
+ * start (display_start) and in the report, which says whether they changed; a change makes the exit status 1. */
+static char g_display_at_start[512];
+static int g_dpi_aware_before, g_dpi_declared, g_display_changed;
+static volatile LONG g_display_ignored; /* ChangeDisplaySettingsW calls */
+
+/* "<device> <w>x<h> <f> Hz <b> bpp" for each display attached to the desktop, "; " between them. */
+static void display_modes(char *out, size_t cap) {
+    DISPLAY_DEVICEA dd;
+    DEVMODEA dm;
+    DWORD i;
+    size_t n = 0u;
+    out[0] = '\0';
+    for (i = 0u; memset(&dd, 0, sizeof dd), dd.cb = sizeof dd, EnumDisplayDevicesA(NULL, i, &dd, 0u) && n < cap; ++i) {
+        if (!(dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP)) {
+            continue;
+        }
+        memset(&dm, 0, sizeof dm);
+        dm.dmSize = sizeof dm;
+        if (EnumDisplaySettingsA(dd.DeviceName, ENUM_CURRENT_SETTINGS, &dm)) {
+            n += (size_t)snprintf(out + n, cap - n, "%s%s %lux%lu %lu Hz %lu bpp", n != 0u ? "; " : "", dd.DeviceName,
+                                  dm.dmPelsWidth, dm.dmPelsHeight, dm.dmDisplayFrequency, dm.dmBitsPerPel);
+        } else {
+            n += (size_t)snprintf(out + n, cap - n, "%s%s mode not readable", n != 0u ? "; " : "", dd.DeviceName);
+        }
+    }
+    if (out[0] == '\0') {
+        snprintf(out, cap, "no display attached to the desktop");
+    }
+}
+
+/* First thing in main, before any window, metric or DXGI call. */
+static void display_start(void) {
+    g_dpi_aware_before = IsProcessDPIAware();
+    g_dpi_declared = SetProcessDPIAware();
+    display_modes(g_display_at_start, sizeof g_display_at_start);
+}
+
 typedef struct shot_req {
     uint64_t frame;
     char path[MAX_PATH];
@@ -3717,9 +3761,17 @@ SHIM(EnumDisplaySettingsW) {
     BOOL ok = EnumDisplaySettingsW(PTR(a[0]), a[1], (DEVMODEW *)PTR(a[2]));
     (void)c; LAST_ERROR(); return (uint32_t)ok;
 }
+/* Never reaches Windows: no run changes the desktop's display mode (display_start). */
 SHIM(ChangeDisplaySettingsW) {
-    (void)c; (void)a;
-    return DISP_CHANGE_SUCCESSFUL; /* do not mutate host display resolution */
+    const DEVMODEW *dm = a[0] != 0u ? (const DEVMODEW *)PTR(a[0]) : NULL;
+    (void)c;
+    if (InterlockedIncrement(&g_display_ignored) <= 16) {
+        printf("[display] ChangeDisplaySettingsW(%s%lux%lu %lu Hz, flags %x) from %08x: not passed to Windows, answered "
+               "DISP_CHANGE_SUCCESSFUL (no display mode is set)\n", dm != NULL ? "" : "the registry's mode, ",
+               dm != NULL ? dm->dmPelsWidth : 0ul, dm != NULL ? dm->dmPelsHeight : 0ul,
+               dm != NULL ? dm->dmDisplayFrequency : 0ul, a[1], a[-1]);
+    }
+    return DISP_CHANGE_SUCCESSFUL;
 }
 SHIM(GetSystemMetrics) { (void)c; return (uint32_t)GetSystemMetrics((int)(int32_t)a[0]); }
 SHIM(MonitorFromPoint) {
@@ -5433,6 +5485,20 @@ static void report(int stopped) {
         printf("client area:                  %ldx%ld at the first Present, %ldx%ld at the end\n", g_client_first.right,
                g_client_first.bottom, now.right, now.bottom);
     }
+    {
+        char at_end[sizeof g_display_at_start];
+        display_modes(at_end, sizeof at_end);
+        g_display_changed = strcmp(at_end, g_display_at_start) != 0;
+        if (g_display_changed) {
+            printf("display mode:                 CHANGED during the run: %s at the start, %s at the end\n",
+                   g_display_at_start, at_end);
+        } else {
+            printf("display mode:                 %s at the start and at the end\n", at_end);
+        }
+        printf("display mode requests:        %u answered without a change (d3d11 bridge %u, ChangeDisplaySettingsW %ld)\n",
+               d3d11_bridge_display_refusals() + (uint32_t)g_display_ignored, d3d11_bridge_display_refusals(),
+               (long)g_display_ignored);
+    }
     printf("guest heap:                   %llu allocations, %llu bytes live\n", (unsigned long long)g_heap_allocs,
            (unsigned long long)g_heap_live);
     printf("guest virtual memory:         %llu MiB reserved, %llu MiB committed\n", (unsigned long long)(g_vm_reserved >> 8),
@@ -5499,7 +5565,7 @@ static void record_end(uint32_t top) {
         printf("REACHED: --record-stop %08x on the main thread, called from %08x\n", g_record_stop, top);
         report(0);
         fflush(NULL);
-        TerminateProcess(GetCurrentProcess(), 0u);
+        TerminateProcess(GetCurrentProcess(), g_display_changed ? 1u : 0u);
     }
 }
 
@@ -5540,6 +5606,7 @@ int main(int argc, char **argv) {
      * so a kill or a hang would lose the runner's last lines. Unbuffered, each printf is one write. stderr, where the
      * guest's messages go, is unbuffered already. */
     setvbuf(stdout, NULL, _IONBF, 0);
+    display_start();
     InitializeCriticalSection(&g_lock);
     InitializeCriticalSection(&g_heap_lock);
     InitializeCriticalSection(&g_loader_lock);
@@ -5703,6 +5770,8 @@ int main(int argc, char **argv) {
     g_dll_entry = LM_IMAGE_BASE + rd32(LM_IMAGE_BASE + rd32(LM_IMAGE_BASE + 0x3cu) + 24u + 16u);
     printf("image %s, %u lifted functions (%u in their atomic form), DLL entry %08x\n", image, g_core->n_fns,
            g_core->n_atomic, g_dll_entry);
+    printf("display: %s at the start; DPI-aware: SetProcessDPIAware %s, the process %s DPI-aware before it\n",
+           g_display_at_start, g_dpi_declared ? "succeeded" : "failed", g_dpi_aware_before ? "was already" : "was not");
     if (record[0] != '\0') {
         snprintf(path, sizeof path, "%s.trace", record);
         if ((g_rec = fopen(path, "wb")) == NULL) {
@@ -5722,7 +5791,7 @@ int main(int argc, char **argv) {
         fclose(g_rec);
         write_mem(record, stopped ? 0xffffffffu : g_c->r[LM_EAX]);
         report(stopped);
-        return stopped;
+        return stopped || g_display_changed;
     }
     if (!stopped) {
         printf("REACHED: DLL entry returned %u for DLL_PROCESS_ATTACH (CRT start-up and static initializers ran)\n",
@@ -5737,6 +5806,9 @@ int main(int argc, char **argv) {
         record_end(0xffffffffu); /* --record-stop not reached */
     }
     report(stopped);
+    if (g_display_changed) {
+        return 1; /* the desktop's display mode changed while the run lasted: no run may (report()'s line) */
+    }
     return (stopped || g_stopping != 0)
            && !((g_frame_limit_hit != 0 || g_time_limit_hit != 0 || g_event_stop_hit != 0) && g_stop[0] == '\0');
 }

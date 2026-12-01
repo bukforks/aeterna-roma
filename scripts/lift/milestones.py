@@ -98,8 +98,9 @@ BATTLE_RECORD = Path("port") / "lifted_live" / "verify_battle.json"  # battle_ti
 # number of frames that varies (in a run of these arguments the click of frame 400 came between the deployment and
 # the conflict probe). 0beb4cd's run had both probes 1.3 s apart before its next scripted click (frame 450)
 # and no such wait (why is not known: TODO). Its client area was
-# 3840x2160 (its live.exe path had the HIGHDPIAWARE compatibility layer); a path without a layer gets the DPI-scaled
-# 2560x1440 one, where no recorded run has tried the scaled clicks (1280,1412). The ladder's "run" block records the
+# 3840x2160 (its live.exe path had the HIGHDPIAWARE compatibility layer). A path without a layer got the DPI-scaled
+# 2560x1440 one until live.exe declared itself DPI-aware at its start (live_main.c display_start); a run to the menu
+# from such a path since (2026-12-01) had 3840x2160, but no battle run has been made from one. The ladder's "run" block records the
 # client area, the layer and the arguments of the run it was written from. The run ends 10 s after the battle probe is
 # first executed (--stop-after), at the latest after 900 s; --max-insns 0 lifts the default budget of 200e9
 # instructions per guest thread.

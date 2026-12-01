@@ -22,11 +22,16 @@ allow_foreground(pid) passes this launcher's right to take the foreground window
 
 compat_layer(exe) and launcher_line(exe) say which Windows compatibility layer a run of exe gets (launchers print the
 line before each run).
+
+desktop_modes() reads the display mode of every display attached to the desktop, in the form live.exe's report gives
+it ("display mode:" line, port/lifted_live/live_main.c display_modes); display_mode_change(text, before, after) says
+whether a run changed it, by that line and by the launcher's own readings before and after the run. No run may.
 """
 from __future__ import annotations
 
 import ctypes
 import os
+import re
 import subprocess
 import threading
 import time
@@ -67,6 +72,67 @@ def launcher_line(exe: Path, env: dict | None = None, layer: str | None = None) 
     count = len(os.environ if env is None else env)
     return (f"launcher: compatibility layer of {exe}: {layer or 'none'}; {count} environment variables handed on"
             + (" (Windows adds __COMPAT_LAYER to them)" if layer and "inherited" not in layer else ""))
+
+
+class _DisplayDevice(ctypes.Structure):
+    _fields_ = [("cb", ctypes.c_uint32), ("DeviceName", ctypes.c_wchar * 32), ("DeviceString", ctypes.c_wchar * 128),
+                ("StateFlags", ctypes.c_uint32), ("DeviceID", ctypes.c_wchar * 128), ("DeviceKey", ctypes.c_wchar * 128)]
+
+
+class _DevMode(ctypes.Structure):  # DEVMODEW, the display part of its unions
+    _fields_ = [("dmDeviceName", ctypes.c_wchar * 32), ("dmSpecVersion", ctypes.c_uint16),
+                ("dmDriverVersion", ctypes.c_uint16), ("dmSize", ctypes.c_uint16), ("dmDriverExtra", ctypes.c_uint16),
+                ("dmFields", ctypes.c_uint32), ("dmPositionX", ctypes.c_int32), ("dmPositionY", ctypes.c_int32),
+                ("dmDisplayOrientation", ctypes.c_uint32), ("dmDisplayFixedOutput", ctypes.c_uint32),
+                ("dmColor", ctypes.c_int16), ("dmDuplex", ctypes.c_int16), ("dmYResolution", ctypes.c_int16),
+                ("dmTTOption", ctypes.c_int16), ("dmCollate", ctypes.c_int16), ("dmFormName", ctypes.c_wchar * 32),
+                ("dmLogPixels", ctypes.c_uint16), ("dmBitsPerPel", ctypes.c_uint32), ("dmPelsWidth", ctypes.c_uint32),
+                ("dmPelsHeight", ctypes.c_uint32), ("dmDisplayFlags", ctypes.c_uint32),
+                ("dmDisplayFrequency", ctypes.c_uint32), ("dmICMMethod", ctypes.c_uint32), ("dmICMIntent", ctypes.c_uint32),
+                ("dmMediaType", ctypes.c_uint32), ("dmDitherType", ctypes.c_uint32), ("dmReserved1", ctypes.c_uint32),
+                ("dmReserved2", ctypes.c_uint32), ("dmPanningWidth", ctypes.c_uint32), ("dmPanningHeight", ctypes.c_uint32)]
+
+
+ATTACHED_TO_DESKTOP, ENUM_CURRENT_SETTINGS = 0x1, 0xFFFFFFFF
+
+
+def desktop_modes() -> str:
+    """'<device> <w>x<h> <f> Hz <b> bpp' of each display attached to the desktop, '; ' between them: what live.exe's
+    display_modes writes. EnumDisplaySettingsW gives the mode in pixels whatever this process's DPI awareness."""
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    parts, i = [], 0
+    while True:
+        device = _DisplayDevice()
+        device.cb = ctypes.sizeof(device)
+        if not user32.EnumDisplayDevicesW(None, i, ctypes.byref(device), 0):
+            break
+        i += 1
+        if not device.StateFlags & ATTACHED_TO_DESKTOP:
+            continue
+        mode = _DevMode()
+        mode.dmSize = ctypes.sizeof(mode)
+        if user32.EnumDisplaySettingsW(device.DeviceName, ctypes.c_uint32(ENUM_CURRENT_SETTINGS), ctypes.byref(mode)):
+            parts.append(f"{device.DeviceName} {mode.dmPelsWidth}x{mode.dmPelsHeight} {mode.dmDisplayFrequency} Hz "
+                         f"{mode.dmBitsPerPel} bpp")
+        else:
+            parts.append(f"{device.DeviceName} mode not readable")
+    return "; ".join(parts) or "no display attached to the desktop"
+
+
+DISPLAY_LINE = re.compile(r"^display mode:\s+(?:(CHANGED) during the run: (.*) at the start, (.*) at the end|(.*) at the "
+                          r"start and at the end)$", re.M)
+
+
+def display_mode_change(text: str, before: str, after: str) -> str:
+    """Why a run counts as one that changed the desktop's display mode ("" when it did not): live.exe's report says so,
+    or the launcher's readings before and after it differ."""
+    why = []
+    hit = DISPLAY_LINE.search(text)
+    if hit and hit.group(1):
+        why.append(f"live.exe's report: {hit.group(2)} at the start, {hit.group(3)} at the end")
+    if before != after:
+        why.append(f"the launcher read {before} before the run and {after} after it")
+    return "; ".join(why)
 
 
 def kill_tree(proc: subprocess.Popen) -> None:

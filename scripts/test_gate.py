@@ -6,7 +6,8 @@ takes only after the build; it fails on a rung the committed ladder reached or c
 a gained one, and writes the ladder and the run's status only under --record and only when nothing is lost. The entry
 step checks the result compare_orig.py --entry has just written. The self-test steps pass on the runner's own lines
 only. A failed build fails the steps after it without running them; --quick and a checkout without the built tier
-skip them visibly.
+skip them visibly. A run that changed the desktop's display mode fails the run step and is not recorded, and a mode that
+differs at the gate's end from its start fails the gate's last step.
 """
 from __future__ import annotations
 
@@ -43,6 +44,11 @@ REENTERED = ("REACHED: DLL entry returned 1 for DLL_PROCESS_ATTACH (CRT start-up
              "launcher: blocks 12240000 (0x14a00000 bytes), 26c40000 (0x392c0000 bytes)\n" + BUDGET)
 
 
+# run_log.desktop_modes's form; OTHER is the desktop as a run switched it (NVIDIA App's log, 2026-11-30 22:11 to 22:13).
+DESKTOP = r"\\.\DISPLAY1 3840x2160 240 Hz 32 bpp; \\.\DISPLAY2 1920x1080 60 Hz 32 bpp"
+OTHER = r"\\.\DISPLAY1 2560x1440 240 Hz 32 bpp; \\.\DISPLAY2 1920x1080 60 Hz 32 bpp"
+
+
 def ladder(battle_reached: bool = True, entry_compared: bool = True) -> dict:
     out = copy.deepcopy(LADDER)
     for rung in out["rungs"]:
@@ -69,7 +75,8 @@ class GateTest(unittest.TestCase):
                       mock.patch.object(gate, "RECORDED_STATUS", self.tmp / "recorded_status.json"),
                       mock.patch.object(gate.milestones, "LADDER", self.ladder_file),
                       mock.patch.object(gate.live_lock, "acquire", self.acquire),
-                      mock.patch.object(gate, "compat_layer", lambda exe: "")):
+                      mock.patch.object(gate, "compat_layer", lambda exe: ""),
+                      mock.patch.object(gate.run_log, "desktop_modes", lambda: DESKTOP)):
             patch.start()
             self.addCleanup(patch.stop)
 
@@ -79,8 +86,9 @@ class GateTest(unittest.TestCase):
         yield
         self.events.append("release")
 
-    def run_command(self, log: str = "REACHED: guest address 1018583f, first at 359.830 s, thread 1\n"):
-        """gate.command replaced: build_live.py --run writes a log and its status, compare_orig.py --entry its result."""
+    def run_command(self, log: str = "REACHED: guest address 1018583f, first at 359.830 s, thread 1\n", changed: str | None = None):
+        """gate.command replaced: build_live.py --run writes a log and its status, compare_orig.py --entry its result.
+        changed: the status's display_mode_changed (build_live.write_status)."""
         def command(*args: str):
             name = Path(args[0]).name
             self.events.append(" ".join([name, *args[1:]]))
@@ -88,7 +96,9 @@ class GateTest(unittest.TestCase):
                 (self.live / "last_run.txt").write_text(log, encoding="utf-8")
                 digest = hashlib.sha256((self.live / "last_run.txt").read_bytes()).hexdigest()
                 (self.live / "status.json").write_text(json.dumps({"log_sha256": digest, "client_area": "3840x2160",
-                                                                   "compat_layer": "none"}), encoding="utf-8")
+                                                                   "compat_layer": "none", "display_mode_before": DESKTOP,
+                                                                   "display_mode_after": DESKTOP if changed is None else OTHER,
+                                                                   "display_mode_changed": changed}), encoding="utf-8")
             if name == "compare_orig.py" and "--entry" in args:
                 (self.live / "verify_entry.json").write_text(json.dumps(ENTRY), encoding="utf-8")
             return True, f"{name} done"
@@ -96,9 +106,10 @@ class GateTest(unittest.TestCase):
 
 
 class RunStepTest(GateTest):
-    def step(self, after: dict, record: bool = False, main=None):
+    def step(self, after: dict, record: bool = False, main=None, changed: str | None = None):
         printed = io.StringIO()
-        with mock.patch.object(gate, "command", self.run_command()), mock.patch.object(gate.milestones, "build", lambda *a, **kw: after), \
+        with mock.patch.object(gate, "command", self.run_command(changed=changed)), \
+                mock.patch.object(gate.milestones, "build", lambda *a, **kw: after), \
                 mock.patch.object(gate.milestones, "main", main or (lambda argv: self.fail("the ladder written"))), \
                 contextlib.redirect_stdout(printed):
             return gate.step_run(record)
@@ -115,7 +126,17 @@ class RunStepTest(GateTest):
         self.assertIn("reached: DLL init, entry_point, VFS, adapter enumeration, device, window, first Present, menu, battle", text)
         self.assertIn("client area 3840x2160, compatibility layer none; live.exe --max-insns 0", text)
         self.assertIn("REACHED: guest address 1018583f, first at 359.830 s", text)
+        self.assertIn(f"display mode: {DESKTOP} before the run, {DESKTOP} after it", text)
         self.assertNotIn("LOST", text)
+        self.assertNotIn("DISPLAY MODE CHANGED", text)
+
+    def test_a_run_that_changed_the_display_mode_fails_and_is_not_recorded(self):
+        why = f"the launcher read {DESKTOP} before the run and {OTHER} after it"
+        ok, text = self.step(ladder(), record=True, changed=why)
+        self.assertFalse(ok)
+        self.assertIn(f"DISPLAY MODE CHANGED by the run, which no run may: {why}", text)
+        self.assertIn(f"display mode: {DESKTOP} before the run, {OTHER} after it", text)
+        self.assertFalse((self.tmp / "recorded_status.json").exists())
 
     def test_a_lost_rung_fails_the_step_and_nothing_is_recorded(self):
         ok, text = self.step(ladder(battle_reached=False), record=True)
@@ -286,6 +307,18 @@ class StepsTest(GateTest):
         self.assertIn("ok       build (", printed)
         self.assertIn("total 21.9s", printed)
         self.assertTrue(printed.rstrip().endswith("gate: passed"), printed)
+
+    def test_the_display_mode_is_the_last_step(self):
+        code, printed = self.steps()
+        self.assertEqual(code, 0, printed)
+        self.assertIn(f"ok       display (0 s)\n    {DESKTOP} when the gate began and at its end", printed)
+        modes = iter([DESKTOP, OTHER])
+        with mock.patch.object(gate.run_log, "desktop_modes", lambda: next(modes)):
+            code, printed = self.steps("--quick")
+        self.assertEqual(code, 1, printed)
+        self.assertIn(f"FAILED   display (0 s)\n    CHANGED while the gate ran, which no step may: {DESKTOP} when it began, "
+                      f"{OTHER} at its end", printed)
+        self.assertTrue(printed.rstrip().endswith("gate: FAILED: display"), printed)
 
     def test_a_failed_build_fails_the_live_steps_without_running_them(self):
         code, printed = self.steps(build_ok=False)

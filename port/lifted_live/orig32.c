@@ -42,6 +42,9 @@
  * (none without one), write the registry, open a window or message box, or
  * start a thread or process ends the run before the call is made (exit status
  * 4, records written as for a stop address not reached).
+ *
+ * The process declares itself DPI-aware before anything else, as live.exe does
+ * (live_main.c, display_start), so the two sides see the same desktop metrics.
  */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -52,6 +55,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <wchar.h>
+
+#pragma comment(lib, "user32.lib") /* SetProcessDPIAware */
 
 #define PREFERRED 0x10000000u
 #define MAX_SLOTS 4096u
@@ -686,6 +691,7 @@ int main(int argc, char **argv) {
     PVOID cookie = NULL;
     HMODULE dll;
     DWORD error;
+    const BOOL aware_before = IsProcessDPIAware(), declared = SetProcessDPIAware(); /* as live.exe's display_start */
     if ((argc != 3 && argc != 5) || GetFullPathNameA(argv[2], sizeof g_prefix, g_prefix, NULL) == 0u
         || GetFullPathNameA(argv[1], sizeof game, game, NULL) == 0u
         || (argc == 5 && ((g_stop_va = strtoul(argv[3], NULL, 16)) == 0u
@@ -728,6 +734,8 @@ int main(int argc, char **argv) {
     error = GetLastError();
     printf("original: module %p (error %lu), image base %p, entry returned %u\n", (void *)dll, dll != NULL ? 0ul : error,
            (void *)g_base, g_result);
+    printf("original: DPI-aware: SetProcessDPIAware %s, the process %s DPI-aware before it\n",
+           declared ? "succeeded" : "failed", aware_before ? "was already" : "was not");
     if (g_base == NULL || g_result == 0xffffffffu) {
         fprintf(stderr, "orig32: the DLL entry was not observed\n");
         fflush(NULL);

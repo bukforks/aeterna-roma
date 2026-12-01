@@ -60,6 +60,12 @@
  * the host's 64-bit d3dx11_42.dll (DirectX End-User Runtime, June 2010) on
  * the host objects behind the guest's; without that DLL they stop the run.
  *
+ * Display mode. No guest call reaches DXGI as a request for full-screen, so
+ * none can change the desktop's display mode: a full-screen swap chain is
+ * created windowed, SetFullscreenState(TRUE) is answered
+ * DXGI_ERROR_NOT_CURRENTLY_AVAILABLE, and Alt+Enter is off for every swap
+ * chain's window (d3d11_bridge.c, above b11_swap_desc_in).
+ *
  * Not bridged, and stopping the run when reached: the other slots of that
  * reflection interface, IDXGISurface, storing a guest IUnknown as private
  * data, software adapters, and a D3DX11 thread pump.
@@ -140,5 +146,10 @@ uint32_t d3d11_bridge_wrap(void *host_iface, const void *iid);
 /* Number of guest objects alive, and of resources currently mapped. */
 uint32_t d3d11_bridge_live_objects(void);
 uint32_t d3d11_bridge_live_maps(void);
+
+/* Requests the bridge did not pass to DXGI because they could set a display mode: a full-screen swap chain
+ * (created windowed instead), SetFullscreenState(TRUE), ResizeTarget on a swap chain that is not windowed. Each is
+ * also a "[display]" line on stdout (d3d11_bridge.c, above b11_swap_desc_in). */
+uint32_t d3d11_bridge_display_refusals(void);
 
 #endif /* ROME2_D3D11_BRIDGE_H */

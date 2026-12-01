@@ -55,6 +55,7 @@
 #undef INITGUID
 #include <guiddef.h> /* DEFINE_GUID declares again, for whatever follows this file */
 
+#include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -1974,7 +1975,47 @@ static uint32_t b11_mip_levels(UINT levels, UINT w, UINT h, UINT d) {
     return n;
 }
 
-static const DXGI_SWAP_CHAIN_DESC *b11_swap_desc_in(uint32_t g, DXGI_SWAP_CHAIN_DESC *d) {
+/* ---- the desktop's display mode ----
+ * No call of the guest's may change the display mode of the desktop. The game describes its swap chain as
+ * full-screen (Windowed FALSE, BufferDesc the size of its window at refresh rate 0/0, Flags
+ * DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH: generated/lifted/d3d_watch/lifted.txt of the main checkout, 2026-11-28) and
+ * then calls IDXGISwapChain::SetFullscreenState(TRUE, output) (the [d3d-fail] lines of generated/lifted/live_private/
+ * run<N>/out.txt there: com!IDXGISwapChain#10, caller 11479d5f, a1=00000001). Both went to DXGI as they were. While
+ * the window was not in front DXGI could not go full-screen (DXGI_STATUS_OCCLUDED, DXGI_ERROR_NOT_CURRENTLY_AVAILABLE);
+ * once the launcher handed the window the foreground, a run whose client area was 2560x1440 on the 3840x2160 desktop
+ * set the desktop to 2560x1440 for as long as it lasted (NVIDIA App's log, 2026-11-30 22:11:24 to 22:13:24). With
+ * DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH DXGI changes the display mode to the window's size when it goes full-screen,
+ * and a refresh rate given as 0/0 it picks itself, so whether a request keeps the desktop's mode is known only once
+ * DXGI has carried it out. The bridge therefore never asks DXGI for full-screen, whatever the size:
+ *   - a swap chain the guest describes as full-screen is created windowed, on the guest's window, and the guest gets
+ *     what DXGI answers for that
+ *   - SetFullscreenState(TRUE) never reaches DXGI: the guest gets DXGI_ERROR_NOT_CURRENTLY_AVAILABLE, DXGI's own
+ *     answer when it cannot go full-screen now, the one the game had in every run whose window was not in front;
+ *     SetFullscreenState(FALSE) goes through
+ *   - ResizeTarget reaches DXGI only for a windowed swap chain, where it sizes the window and sets no mode
+ *   - every window association made through the bridge has DXGI_MWA_NO_ALT_ENTER, and the factory of every swap chain
+ *     the bridge creates gets one for its window at once, so DXGI's own Alt+Enter cannot make it full-screen either
+ * Each refusal is one "[display]" line on stdout (the first B11_DISPLAY_LINES of them) and is counted
+ * (d3d11_bridge_display_refusals). */
+#define B11_DISPLAY_LINES 16
+static volatile LONG b11_display_refused;
+
+uint32_t d3d11_bridge_display_refusals(void) { return (uint32_t)b11_display_refused; }
+
+static void b11_display_refuse(const char *fmt, ...) {
+    va_list ap;
+    char text[400];
+    const LONG n = InterlockedIncrement(&b11_display_refused);
+    if (n > B11_DISPLAY_LINES) {
+        return;
+    }
+    va_start(ap, fmt);
+    vsnprintf(text, sizeof text, fmt, ap);
+    va_end(ap);
+    printf("[display] %s%s\n", text, n == B11_DISPLAY_LINES ? " (later refusals are only counted)" : "");
+}
+
+static const DXGI_SWAP_CHAIN_DESC *b11_swap_desc_in(uint32_t g, DXGI_SWAP_CHAIN_DESC *d, const char *what) {
     const g32_DXGI_SWAP_CHAIN_DESC *s = B11_GP(g);
     if (s == NULL) {
         return NULL;
@@ -1984,10 +2025,25 @@ static const DXGI_SWAP_CHAIN_DESC *b11_swap_desc_in(uint32_t g, DXGI_SWAP_CHAIN_
     d->BufferUsage = s->BufferUsage;
     d->BufferCount = s->BufferCount;
     d->OutputWindow = (HWND)B11_HND(s->OutputWindow);
-    d->Windowed = s->Windowed;
+    d->Windowed = TRUE;
     d->SwapEffect = s->SwapEffect;
     d->Flags = s->Flags;
+    if (!s->Windowed) {
+        b11_display_refuse("%s: a full-screen swap chain of %ux%u at %u/%u Hz, flags %x, was asked for; it is created "
+                           "windowed on window %08x (no display mode is set)", what, s->BufferDesc.Width,
+                           s->BufferDesc.Height, s->BufferDesc.RefreshRate.Numerator,
+                           s->BufferDesc.RefreshRate.Denominator, s->Flags, s->OutputWindow);
+    }
     return d;
+}
+
+/* DXGI_MWA_NO_ALT_ENTER for the window of a swap chain the bridge has just created, on the factory that owns it. */
+static void b11_no_alt_enter(IDXGISwapChain *swap, HWND window) {
+    IDXGIFactory *factory = NULL;
+    if (swap != NULL && window != NULL && SUCCEEDED(IDXGISwapChain_GetParent(swap, &IID_IDXGIFactory, (void **)&factory))) {
+        IDXGIFactory_MakeWindowAssociation(factory, window, DXGI_MWA_NO_ALT_ENTER);
+        IDXGIFactory_Release(factory);
+    }
 }
 
 /* The fields DXGI_ADAPTER_DESC and DXGI_ADAPTER_DESC1 share. */
@@ -2102,9 +2158,10 @@ B11_FN(IDXGIFactory, EnumAdapters) {
     return b11_out_obj(hr, out, K_IDXGIAdapter, a[2]);
 }
 
+/* Always with DXGI_MWA_NO_ALT_ENTER for a window (the display mode, above b11_swap_desc_in). */
 B11_FN(IDXGIFactory, MakeWindowAssociation) {
     B11_SELF(IDXGIFactory)
-    return (uint32_t)IDXGIFactory_MakeWindowAssociation(self, (HWND)B11_HND(a[1]), a[2]);
+    return (uint32_t)IDXGIFactory_MakeWindowAssociation(self, (HWND)B11_HND(a[1]), a[1] != 0u ? a[2] | DXGI_MWA_NO_ALT_ENTER : a[2]);
 }
 
 B11_FN(IDXGIFactory, GetWindowAssociation) {
@@ -2129,7 +2186,11 @@ B11_FN(IDXGIFactory, CreateSwapChain) {
     if (bad) {
         return (uint32_t)E_INVALIDARG;
     }
-    hr = IDXGIFactory_CreateSwapChain(self, device, (DXGI_SWAP_CHAIN_DESC *)b11_swap_desc_in(a[2], &desc), a[3] != 0u ? &out : NULL);
+    hr = IDXGIFactory_CreateSwapChain(self, device, (DXGI_SWAP_CHAIN_DESC *)b11_swap_desc_in(a[2], &desc, "IDXGIFactory::CreateSwapChain"),
+                                      a[3] != 0u ? &out : NULL);
+    if (SUCCEEDED(hr) && a[2] != 0u) {
+        b11_no_alt_enter(out, desc.OutputWindow);
+    }
     return b11_out_obj(hr, out, K_IDXGISwapChain, a[3]);
 }
 
@@ -2273,6 +2334,7 @@ B11_FN(IDXGISwapChain, GetBuffer) {
     return b11_out_iid(hr, out, a[2], a[3], "IDXGISwapChain::GetBuffer");
 }
 
+/* Full-screen is never asked of DXGI (the display mode, above b11_swap_desc_in). */
 B11_FN(IDXGISwapChain, SetFullscreenState) {
     IDXGIOutput *target;
     int bad = 0;
@@ -2281,7 +2343,12 @@ B11_FN(IDXGISwapChain, SetFullscreenState) {
     if (bad) {
         return (uint32_t)E_INVALIDARG;
     }
-    return (uint32_t)IDXGISwapChain_SetFullscreenState(self, (BOOL)a[1], target);
+    if (a[1] != 0u) {
+        b11_display_refuse("IDXGISwapChain::SetFullscreenState(TRUE, output %08x): not passed to DXGI, answered "
+                           "DXGI_ERROR_NOT_CURRENTLY_AVAILABLE (no display mode is set)", a[2]);
+        return (uint32_t)DXGI_ERROR_NOT_CURRENTLY_AVAILABLE;
+    }
+    return (uint32_t)IDXGISwapChain_SetFullscreenState(self, FALSE, target);
 }
 
 B11_FN(IDXGISwapChain, GetFullscreenState) {
@@ -2315,8 +2382,15 @@ B11_FN(IDXGISwapChain, ResizeBuffers) {
     return (uint32_t)IDXGISwapChain_ResizeBuffers(self, a[1], a[2], a[3], (DXGI_FORMAT)a[4], a[5]);
 }
 
+/* Only to a windowed swap chain, which every one the bridge creates is (the display mode, above b11_swap_desc_in). */
 B11_FN(IDXGISwapChain, ResizeTarget) {
+    BOOL full = TRUE;
     B11_SELF(IDXGISwapChain)
+    if (FAILED(IDXGISwapChain_GetFullscreenState(self, &full, NULL)) || full) {
+        b11_display_refuse("IDXGISwapChain::ResizeTarget on a swap chain DXGI does not report windowed: not passed to "
+                           "DXGI, answered DXGI_ERROR_NOT_CURRENTLY_AVAILABLE (no display mode is set)");
+        return (uint32_t)DXGI_ERROR_NOT_CURRENTLY_AVAILABLE;
+    }
     return (uint32_t)IDXGISwapChain_ResizeTarget(self, B11_P(1));
 }
 
@@ -3814,8 +3888,11 @@ static uint32_t b11_x_D3D11CreateDeviceAndSwapChain(struct lift_ctx *c, const ui
         return (uint32_t)E_INVALIDARG;
     }
     hr = D3D11CreateDeviceAndSwapChain(adapter, (D3D_DRIVER_TYPE)a[1], NULL, B11_DEVICE_FLAGS(a[3]), B11_P(4), a[5], a[6],
-                                       b11_swap_desc_in(a[7], &desc), a[8] != 0u ? &swap : NULL, a[9] != 0u ? &device : NULL, B11_P(10),
-                                       a[11] != 0u ? &context : NULL);
+                                       b11_swap_desc_in(a[7], &desc, "D3D11CreateDeviceAndSwapChain"), a[8] != 0u ? &swap : NULL,
+                                       a[9] != 0u ? &device : NULL, B11_P(10), a[11] != 0u ? &context : NULL);
+    if (SUCCEEDED(hr) && a[7] != 0u) {
+        b11_no_alt_enter(swap, desc.OutputWindow);
+    }
     b11_debug_created(hr, "D3D11CreateDeviceAndSwapChain");
     b11_out_obj(hr, swap, K_IDXGISwapChain, a[8]);
     b11_out_obj(hr, device, K_ID3D11Device, a[9]);

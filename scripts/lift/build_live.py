@@ -15,6 +15,9 @@
                                                    live-run slot; exit code 3 when one is not free by then
     python scripts/lift/build_live.py --run --stall 900  no line from live.exe for 900 s: its guest threads are
                                                    dumped (guest_threads.py) and the run ended
+    python scripts/lift/build_live.py --run --run-only --exe <folder>/live.exe   run a copy of live.exe and
+                                                   lifted.dll at another path (Windows keeps a compatibility layer by
+                                                   path); its log and status are this folder's as for any run
 
 Output in generated/lifted/live/ (git-ignored):
 
@@ -33,7 +36,12 @@ Output in generated/lifted/live/ (git-ignored):
                              started and when it ended (run_log.compat_layer, read in the slot; the launcher prints the
                              first before the run), the checkout's commit and whether tracked files other than the
                              records (run_archive.RECORDS) differed from it (the committed port/lifted_live/status.json
-                             is written only with --record, and by gate.py --record)
+                             is written only with --record, and by gate.py --record), and the desktop's display mode
+                             before and after the run (display_mode_before, display_mode_after, read in the slot) with
+                             display_mode_changed: why the run counts as one that changed it, or null
+
+No run may change the desktop's display mode. --run reads it before and after the run, live.exe's report says whether it
+changed (run_log.display_mode_change), and a run that changed it makes the exit code 1 with a "FAILED:" line.
 
 The inventory's lifted sources are reused while core/.lift_stamp says the tools that wrote them are this checkout's
 (LIFT_SOURCES, the capstone version, the image and the inventory rows read); otherwise, and with --relift, they are
@@ -561,18 +569,20 @@ def dump_threads(pid: int) -> None:
     print(f"guest threads dumped to {OUT / 'stall_dump.txt'}", flush=True)
 
 
-def run_live(extra_args, lock_wait: float | None = None, stall: float | None = None) -> tuple[int, str, dict]:
+def run_live(extra_args, lock_wait: float | None = None, stall: float | None = None, exe: Path | None = None) -> tuple[int, str, dict]:
     """last_run.txt grows as live.exe prints (run_log.py) and is stdout then stderr once it ends; line_times.tsv
     beside it has each line's time (fps_report.py). live.exe is passed this launcher's right to take the foreground
     window, when it has one (run_log.allow_foreground). stall: no line for that long ends the run (dump_threads).
     Returns the exit code, the output and live.exe's compatibility layer when the run started (read in the slot, just
     before it) and when it ended: the value can appear while a run goes on. An earlier run's stall_dump.txt is removed
-    only once this run has the slot."""
-    exe = OUT / "live.exe"
+    only once this run has the slot. exe: a copy of live.exe at another path (--exe), OUT/live.exe by default."""
+    exe = OUT / "live.exe" if exe is None else Path(exe)
     with live_lock.acquire("live.exe (build_live.py --run)", timeout=lock_wait):
         layer = run_log.compat_layer(exe)
         (OUT / "stall_dump.txt").unlink(missing_ok=True)
         print(run_log.launcher_line(exe, layer=layer), flush=True)
+        before = run_log.desktop_modes()
+        print(f"launcher: display mode before the run: {before}", flush=True)
         try:
             code, out, err = run_log.run([exe, "--image", OUT / "image.bin", "--game-dir", IMAGE_PATH.parent,
                                           "--profile", OUT / "profile", *extra_args], OUT / "last_run.txt",
@@ -582,10 +592,13 @@ def run_live(extra_args, lock_wait: float | None = None, stall: float | None = N
             print(f"live.exe printed nothing for {stalled.seconds:.0f} s (--stall): it was ended", flush=True)
             code, out, err = 1, stalled.out, stalled.err
         at_end = run_log.compat_layer(exe)
+        after = run_log.desktop_modes()
+    print(f"launcher: display mode after the run: {after}", flush=True)
     if at_end != layer:
         print(f"launcher: the compatibility layer of {exe} changed during the run: {layer or 'none'} when it started, "
               f"{at_end or 'none'} when it ended (status.json records both)", flush=True)
-    return code, out + err, {"compat_layer": layer or "none", "compat_layer_at_end": at_end or "none"}
+    return code, out + err, {"compat_layer": layer or "none", "compat_layer_at_end": at_end or "none",
+                             "display_mode_before": before, "display_mode_after": after}
 
 
 STATUS = LIVE_DIR / "status.json"  # the recorded status (--record); every run's is OUT/status.json
@@ -623,7 +636,9 @@ def write_status(text: str, run: dict, record: bool = False, archive: Path = run
         status[key] = int(hit.group(1)) if hit else None
     client = re.search(r"^client area:\s+(\d+x\d+) at the first Present", text, re.M)
     status["client_area"] = client.group(1) if client else None
-    status.update(run)  # with compat_layer and compat_layer_at_end (run_live)
+    status.update(run)  # with compat_layer and compat_layer_at_end, display_mode_before and display_mode_after (run_live)
+    status["display_mode_changed"] = run_log.display_mode_change(text, run.get("display_mode_before", ""),
+                                                                 run.get("display_mode_after", "")) or None
     if record:
         folder = run_archive.keep(OUT / "last_run.txt", archive, ROOT, f"run: {run['command']}\nrecorded by: the same command",
                                   {"live.exe": run["live_exe_sha256"], "lifted.dll": run["lifted_dll_sha256"]})
@@ -650,6 +665,10 @@ def main(argv=None) -> int:
                     help="with --run: add code the run reaches outside the inventory to port/lifted_live/extra_functions.tsv, "
                          "rebuild and run again")
     ap.add_argument("--max-rounds", type=int, default=200, help="runs a --run --discover may do")
+    ap.add_argument("--exe", type=Path, default=None, metavar="PATH",
+                    help="with --run --run-only: run this copy of live.exe, with the same lifted.dll beside it, instead of "
+                         "generated/lifted/live/live.exe (a path of its own: Windows keeps compatibility layers by path); "
+                         "the log and the status go to generated/lifted/live as for any run")
     ap.add_argument("--record", action="store_true",
                     help="with --run: also write port/lifted_live/status.json and keep the run's log (run_archive.py)")
     ap.add_argument("--archive", type=Path, default=run_archive.DEFAULT_ROOT,
@@ -676,6 +695,8 @@ def main(argv=None) -> int:
         ap.error("--log-at builds probes into lifted.dll; --exe-only does not build it")
     if (args.record or args.discover or args.run_only) and not args.run:
         ap.error("--record, --discover and --run-only are about a run: use them with --run")
+    if args.exe is not None and not (args.run_only and not args.discover):
+        ap.error("--exe runs a copy of the last build as it is: use it with --run --run-only, without --discover")
     args.probes = live_probes.merge(live_probes.load_defaults(), args.log_at)
     if args.check_core:
         return check_core(args)
@@ -700,15 +721,22 @@ def build_and_run(args, argv) -> int:
             missing = [name for name in ("live.exe", "lifted.dll") if not (OUT / name).exists()]
             if missing:
                 raise toolchain.BuildError(f"--run-only: no {' and no '.join(missing)} in {OUT}: build them first (build_live.py)")
+            if args.exe is not None:
+                args.exe = args.exe.resolve()
+                other = [name for name in ("live.exe", "lifted.dll") if not (args.exe.parent / name).exists()
+                         or run_archive.sha256(args.exe.parent / name) != run_archive.sha256(OUT / name)]
+                if args.exe.name != "live.exe" or other:
+                    raise toolchain.BuildError(f"--exe {args.exe}: not a live.exe beside a lifted.dll that are copies of "
+                                               f"{OUT}'s ({', '.join(other) or 'the name'} differs)")
         else:
             if not args.exe_only:
                 build_dll(args, timings)
             build_exe()
         if args.survey:
             args.live_args += ["--survey", str(stack_bytes_table())]
-        code, text, found, run, missing = 0, "", [], {}, None
+        code, text, found, run, missing, layer = 0, "", [], {}, None, {}
         for _ in range(args.max_rounds if args.run else 0):
-            code, text, layer = run_live(args.live_args, args.lock_wait, args.stall)
+            code, text, layer = run_live(args.live_args, args.lock_wait, args.stall, args.exe)
             if not args.survey:
                 run = {**run_record(sys.argv[1:] if argv is None else list(argv)), "live_args": list(args.live_args), **layer}
             hit = MISSING_CODE.search(text)
@@ -725,6 +753,7 @@ def build_and_run(args, argv) -> int:
     print(", ".join(f"{k} {v:.1f}s" for k, v in timings.items()) + f", total {time.perf_counter() - t_start:.1f}s")
     if args.run and not args.survey:
         write_status(text, run, args.record, args.archive)
+    changed = run_log.display_mode_change(text, layer.get("display_mode_before", ""), layer.get("display_mode_after", ""))
     if args.run:
         if found:
             print(f"added {len(found)} functions outside the inventory: " + " ".join(f"{e:08x}" for e in found[:40])
@@ -734,6 +763,9 @@ def build_and_run(args, argv) -> int:
                   "port/lifted_live/extra_functions.tsv, rebuilds and runs again")
         shown = [line for line in text.splitlines() if not line.startswith(("imports called:", "-> "))]
         print("\n".join(line[:460] for line in shown[-14:]))
+        if changed:
+            print(f"FAILED: the run changed the desktop's display mode, which no run may: {changed}")
+            return 1
         return code
     print(OUT / "live.exe")
     return 0

@@ -59,8 +59,12 @@ failed:
               same place every 50 frames) until 10 s after the battle's conflict-phase probe (0x1018583f), at
               the latest after 900 s; --max-insns 0 lifts the default budget of 200e9 instructions per guest thread.
               The step fails when a rung of the committed milestone
-              ladder is no longer reached or compared; it shows the client area and the compatibility layer the run
-              had, since the click is given for a 3840x2160 client area and scaled to the real one.
+              ladder is no longer reached or compared, and when the run changed the desktop's display mode
+              (status.json display_mode_changed: live.exe's report or build_live.py's readings before and after);
+              it shows the client area, the compatibility layer and the display mode the run had, since the click
+              is given for a 3840x2160 client area and scaled to the real one.
+    display   the desktop's display mode when the gate began and when it ended (run_log.desktop_modes); fails when
+              they differ: no step may change it
 
 start-up and entry say first when live.exe runs under a Windows compatibility layer (run_log.compat_layer):
 compare_orig.py then runs the lifted side from a path without one (compare_orig.lifted_exe), and only a layer on that
@@ -272,11 +276,24 @@ def step_run(record: bool, records: Path = milestones.RECORDS) -> tuple[bool, st
     report += re.findall(r"^(?:REACHED: guest address .*|REACHED: stopped .*|REACHED: ran .*|window: .*)$", log, re.M)
     report += [f"new: {', '.join(gained)}" + ("" if record else " (not recorded: run with --record)")] if gained else []
     report += [f"LOST: {', '.join(lost)}"] if lost else []
-    if record and not lost:
+    report += [f"display mode: {status.get('display_mode_before') or 'not read'} before the run, "
+               f"{status.get('display_mode_after') or 'not read'} after it"] if status else []
+    changed = status.get("display_mode_changed") or ""
+    report += [f"DISPLAY MODE CHANGED by the run, which no run may: {changed}"] if changed else []
+    if record and not lost and not changed:
         written = milestones.main(["--records", str(records)]) == 0
         report += [record_status() if written and status else
                    "not recorded: " + ("milestones.py wrote no ladder" if not written else f"no {STATUS} of this run")]
-    return not lost, "\n".join(report) if after["run"]["stopped_at"] or after["rungs"][0]["reached"] else text[-3000:]
+    return not lost and not changed, ("\n".join(report) if after["run"]["stopped_at"] or after["rungs"][0]["reached"]
+                                      else text[-3000:] + ("\n" + report[-1] if changed else ""))
+
+
+def display_check(at_start: str) -> tuple[bool, str]:
+    """The last step: the desktop's display mode as the gate began (at_start) and now."""
+    now = run_log.desktop_modes()
+    if now != at_start:
+        return False, f"CHANGED while the gate ran, which no step may: {at_start} when it began, {now} at its end"
+    return True, f"{now} when the gate began and at its end"
 
 
 def main(argv=None) -> int:
@@ -310,6 +327,8 @@ def run_steps(args) -> int:
              ("build", step_build, why), ("start-up", lambda: step_startup(args.record), why),
              ("entry", lambda: step_entry(args.record), why), ("eh", step_eh, why), ("re-entry", step_reentry, why),
              ("run", lambda: step_run(args.record, args.records.resolve()), why)]
+    display_at_start = run_log.desktop_modes()
+    steps.append(("display", lambda: display_check(display_at_start), ""))
     failed = []
     for name, fn, skip in steps:
         if skip:

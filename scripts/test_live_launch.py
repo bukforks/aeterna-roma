@@ -52,6 +52,9 @@ print("done", flush=True)
 """
 OUT_LINES = ["REACHED: one", "ready"]
 ERR_LINE = "guest: no line endguest: two"
+# run_log.desktop_modes's form, and the desktop as a lifted run switched it (NVIDIA App's log, 2026-11-30 22:11-22:13).
+DESKTOP = r"\\.\DISPLAY1 3840x2160 240 Hz 32 bpp; \\.\DISPLAY2 1920x1080 60 Hz 32 bpp"
+OTHER = r"\\.\DISPLAY1 2560x1440 240 Hz 32 bpp; \\.\DISPLAY2 1920x1080 60 Hz 32 bpp"
 
 
 def wait_for(condition, seconds: float = 30.0) -> bool:
@@ -169,6 +172,40 @@ class RunLogTest(unittest.TestCase):
         self.assertIn(f"passed process {child.pid} the right", granted)
         line = run_log.allow_foreground(child.pid)  # the real call
         self.assertTrue(line.startswith("launcher: ") and str(child.pid) in line)
+
+
+class DisplayModeTest(unittest.TestCase):
+    """No run may change the desktop's display mode: run_log.desktop_modes reads it in live.exe's form, and
+    display_mode_change says a run changed it by live.exe's report line or by the launcher's readings. live_main.c
+    reads it at the start and in its report and makes a change the exit status 1 (checks of the source)."""
+
+    MODE = r"\\\\\.\\DISPLAY\d+ (?:\d+x\d+ \d+ Hz \d+ bpp|mode not readable)"
+
+    def test_desktop_modes_reads_every_attached_display(self):
+        self.assertRegex(run_log.desktop_modes(), rf"^(?:{self.MODE}(?:; {self.MODE})*|no display attached to the desktop)$")
+
+    def test_a_change_by_the_report_or_by_the_readings(self):
+        same = f"x\ndisplay mode:                 {DESKTOP} at the start and at the end\ny\n"
+        changed = f"display mode:                 CHANGED during the run: {DESKTOP} at the start, {OTHER} at the end\n"
+        self.assertEqual(run_log.display_mode_change(same, DESKTOP, DESKTOP), "")
+        self.assertEqual(run_log.display_mode_change("", DESKTOP, DESKTOP), "")  # a log cut before its report
+        self.assertEqual(run_log.display_mode_change(changed, DESKTOP, DESKTOP),
+                         f"live.exe's report: {DESKTOP} at the start, {OTHER} at the end")
+        self.assertEqual(run_log.display_mode_change(changed, DESKTOP, OTHER),
+                         f"live.exe's report: {DESKTOP} at the start, {OTHER} at the end; "
+                         f"the launcher read {DESKTOP} before the run and {OTHER} after it")
+        self.assertEqual(run_log.DISPLAY_LINE.search(same).group(4), DESKTOP)
+
+    def test_live_main_reads_reports_and_fails_on_a_change(self):
+        text = (ROOT / "port" / "lifted_live" / "live_main.c").read_text(encoding="utf-8", errors="replace")
+        main = text[text.index("\nint main(int argc, char **argv) {"):]
+        self.assertLess(main.index("setvbuf(stdout, NULL, _IONBF, 0);"), main.index("display_start();"))
+        self.assertIn("SetProcessDPIAware()", text[text.index("static void display_start(void) {"):])
+        self.assertIn('"display mode:                 CHANGED during the run: %s at the start, %s at the end\\n"', text)
+        self.assertIn('"display mode:                 %s at the start and at the end\\n"', text)
+        self.assertIn("if (g_display_changed) {\n        return 1;", main)
+        self.assertIn("return stopped || g_display_changed;", main)  # the --record-stop path
+        self.assertIn("TerminateProcess(GetCurrentProcess(), g_display_changed ? 1u : 0u);", text)
 
 
 class RunnerOutputTest(unittest.TestCase):
@@ -483,12 +520,16 @@ class RunLiveTest(unittest.TestCase):
         self.events.append("acquire")
         return FakeSlot(self.events)
 
-    def run_live(self, layers: list[str]):
-        values = iter(layers)
+    def run_live(self, layers: list[str], modes: tuple[str, str] = (DESKTOP, DESKTOP)):
+        values, readings = iter(layers), iter(modes)
 
         def compat_layer(exe):
             self.events.append(f"layer of {Path(exe).name}")
             return next(values)
+
+        def desktop_modes():
+            self.events.append("display mode")
+            return next(readings)
 
         def run(command, log, **kw):
             kept = (self.out / "stall_dump.txt").exists()
@@ -498,7 +539,7 @@ class RunLiveTest(unittest.TestCase):
         bl, printed = self.build_live, io.StringIO()
         with mock.patch.object(bl, "OUT", self.out), mock.patch.object(bl.live_lock, "acquire", self.acquire), \
                 mock.patch.object(bl.run_log, "compat_layer", compat_layer), mock.patch.object(bl.run_log, "run", run), \
-                contextlib.redirect_stdout(printed):
+                mock.patch.object(bl.run_log, "desktop_modes", desktop_modes), contextlib.redirect_stdout(printed):
             result = bl.run_live(["--max-frames", "1"])
         return result, printed.getvalue()
 
@@ -507,18 +548,29 @@ class RunLiveTest(unittest.TestCase):
         layer = r"HKCU AppCompatFlags\Layers: HIGHDPIAWARE"
         (code, text, layers), printed = self.run_live(["", layer])
         self.assertEqual((code, text), (0, "out\nerr\n"))
-        self.assertEqual(self.events, ["acquire", "layer of live.exe", "start live.exe, earlier stall dump removed",
-                                       "layer of live.exe", "release"])
-        self.assertEqual(layers, {"compat_layer": "none", "compat_layer_at_end": layer})
+        self.assertEqual(self.events, ["acquire", "layer of live.exe", "display mode", "start live.exe, earlier stall dump removed",
+                                       "layer of live.exe", "display mode", "release"])
+        self.assertEqual(layers, {"compat_layer": "none", "compat_layer_at_end": layer, "display_mode_before": DESKTOP,
+                                  "display_mode_after": DESKTOP})
         self.assertIn(f"launcher: compatibility layer of {self.out / 'live.exe'}: none; ", printed)
         self.assertIn(f"changed during the run: none when it started, {layer} when it ended", printed)
+        self.assertIn(f"launcher: display mode before the run: {DESKTOP}\n", printed)
+        self.assertIn(f"launcher: display mode after the run: {DESKTOP}\n", printed)
 
     def test_a_layer_that_stays_is_not_remarked(self):
         layer = r"HKCU AppCompatFlags\Layers: HIGHDPIAWARE"
         (_, _, layers), printed = self.run_live([layer, layer])
-        self.assertEqual(layers, {"compat_layer": layer, "compat_layer_at_end": layer})
+        self.assertEqual(layers, {"compat_layer": layer, "compat_layer_at_end": layer, "display_mode_before": DESKTOP,
+                                  "display_mode_after": DESKTOP})
         self.assertIn(f"{layer}; ", printed)
         self.assertNotIn("changed during the run", printed)
+
+    def test_the_display_mode_is_read_in_the_slot_before_and_after(self):
+        """As the run of 2026-11-30 22:11 left it while it lasted: the readings differ when the run switched the mode."""
+        (_, _, layers), printed = self.run_live(["", ""], (DESKTOP, OTHER))
+        self.assertEqual((layers["display_mode_before"], layers["display_mode_after"]), (DESKTOP, OTHER))
+        self.assertEqual(self.build_live.run_log.display_mode_change("", DESKTOP, OTHER),
+                         f"the launcher read {DESKTOP} before the run and {OTHER} after it")
 
     def test_no_slot_no_change(self):
         def busy(what, timeout=None, **kw):
@@ -1214,8 +1266,8 @@ class RunOutputsTest(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
 
-    def fake_run(self, extra_args, lock_wait=None, stall=None):
-        self.runs.append(list(extra_args))
+    def fake_run(self, extra_args, lock_wait=None, stall=None, exe=None):
+        self.runs.append(list(extra_args) + ([f"exe {exe}"] if exe is not None else []))
         (self.out / "last_run.txt").write_text(self.LOG + f"run {len(self.runs)}\n", encoding="utf-8", newline="\n")
         return 3, self.LOG, dict(self.LAYERS)
 
@@ -1302,6 +1354,43 @@ class RunOutputsTest(unittest.TestCase):
         for flag in ("--record", "--discover"):
             with self.assertRaises(SystemExit):
                 self.main(flag)
+
+    def test_exe_runs_a_copy_of_the_build_at_another_path(self):
+        """--exe: Windows keeps a compatibility layer by path, so a run without one needs live.exe at a path of its own."""
+        copy = self.tmp / "unlayered"
+        copy.mkdir()
+        for name in ("live.exe", "lifted.dll"):
+            shutil.copyfile(self.out / name, copy / name)
+        code, _ = self.main("--run", "--run-only", "--exe", str(copy / "live.exe"), "--", "--max-frames", "1")
+        self.assertEqual((code, self.builds, self.runs), (3, 0, [["--max-frames", "1", f"exe {copy / 'live.exe'}"]]))
+        self.runs.clear()
+        (copy / "lifted.dll").write_bytes(b"MZ another build")
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(self.build_live.main(["--run", "--run-only", "--exe", str(copy / "live.exe")]), 1)
+        self.assertEqual(self.runs, [])
+        self.assertIn("lifted.dll differs", err.getvalue())
+        for argv in (["--run", "--exe", str(copy / "live.exe")], ["--run", "--run-only", "--discover", "--exe", str(copy / "live.exe")]):
+            with self.assertRaises(SystemExit):
+                self.main(*argv)
+
+    def test_a_run_that_changed_the_display_mode_fails(self):
+        """By live.exe's report (live_main.c report()) or by the launcher's readings before and after the run."""
+        same = f"display mode:                 {DESKTOP} at the start and at the end\n"
+        changed = f"display mode:                 CHANGED during the run: {DESKTOP} at the start, {OTHER} at the end\n"
+        for log, after, failed in ((same, DESKTOP, None), (changed, DESKTOP, f"live.exe's report: {DESKTOP} at the start, {OTHER} at the end"),
+                                   (same, OTHER, f"the launcher read {DESKTOP} before the run and {OTHER} after it")):
+            with mock.patch.object(self, "LOG", self.LOG.replace("STOP: no lifted code at 12345678\n", log)), \
+                    mock.patch.object(self, "LAYERS", {**self.LAYERS, "display_mode_before": DESKTOP, "display_mode_after": after}):
+                code, printed = self.main("--run", "--run-only")
+            status = json.loads((self.out / "status.json").read_text(encoding="utf-8"))
+            self.assertEqual(status["display_mode_changed"], failed)
+            self.assertEqual((status["display_mode_before"], status["display_mode_after"]), (DESKTOP, after))
+            if failed:
+                self.assertEqual(code, 1)
+                self.assertIn(f"FAILED: the run changed the desktop's display mode, which no run may: {failed}", printed)
+            else:
+                self.assertEqual(code, 3)
+                self.assertNotIn("FAILED", printed)
 
 
 class LiftStampTest(unittest.TestCase):
