@@ -154,6 +154,23 @@ class RunStepTest(GateTest):
         self.assertIn("not recorded: ", text)
         self.assertFalse((self.tmp / "recorded_status.json").exists())
 
+    def test_the_records_folder_is_the_one_compared_and_recorded(self):
+        """--records: the run's rungs are compared by the watched records there, and the ladder is written from them."""
+        records, built, written = self.tmp / "records", [], []
+
+        def build(*args, **kw):
+            built.append((args, kw))
+            return ladder()
+
+        def main(argv):
+            written.append(argv)
+            return 1
+        with mock.patch.object(gate, "command", self.run_command()), mock.patch.object(gate.milestones, "build", build), \
+                mock.patch.object(gate.milestones, "main", main), contextlib.redirect_stdout(io.StringIO()):
+            gate.step_run(True, records)
+        self.assertEqual(built, [((gate.ROOT, records), {"startup": self.live / "verify_init.json", "entry": self.live / "verify_entry.json"})])
+        self.assertEqual(written, [["--records", str(records)]])
+
 
 class EntryStepTest(GateTest):
     def test_the_entry_comparison_just_made_is_the_one_checked(self):

@@ -1084,6 +1084,139 @@ and the page-validity rule, and the runner's dispatch between functions.
     python scripts/lift/live_verify.py coverage
     python scripts/lift/live_verify.py coverage --samples generated/lifted/live_profile/samples.tsv --write-profile --note "run: ..."
 
+### The original's records (the baseline)
+
+The rungs from VFS to the menu are compared by records of the original 32-bit
+game watched from outside (`milestones.py`, `compare_rungs.py`). The original
+is one build only: the 2023 build the port is made from, in
+`X:\decompilation\Total War Rome II`: `Rome2.exe` (TimeDateStamp `0x6480e753`)
+SHA-256 `332de1aac9303ce71dbee82fe2f8fcb9d2f82766ebd2e6943db6fe9dac30519d`
+with `empire.retail.dll` (`0x6480e696`) SHA-256
+`d0d9805f41b69f2e5e9a54fbe07c327f18e311e76116e219512ad328bde43528`.
+The Steam install (`C:\Program Files (x86)\Steam\steamapps\common\Total War
+Rome II`) is another build under the same file names and is never started or
+compared.
+
+Every watcher writes a provenance beside its records (`scripts/lift/provenance.py`):
+the images it saw alive, their SHA-256, PE TimeDateStamps, the DLL beside
+them, bitness, start time and compatibility layer, and the SHA-256 of each
+record it vouches for. A comparison says "not compared:" for an original record
+with no provenance, one whose provenance names no program, one of any other
+build or under the Steam folder, an original record whose provenance says it is
+of a launch other than one to the main menu (the `launch` block
+`run_original.py` adds: a `battle` or `replay` launch), a lifted record whose
+`live.exe` or `lifted.dll` is not the checkout's `generated/lifted/live` one,
+and any record changed since its provenance was written. A provenance with no
+`launch` block (a watcher run by hand, or the first `run_original.py` run,
+`20261130_210657`, a run to the menu) says nothing of the launch and is
+compared as before. Different compatibility layers on the two sides are said
+after the result. `port/lifted_live/verify_rungs.schema.json`
+is the form of a future `verify_rungs.json` holding these results; no tool
+writes it yet.
+
+`scripts/lift/run_original.py menu` makes the original's records. It refuses any
+build but the pinned one, takes the live-run slot, exports
+`HKCU\Software\The Creative Assembly` before and after, lists the owner's
+profile and the game folder before and after, arms `watch_game.py wait --out`
+and `watch_rungs.py`'s window and OutputDebugString recorders, starts
+`Rome2.exe -sptest` from its folder (profile folder `Rome2_autotest`, which must
+not exist before the run and is moved to the run's folder after it), closes it
+with WM_CLOSE 30 s after the first-frame banner (taskkill /T after that, and
+for a dialog, which is never answered), and copies `mods.log.txt` and
+`gfx.log.txt`. Before the launch it copies the owner's profile files of at most
+1 MiB (preferences and logs, not the saves) to the run's folder. It looks at the
+registry and the owner's profile again 150 s (`--settle-seconds`, no less)
+after the game ended: on the first launch NVIDIA App's NvBackend, which looks
+at the process list once a minute, logged the game's exit 42 s after it, and
+the owner's `scripts\preferences.script.txt` was rewritten in the same second,
+26 s after the launcher's first look. Each look's whole list is kept
+(`runs\<stamp>\owner_profile_{before,after,settled}.json`), the latest also as
+`owner_profile_last_look.json`, and the next pre-flight compares the profile
+with it, so a change after a run's last look is still caught. Any registry
+change to a key the Steam install shares, any change to the owner's profile
+(also one the owner made, for example by playing the Steam game), a dialog or a
+second `Rome2.exe` is a blocker, and no later launch starts while
+`run_original.blocked` exists; a `menu` refused for a profile change adds it to
+that file and takes the profile as it is then as the last look, so a person's
+removal of the file is what accepts the change. The file is written when a
+launch begins ("NOT COMPLETE") and again with the first look's blockers before
+the list after the run becomes the last look and `Rome2_autotest` is moved
+away; it is taken away only when the second look found nothing. So a launcher
+ended on the way (a closed console, a shell's time limit: a run to the menu
+takes about 200 s) leaves a stop, not a pass. `--check` prints the checks and
+starts nothing.
+
+The records are kept in one folder outside the repository that every checkout
+reads, `X:\Sandbox\aeterna-k\records` (each run's own folder under `runs\`).
+It is `run_original.py`'s default `--records`, and the stop file and the last
+look are always kept and looked for there, whatever `--records` names (a stop
+file in the `--records` folder also stops a launch):
+
+    python scripts/lift/run_original.py menu --reg-backup X:\Sandbox\aeterna-k\reg_backup
+    python scripts/lift/compare_rungs.py --records X:\Sandbox\aeterna-k\records
+    python scripts/lift/gate.py --records X:\Sandbox\aeterna-k\records
+
+The run conditions are part of the baseline and are not yet the same on both
+sides. Neither side uses the owner's profile: every launcher of `live.exe`
+(`build_live.py`, `battle_ticks.py`, `compare_orig.py`, `profile_live.py`)
+passes `--profile`, the runner answers `SHGetFolderPathW` for `CSIDL_APPDATA`
+(and the local, common and documents folders) with that folder and
+`GetTempPathW` with it too, and it stops when the game opens a file for
+writing, or creates, deletes or moves one, outside it, unless
+`--allow-writes 1` is given (`live_main.c`: the `SHGetFolderPathW` shim and
+`write_allowed`). So `build_live.py` runs read and write
+`generated\lifted\live\profile\The Creative Assembly\Rome2`, whose contents
+come from earlier lifted runs (`battle_ticks.py` runs on a copy of that
+folder, to which it adds its own `scripts\user.script.txt`). What differs is
+the profile folder's name and contents, and the argument: `live.exe` gives the
+game the command line `"<game folder>\Rome2.exe"` with no `-sptest`
+(`live_main.c`, unless `--mirror` gives one), so the lifted run uses `Rome2`
+under its `--profile` folder, while the original runs with `-sptest` on an
+empty `Rome2_autotest` (the game's defaults, no mod packs). `empire.retail.dll`
+names `"-sptest"` in one place: `0x101016c0` pushes it at `0x10101835`
+(operand `0x10101836`), looks for it in `GetCommandLineA()`, and when it is
+there replaces the folder's last `\` with `_autotest\`; that branch does
+nothing else, and `Rome2.exe` does not name the string. Records of the two are
+like for like only once both start from the same profile contents; until then
+a difference in `mods.log.txt`, `gfx.log.txt`, the windows or the log may come
+from the profile.
+
+The top level of the records folder holds the records of the last run to the
+menu: the reference `compare_rungs.py`, `gate.py` and `milestones.py` compare
+with `--records`. A run to the menu's records
+are also copied to `runs\<stamp>\records`, and
+`scripts/lift/rung_noise.py <runs\A\records> <runs\B\records>` compares two runs
+of the same build as the rungs compare them, classing each difference (order
+only, thread numbering or assignment, a repeated line's count, content): the
+noise floor below which an original-against-lifted difference says nothing of
+the lifting. It refuses two runs whose provenances name different launches
+(mode, arguments, switches, replay). `run_original.py manifest` (and every launch) rewrites
+`MANIFEST.tsv` in the records folder: each file's SHA-256, run, build and the
+run's conditions.
+
+`run_original.py replay --replay <file> --ticks N` (and `battle --ticks N`)
+starts the original on a new `Rome2_autotest` holding only the switches
+`battle_ticks.py run` gives a lifted run (`battle_ticks.switches`) and the
+replay, ends it after the engine's `sync_logger_tick_<N-1>_replay.txt`, and
+keeps the tick logs in `runs\<stamp>\ticks` with `ticks_provenance.json` (the
+image and DLL, the switches, no preferences at the start). Its watchers write
+their records (the Direct3D record, the file opens, the windows, the log,
+`mods.log.txt`, `gfx.log.txt`, their provenances, the monitor's trace and log)
+to `runs\<stamp>\records` only, so a battle or replay launch leaves the menu
+reference at the top level as it was, and its provenances name the launch, so
+its records are refused as that reference wherever they are put.
+`battle_ticks.py run` writes the same tick provenance for the lifted side. `battle_ticks.py compare
+<original ticks> <lifted ticks>` names tick 0, the engine's `replay_desync.txt`,
+the conflict tick and both sides' conditions (replay SHA-256, switches, packs,
+preferences at the start); a difference voids the comparison and one not
+recorded leaves it not established. With `--record
+port/lifted_live/verify_battle.json` it is the battle rung's check
+(`milestones.battle_check`), which passes only for the pinned original against
+this checkout's build. `battle_ticks.py phases <ticks>` prints the phase
+timeline with the names the image's notifier `0x10222380` gives the
+`MANAGER::set_battle_phase` values, and exits 0 only when the battle reached
+Complete (C or D).
+
 ## Mutation audit
 
 `scripts/lift/mutation_audit.py` measures what these tests would notice by

@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "port/lifted_live/verify_rungs.schema.json",
+  "title": "verify_rungs.json",
+  "description": "The form of port/lifted_live/verify_rungs.json, not yet written by any tool: the comparisons of the rungs checked by records watched from outside (scripts/lift/compare_rungs.py and milestones.d3d_check), each with the SHA-256 of the records it read and the builds those records are of (scripts/lift/provenance.py). The original side can only be the pinned 2023 build; a record of any other, the Steam install among them, is not compared and has no place here.",
+  "type": "object",
+  "required": ["written", "records", "original", "lifted", "rungs"],
+  "additionalProperties": false,
+  "properties": {
+    "written": {"type": "string", "format": "date-time"},
+    "records": {"type": "string", "description": "The folder of the watched records (milestones.py --records)."},
+    "original": {
+      "allOf": [{"$ref": "#/$defs/build"}],
+      "properties": {
+        "sha256": {"const": "332de1aac9303ce71dbee82fe2f8fcb9d2f82766ebd2e6943db6fe9dac30519d"},
+        "timestamp": {"const": 1686169427},
+        "dll_sha256": {"const": "d0d9805f41b69f2e5e9a54fbe07c327f18e311e76116e219512ad328bde43528"},
+        "dll_timestamp": {"const": 1686169238}
+      }
+    },
+    "lifted": {"$ref": "#/$defs/build"},
+    "rungs": {
+      "type": "object",
+      "description": "Each rung checked by watched records, by its milestones.py id.",
+      "propertyNames": {"enum": ["vfs", "adapters", "device", "window", "present", "menu"]},
+      "additionalProperties": {"$ref": "#/$defs/comparison"}
+    },
+    "conditions": {
+      "type": "object",
+      "description": "Comparisons that are not rungs but conditions of some (compare_rungs.CONDITIONS): gfx for the adapters and device rungs.",
+      "propertyNames": {"enum": ["gfx"]},
+      "additionalProperties": {"$ref": "#/$defs/comparison"}
+    }
+  },
+  "$defs": {
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "build": {
+      "type": "object",
+      "description": "The program the records are of, as its provenance names it: the image and the DLL beside it that holds the game (empire.retail.dll beside Rome2.exe, lifted.dll beside live.exe).",
+      "required": ["image", "sha256", "dll_sha256", "layer"],
+      "properties": {
+        "image": {"type": "string"},
+        "sha256": {"$ref": "#/$defs/sha256"},
+        "timestamp": {"type": ["integer", "null"], "description": "The image's PE TimeDateStamp."},
+        "dll_sha256": {"$ref": "#/$defs/sha256"},
+        "dll_timestamp": {"type": ["integer", "null"]},
+        "layer": {"type": "string", "description": "The compatibility layer Windows gave the image's path; empty for none."}
+      }
+    },
+    "comparison": {
+      "type": "object",
+      "required": ["compared", "comparison", "records"],
+      "additionalProperties": false,
+      "properties": {
+        "compared": {"type": "boolean", "description": "The check passed on records of these builds."},
+        "comparison": {"type": "string", "description": "The check's own sentence, \"not compared: ...\" when it could not run."},
+        "records": {
+          "type": "object",
+          "description": "The records the check read, by file name, with their SHA-256.",
+          "additionalProperties": {"$ref": "#/$defs/sha256"}
+        }
+      }
+    }
+  }
+}

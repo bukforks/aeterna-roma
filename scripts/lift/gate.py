@@ -7,6 +7,8 @@
                                            entry_point comparisons (port/lifted_live/verify_init.json, verify_entry.json)
     python scripts/lift/gate.py --lock-wait S   wait at most S seconds for this checkout's lock and for the live-run
                                            slot; exit code 3 when one is not free by then
+    python scripts/lift/gate.py --records <dir>   compare the run's rungs by the watched records in <dir>
+                                           (default generated/lifted/d3d_watch; docs/lifted_tier.md names the shared folder)
 
 Steps, cheapest first; a failed step does not keep the later ones from running, and the exit code is 1 when any
 failed:
@@ -254,12 +256,12 @@ def record_status() -> str:
     return f"recorded: {milestones.LADDER.name}, {RECORDED_STATUS.name}"
 
 
-def step_run(record: bool) -> tuple[bool, str]:
+def step_run(record: bool, records: Path = milestones.RECORDS) -> tuple[bool, str]:
     with live_lock.acquire("gate.py run", timeout=LOCK_WAIT[0]):
         STATUS.unlink(missing_ok=True)  # an earlier run's is not this one's (gone only once this one has the slot)
         _, text = command(str(LIFT / "build_live.py"), "--run", "--run-only", "--", *milestones.LADDER_RUN_ARGS)
     before = json.loads(milestones.LADDER.read_text(encoding="utf-8"))
-    after = milestones.build(ROOT, startup=FRESH_STARTUP, entry=FRESH_ENTRY)
+    after = milestones.build(ROOT, records, startup=FRESH_STARTUP, entry=FRESH_ENTRY)
     lost, gained = milestones.lost_and_gained(before, after)
     status = json.loads(STATUS.read_text(encoding="utf-8")) if STATUS.exists() else {}
     log = (LIVE / "last_run.txt").read_text(encoding="utf-8", errors="replace") if status else ""
@@ -271,7 +273,7 @@ def step_run(record: bool) -> tuple[bool, str]:
     report += [f"new: {', '.join(gained)}" + ("" if record else " (not recorded: run with --record)")] if gained else []
     report += [f"LOST: {', '.join(lost)}"] if lost else []
     if record and not lost:
-        written = milestones.main([]) == 0
+        written = milestones.main(["--records", str(records)]) == 0
         report += [record_status() if written and status else
                    "not recorded: " + ("milestones.py wrote no ladder" if not written else f"no {STATUS} of this run")]
     return not lost, "\n".join(report) if after["run"]["stopped_at"] or after["rungs"][0]["reached"] else text[-3000:]
@@ -283,6 +285,8 @@ def main(argv=None) -> int:
     ap.add_argument("--record", action="store_true", help="write the milestone ladder the run gives")
     ap.add_argument("--lock-wait", type=float, default=None, metavar="SECONDS",
                     help="wait at most this long for this checkout's lock and for a live-run slot (exit 3 after)")
+    ap.add_argument("--records", type=Path, default=milestones.RECORDS,
+                    help="folder of the watched records the run's rungs are compared by (milestones.py --records)")
     args = ap.parse_args(argv)
     LOCK_WAIT[0] = args.lock_wait
     try:
@@ -305,7 +309,7 @@ def run_steps(args) -> int:
              ("openssl", step_openssl, "--quick" if args.quick else "" if IMAGE_PATH.exists() else "no game image in this checkout"),
              ("build", step_build, why), ("start-up", lambda: step_startup(args.record), why),
              ("entry", lambda: step_entry(args.record), why), ("eh", step_eh, why), ("re-entry", step_reentry, why),
-             ("run", lambda: step_run(args.record), why)]
+             ("run", lambda: step_run(args.record, args.records.resolve()), why)]
     failed = []
     for name, fn, skip in steps:
         if skip:

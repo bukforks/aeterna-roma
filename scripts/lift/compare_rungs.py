@@ -48,12 +48,23 @@ Direct3D ones:
           slowest sections (0x112dcee0: "%s: Top %d took %d ms (%.1f%%)" at 0x11898a3c, "  %d: %s, %d ms (%.1f%%)"
           at 0x11898a5c and 0x11898a78), which is in the order of their times.
 
+  gfx     not a rung of its own: a condition the adapter and device rungs report beside their Direct3D records
+          (milestones.py). <role>_gfx.log.txt, copied by watch_rungs.py vfs-log: the game's own account of the adapter
+          it found and the settings it chose, which it writes to logs\\gfx.log.txt in its profile folder. The lines
+          are the image's format strings filled in: 'device_description = "%s"' at 0x118be5cc (referenced at
+          0x1142b184), 'vendor_id = 0x%x' at 0x118be5e8 (0x1142b1d3), 'final_quality = %d' at 0x118be734 (0x1142baa6),
+          'sixty_four_bit_OS = %s' at 0x118bea0c (0x114262c6). Compared line for line.
+
 entry_point is not compared here: what can be seen of the original from outside (its file opens, its windows, its
 log, its Direct3D calls) does not tell where DLL init ends and entry_point begins. It is compared from inside, by
 scripts/lift/compare_orig.py --entry, whose result milestones.py reads.
 
-A comparison that lacks a record says "not compared:" and which. scripts/lift/watch_rungs.py says what each
-collector does to the watched program.
+A comparison that lacks a record says "not compared:" and which. So does one whose record is not known to be of the
+pinned 2023 build, or (for a watched lifted record) of this checkout's live.exe and lifted.dll: each record has a
+provenance beside it (scripts/lift/provenance.py), and the checks take `live`, the folder of the build the lifted
+records must be of (milestones.py and main(): the checkout's generated/lifted/live). The menu's lifted side is the
+checkout's own run log and needs none. scripts/lift/watch_rungs.py says what each collector does to the watched
+program.
 """
 from __future__ import annotations
 
@@ -62,9 +73,12 @@ import re
 import sys
 from pathlib import Path
 
+import provenance
+
 ROOT = Path(__file__).resolve().parents[2]
 RECORDS = ROOT / "generated" / "lifted" / "d3d_watch"
-RUN_LOG = ROOT / "generated" / "lifted" / "live" / "last_run.txt"
+LIVE = ROOT / "generated" / "lifted" / "live"
+RUN_LOG = LIVE / "last_run.txt"
 WATCHED = (("original", "the original game"), ("lifted", "the lifted run"))
 WATCH_FILES = "python scripts/lift/watch_game.py wait"
 WATCH_RUNGS = "python scripts/lift/watch_rungs.py watch"
@@ -136,11 +150,15 @@ def at(items: list[str], i: int) -> str:
     return items[i] if i < len(items) else "(no more)"
 
 
-def log_check(records: Path, run_log: str, marker: str = MENU_MARKER) -> tuple[bool, str]:
-    """The menu rung: the original's log through the marker line against the lifted run's."""
+def log_check(records: Path, run_log: str, live: Path | None = None, marker: str = MENU_MARKER) -> tuple[bool, str]:
+    """The menu rung: the original's log through the marker line against the lifted run's (the run log: no watched
+    record of the lifted side, so `live` is not needed)."""
     original = records / "original_log.txt"
     if not original.is_file():
         return False, f"not compared: no record of the original game's log (original_log.txt); to record one: {WATCH_RUNGS} --log"
+    refused = provenance.original_refusal(records, "log")
+    if refused:
+        return False, refused
     parts = {"the original game (original_log.txt)": through(log_lines(read_messages(original)), marker),
              "the lifted run (its run log)": through(log_lines(guest_messages(run_log)), marker)}
     unmarked = [whose for whose, lines in parts.items() if lines is None]
@@ -174,7 +192,7 @@ def data_files(lines: list[str]) -> list[str]:
     return list(seen)
 
 
-def vfs_check(records: Path, run_log: str = "") -> tuple[bool, str]:
+def vfs_check(records: Path, run_log: str = "", live: Path | None = LIVE) -> tuple[bool, str]:
     """The VFS rung: the game's own account of the packs it looked at (mods.log.txt), and the order in which the
     process first opened the data folder's .pack files. Both must be the same."""
     needed = [(records / f"{name}_{kind}.txt", f"{what} {who} ({name}_{kind}.txt)", how + (" --exe live.exe" if name == "lifted" else ""))
@@ -184,6 +202,9 @@ def vfs_check(records: Path, run_log: str = "") -> tuple[bool, str]:
     missing = [f"{whose}; to make one, {how}" for path, whose, how in needed if not path.is_file()]
     if missing:
         return False, "not compared: no " + "; no ".join(missing)
+    refused = provenance.refusal(records, "mods.log", live) or provenance.refusal(records, "files", live)
+    if refused:
+        return False, refused
     mods = [path.read_text(encoding="utf-8", errors="replace").splitlines() for path, _, _ in needed[:2]]
     packs = [[f for f in data_files(path.read_text(encoding="utf-8", errors="replace").splitlines()) if f.endswith(".pack")]
              for path, _, _ in needed[2:]]
@@ -199,7 +220,7 @@ def vfs_check(records: Path, run_log: str = "") -> tuple[bool, str]:
         i = first_difference(x, y)
         said.append(text + f"the same for {i:,}, then original: {at(x, i)[:120]} | lifted: {at(y, i)[:120]}"
                     + ("; the shorter is the beginning of the other" if i == min(len(x), len(y)) else ""))
-    return mods[0] == mods[1] and packs[0] == packs[1], "; ".join(said)
+    return mods[0] == mods[1] and packs[0] == packs[1], "; ".join(said) + provenance.layer_note(records, "files")
 
 
 # --- the windows -----------------------------------------------------------------------------------------------
@@ -242,30 +263,54 @@ def first_windows(lines: list[str]) -> list[str]:
     return out
 
 
-def window_check(records: Path, run_log: str = "") -> tuple[bool, str]:
+def window_check(records: Path, run_log: str = "", live: Path | None = LIVE) -> tuple[bool, str]:
     """The window rung: the program's windows as first seen."""
     paths = [(records / f"{name}_windows.txt", f"{who} ({name}_windows.txt)") for name, who in WATCHED]
     missing = [whose for path, whose in paths if not path.is_file()]
     if missing:
         return False, f"not compared: no record of the windows of {' or of '.join(missing)}; to record one: {WATCH_RUNGS} --windows"
+    refused = provenance.refusal(records, "windows", live)
+    if refused:
+        return False, refused
     x, y = (first_windows(path.read_text(encoding="utf-8", errors="replace").splitlines()) for path, _ in paths)
     empty = [whose for (_, whose), seen in zip(paths, (x, y)) if not seen]
     if empty:
         return False, f"not compared: no window of the program in the record of {' or of '.join(empty)}"
     text = f"the program's windows as first seen: {len(y)} in the lifted run against the original's {len(x)}, "
+    note = provenance.layer_note(records, "windows")
+    if x == y:
+        return True, text + "the same" + note
+    i = first_difference(x, y)
+    return False, text + f"the same for {i}, then original: {at(x, i)} | lifted: {at(y, i)}" + note
+
+
+def gfx_check(records: Path, run_log: str = "", live: Path | None = LIVE) -> tuple[bool, str]:
+    """The game's own gfx.log.txt of both sides, line for line (see the module text, gfx)."""
+    paths = [(records / f"{name}_gfx.log.txt", f"{who} ({name}_gfx.log.txt)") for name, who in WATCHED]
+    missing = [f"{whose}; to make one, after a run: {VFS_LOG}" + (" --exe live.exe" if name == "lifted" else "")
+               for (path, whose), (name, _) in zip(paths, WATCHED) if not path.is_file()]
+    if missing:
+        return False, "not compared: no copy of the gfx.log.txt of " + "; no copy of the gfx.log.txt of ".join(missing)
+    refused = provenance.refusal(records, "gfx.log", live)
+    if refused:
+        return False, refused
+    x, y = (path.read_text(encoding="utf-8", errors="replace").splitlines() for path, _ in paths)
+    text = f"the game's gfx.log.txt: {len(y)} lines of the lifted run against the original's {len(x)}, "
     if x == y:
         return True, text + "the same"
     i = first_difference(x, y)
-    return False, text + f"the same for {i}, then original: {at(x, i)} | lifted: {at(y, i)}"
+    return False, text + f"the same for {i}, then original: {at(x, i)[:160]} | lifted: {at(y, i)[:160]}"
 
 
 CHECKS = {"vfs": vfs_check, "window": window_check, "menu": log_check}
+CONDITIONS = {"gfx": gfx_check}  # printed by main() and reported beside the adapter and device rungs, never a rung of their own
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--records", type=Path, default=RECORDS, help="folder of the watched records")
     ap.add_argument("--run-log", type=Path, default=RUN_LOG, help="the lifted run's log (build_live.py --run writes last_run.txt)")
+    ap.add_argument("--live", type=Path, default=LIVE, help="the build the lifted records must be of (default this checkout's generated/lifted/live)")
     ap.add_argument("--data-files", type=Path, help="print the data files this <role>_files.txt's process opened, at their first open")
     args = ap.parse_args(argv)
     if args.data_files:
@@ -273,8 +318,8 @@ def main(argv=None) -> int:
         return 0
     run_log = args.run_log.read_text(encoding="utf-8", errors="replace") if args.run_log.is_file() else ""
     passed = True
-    for key, check in CHECKS.items():
-        ok, text = check(args.records, run_log)
+    for key, check in {**CHECKS, **CONDITIONS}.items():
+        ok, text = check(args.records, run_log, args.live)
         passed &= ok
         print(f"{key:12s} {'same' if ok else '-   '}  {text}")
     return 0 if passed else 1
