@@ -39,33 +39,33 @@
   },
   "hot": {
     "list": "port/lifted_live/hot_functions.tsv",
-    "list_sha256": "0ec557d5dd742fee0274e94000246c87ec37a1d317cfe8fa6df3fd3e02a2ba20",
-    "functions": 400,
+    "list_sha256": "365d2a23c89a920f9ee943eec20979b88668053b5d3c9688e45fc08bce3eefd3",
+    "functions": 544,
     "status_counts": {
-      "verified": 400,
+      "verified": 544,
       "mismatch": 0,
       "unsupported": 0,
       "uncomparable": 0,
       "untested": 0
     },
     "verified_trials": {
-      "comparable": 6225,
-      "matched": 6225
+      "comparable": 8490,
+      "matched": 8490
     },
     "instructions": {
-      "total": 85224,
-      "covered_in_verified": 65927,
-      "verified_functions_fully_covered": 204
+      "total": 123887,
+      "covered_in_verified": 94533,
+      "verified_functions_fully_covered": 284
     },
     "form": {
-      "exact": 350,
-      "no-atomic": 50,
+      "exact": 493,
+      "no-atomic": 51,
       "-": 0
     },
     "functions_by_seeds": {
-      "16": 400
+      "16": 544
     },
-    "reach_what_their_od_row_reaches": 399,
+    "reach_what_their_od_row_reaches": 543,
     "sources": {
       "port/lifted_live/fast_inc/lift_rt.h": "9271ac8b67499a38c4ca9e31adc006f102a9d195656d75161de2e7f412ad7539",
       "port/lifted_live/live_sse.h": "65f1796ca5889dcfead09b5ea3cbf1ce1892e2f55dcec3603074f86caa5704f9",
@@ -97,8 +97,8 @@
       "sha256": "c6638c89d2da636313895cb7b40b32942351f9ca8b52e0218e34358dcf16b73a"
     },
     "live_hot_ledger.tsv": {
-      "rows": 400,
-      "sha256": "08cab9cda25f05d6a6adc6bd6ea80a085e419376a0cb33eeaf6acd1b5d3555d8"
+      "rows": 544,
+      "sha256": "866e300035e2cc2cfb2c2a13583ea424df7cb40683e1ff34aecf237e294e2991"
     }
   }
 }

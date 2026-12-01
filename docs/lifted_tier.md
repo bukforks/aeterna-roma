@@ -976,7 +976,7 @@ than that into `lifted.dll`:
 | --- | ---: | --- |
 | inventory, cold (`core/batch*.c`) | 80,418 | nothing: the same lifter and flags; `live_rt.c` replaces `lift_leave`, `lift_stub_insn` and the page-validity rule of `lift_rt.c` |
 | inventory with atomic forms (`core/atomic.tsv`), cold | 464 | lifted again under `live_ops.atomic()`: LOCK-prefixed instructions and XCHG with memory call `live_lock_*`, VEX and x87-environment instructions `live_v*`/`live_x87_*` (all in `live_rt.c`), and calls to the four `live_ops.INLINE_LEAFS` are replaced by C |
-| hot (`hot_functions.tsv`) | 400 (398 inventory, 17 of them in `atomic.tsv` and 2 the native stand-ins' fallbacks; 2 extra) | lifted under `atomic()` and `fast_sse()` (common SSE forms as `live_sse.h` intrinsics instead of thunks) and compiled `/O2` against `port/lifted_live/fast_inc/lift_rt.h` |
+| hot (`hot_functions.tsv`) | 544 (542 inventory, 17 of them in `atomic.tsv` and 2 the native stand-ins' fallbacks; 2 extra); 144 of them the battle-phase rows `scripts/lift/hot_list.py` chose from `battle_profile.tsv` | lifted under `atomic()` and `fast_sse()` (common SSE forms as `live_sse.h` intrinsics instead of thunks) and compiled `/O2` against `port/lifted_live/fast_inc/lift_rt.h` |
 | extra (`extra_functions.tsv`) | 11,827 | not in the inventory, so not in the ledger; lifted under `atomic()` |
 | native stand-ins (`live_ops.NATIVE`) | 2 | hand-written C, checked by `check_native.py` against the original bytes |
 
@@ -1037,6 +1037,20 @@ Results of 2026-11-28, on the tools of the ledger above:
   150: one of its first trials was excluded in the ledger's run (15
   comparable) and comparable here, and a replay of its `/Od` form
   (`driver.py run --entries 1158e490 --replay`) now reaches 165 too.
+
+Results of 2026-12-01, with the 144 battle-phase rows (`hot_list.py --share 0.001`: cold functions holding at
+least 0.1% of the main thread's or all threads' lifted cycles in ticks 276-387 of the profiled Pydna replay):
+
+- `hot`: all 544 verified in their `/O2` form, none mismatching: 8,490 comparable first trials, all matching;
+  94,533 of 123,887 instructions reached, 284 functions in full; 493 checked in exactly the live form, 51
+  without their atomic forms (of the new rows 143 and 1, `0x11442750`). The new rows: 2,264 trials, 28,606 of
+  38,663 instructions, 80 in full. 543 reach what their `/Od` row reaches; the other is still `0x1158e490`.
+  One earlier row, `0x11630120`, has 11 comparable trials where the run above had 10.
+- `extra` was run again only so that `ledger` had its batches: all 11,827 verified again, none with another
+  status, but 253 rows came out with another count of comparable first trials (for example `0x1000a8f0` 15, not
+  16; 188,743 in all, not 189,005), 3 of them also with other further trials (3 lines of `live_extra_trials.tsv`).
+  The table did not change, so the committed extra ledger and the `extra` part of `live_manifest.json` are kept
+  from the run above.
 
 ### What a profiled run executes
 
