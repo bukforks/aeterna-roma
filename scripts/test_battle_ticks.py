@@ -149,10 +149,12 @@ class SwitchTests(unittest.TestCase):
                                                     "game_startup_mode benchmark"])
         self.assertEqual(sw(None, mode="replay")[-1], "game_startup_mode replay det_input")
         self.assertEqual(sw(None, mode="battle", mode_arg="x.xml")[-1], "game_startup_mode battle x.xml")
-        self.assertEqual(sw(None, mode="battle_logger", mode_arg="1 true x.xml")[-2:],
-                         ["force_exit_after_battle true", "game_startup_mode battle_logger 1 true x.xml"])
+        self.assertEqual(sw(None, mode="battle_logger", mode_arg="0 true x.xml")[-2:],
+                         ["force_exit_after_battle true", "game_startup_mode battle_logger 0 true x.xml"])
+        self.assertEqual(sw(None, mode="battle_logger")[-1], "game_startup_mode battle_logger 0 false script\\py_pydna\\py_battle.xml")
         for bad in ({"mode": "naval"}, {"mode": "campaign_load"}, {"mode": "battle", "mode_arg": "a;b"},
-                    {"mode": "battle", "extra": ["x\ny"]}):
+                    {"mode": "battle", "extra": ["x\ny"]}, {"mode": "battle_logger", "mode_arg": "1 false x.xml"},
+                    {"mode": "battle_logger", "mode_arg": "x.xml"}, {"mode": "battle_logger", "mode_arg": ""}):
             with self.assertRaises(ValueError, msg=str(bad)):
                 sw(None, **bad)
         self.assertEqual(set(battle_ticks.BATTLE_MODES) - set(battle_ticks.MODES), set())

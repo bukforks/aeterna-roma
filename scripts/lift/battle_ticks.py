@@ -10,7 +10,8 @@ a difference in anything else shows once it moves a squad.
 
     python scripts/lift/battle_ticks.py run <label> [--mode MODE] [--mode-arg WORDS] [--ticks N] [--battle XML | --replay FILE]
                                          [--set NAME=VALUE ...] [--click F:X,Y] [--input EVENTS] [--screenshots F,F,...]
-                                         [--stop-on-line REGEX ...] [--save-replay] [--native] [--max-frames N] [--limit S]
+                                         [--stop-on-line REGEX ...] [--stop-after SPEC[+S]] [--save-replay] [--native]
+                                         [--max-frames N] [--limit S] [--lock-wait S]
     python scripts/lift/battle_ticks.py compare <dir A> <dir B> [--record PATH]
     python scripts/lift/battle_ticks.py phases <dir>
 
@@ -28,7 +29,17 @@ campaign_load (0x100e7372, the save at +0x60 handed to 0x106c5640 at 0x100e7492)
 command's handler 0x100e7c20 keeps the mode word at +0x4c of the launch options and the next word at +0x60
 (0x100e7d40-0x100e7d51); battle_logger reads two values before it (0x100e7c93, 0x100e7ca4), replay a flag word after it
 (loop_replay, continue_past_replay_end). --mode-arg is those words as the switch line carries them: by default battle's
-is --battle and replay's det_input, with --replay FILE copied to replays\\det_input.replay; the other modes have none.
+is --battle, battle_logger's "0 false" and --battle, and replay's det_input, with --replay FILE copied to
+replays\\det_input.replay; the other modes have none. battle_logger's words are N FLAG BATTLE. N is read as a number
+into +0x5c (0x11346530); when it is not 0, the battle's set-up 0x102d6f50 keeps it as a count and appends
+"TEST_AI_BUILD LAUNCHED" to output_test_ai_build.txt in the game's current directory, which live.exe sets to the game
+folder (0x102d764c-0x102d769c), and 0x102fc5ef takes the count down and sets up another battle while it is above 0
+(0x102fc60e-0x102fc6a8), so switches() refuses an N other than 0. FLAG is a true/false word, read by 0x11346830 as the bool switches are (it sets
+three flags at 0x100e7cb0-0x100e7ccc when [0x119f3478] is set; what they do is not established). Its handler 0x100e5f50
+makes its two players with 0x100df640 as battle's 0x100e5ab0 does, with "AI 1" and "AI 2" (0x1173fdf4, 0x1173fe00)
+for "Lee" and "CPU": 0x100df640 stores its third argument as a byte at +0x10 of the player record and its complement
+at +0x2c; battle passes 1 for "Lee" and 0 for "CPU", battle_logger 0 for both. That the byte makes a player the
+person's is not established from the image.
 A battle waits in deployment until "Start Battle" is pressed: --click F:X,Y clicks it at presented frame F, X,Y in
 pixels of the game window's client area as live.exe sees it (in a 3840x2160 one the button is at 1920,147; a
 live.exe that Windows scales for DPI sees a smaller one, so F:1920,147@3840x2160 names the size they are in).
@@ -40,10 +51,13 @@ exactly.
 The run ends as the game ends it (its own quit: live.exe reports entry_point returned, or the guest's ExitProcess),
 or cleanly from outside: once tick N-1 is logged or a line of live.exe's output matches a --stop-on-line expression,
 the driver creates the stop file live.exe was given (--stop-file), and live.exe prints its report and exits within a
-second; live.exe itself ends it after --limit seconds (--max-seconds) or --max-frames frames (0: no limit). When
+second; live.exe itself ends it after --limit seconds (--max-seconds) or --max-frames frames (0: no limit), or S
+seconds after a probe built into lifted.dll is first executed or the game first logs a line holding TEXT
+(--stop-after ADDR+S or log:TEXT+S, live.exe's own option: an end for a run that reaches what it was for). When
 neither output nor a new tick log has come for --stall seconds, every guest thread is dumped (guest_threads.py) and
 the run killed; so is a run that the stop file has not ended in STOP_GRACE seconds, or that outlives --limit by
-KILL_GRACE seconds.
+KILL_GRACE seconds. The run waits for this checkout's lock and then for a live-run slot (scripts/lift/live_lock.py),
+each at most --lock-wait seconds when given: exit code 3, with nothing run, when one is not free in time.
 Output: generated/lifted/battle_ticks/<label>/ run.txt (run_log.py: as it comes, then stdout and stderr),
 line_times.tsv, summary.json (the verdict, live.exe's exit code, its REACHED, STOP, [exit], [launcher], [module] and
 display mode lines, each probe's first hit and count, the frames presented, the tick logs and their phase timeline, the
@@ -135,9 +149,11 @@ def switches(ticks: int | None, replay: bool = False, battle: str = DEFAULT_BATT
     mode = mode or ("replay" if replay else "battle")
     if mode not in MODES:
         raise ValueError(f"not a start-up mode: {mode} (one of {', '.join(MODES)})")
-    arg = mode_arg if mode_arg is not None else {"battle": battle, "replay": REPLAY_NAME}.get(mode)
+    arg = mode_arg if mode_arg is not None else {"battle": battle, "battle_logger": f"0 false {battle}", "replay": REPLAY_NAME}.get(mode)
     if mode == "campaign_load" and not arg:
         raise ValueError("campaign_load needs the save to load (--mode-arg)")
+    if mode == "battle_logger" and (arg or "").split()[:1] != ["0"]:
+        raise ValueError(f"battle_logger's first word must be 0 (any other count writes output_test_ai_build.txt into the game folder): {arg!r}")
     for text in (arg or "", *extra):
         if ";" in text or "\n" in text or "\r" in text:
             raise ValueError(f"a switch cannot hold ';' or a line break: {text!r}")
@@ -288,8 +304,18 @@ def condition_differences(a: dict, b: dict) -> tuple[list[str], list[str], list[
     return different, unrecorded, others
 
 
+def not_run(label: str, error: TimeoutError) -> int:
+    """--lock-wait passed: the checkout's lock or a live-run slot was not free in time."""
+    print(f"battle_ticks.py run {label}: not run: {error}")
+    return 3
+
+
 def run(args: argparse.Namespace) -> int:
-    live_lock.checkout_lock(f"battle_ticks.py run {args.label}")  # this checkout's live.exe and profile; before the slot
+    lock_wait = getattr(args, "lock_wait", None)
+    try:
+        live_lock.checkout_lock(f"battle_ticks.py run {args.label}", timeout=lock_wait)  # this checkout's live.exe and profile; before the slot
+    except TimeoutError as error:
+        return not_run(args.label, error)
     # The checkout's commit and whether tracked files other than the records differ from it, read once its lock is held:
     # no build changes live.exe or lifted.dll from here on, while the slot wait and the run may last long enough for an
     # edit or a commit (summary.json's source_commit and source_changed).
@@ -324,13 +350,18 @@ def run(args: argparse.Namespace) -> int:
     events = ([args.click.replace(":", ":click:", 1)] if args.click else []) + ([args.input] if args.input else [])
     if events:
         cmd += ["--input", ";".join(events)]
+    if getattr(args, "stop_after", None):
+        cmd += ["--stop-after", args.stop_after]
     shots = screenshot_paths(args.screenshots, run_dir / "shots")
     if shots:
         (run_dir / "shots").mkdir()
         cmd += ["--screenshots", ";".join(f"{f}:{p}" for f, p in shots.items())]
     env = dict(os.environ, LIVE_NATIVE="1" if args.native else "0")
     print(run_log.launcher_line(LIVE / "live.exe", env))
-    slot = live_lock.acquire(f"live.exe (battle_ticks.py run {args.label})")  # released after the run, or at exit
+    try:
+        slot = live_lock.acquire(f"live.exe (battle_ticks.py run {args.label})", timeout=lock_wait)  # released after the run, or at exit
+    except TimeoutError as error:
+        return not_run(args.label, error)
     try:
         modes_before = run_log.desktop_modes()
         watch = Watch(run_dir, rome2 / "logs", stop_file, ticks=args.ticks, stop_lines=args.stop_on_line or [], stall=args.stall)
@@ -689,6 +720,8 @@ def main() -> int:
     r.add_argument("--input", help="more live.exe --input events, after the click (live.exe's usage text)")
     r.add_argument("--screenshots", metavar="F,F,...", help="save the frames presented as F to shots/frame_<F>.bmp")
     r.add_argument("--stop-on-line", action="append", metavar="REGEX", help="stop the run cleanly at a matching output line (repeatable)")
+    r.add_argument("--stop-after", metavar="SPEC[+S]", help="live.exe --stop-after: end cleanly S s after a probe's first hit (ADDR) or a game log line (log:TEXT)")
+    r.add_argument("--lock-wait", type=float, metavar="S", help="wait at most S s for this checkout's lock and for a live-run slot (exit 3)")
     r.add_argument("--save-replay", action="store_true")
     r.add_argument("--native", action="store_true", help="LIVE_NATIVE=1: the native stand-ins of port/native/")
     r.add_argument("--max-frames", type=int, default=0, help="live.exe --max-frames (0: no limit)")
