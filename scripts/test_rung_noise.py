@@ -112,6 +112,21 @@ class FolderTests(unittest.TestCase):
             self.assertEqual(rung_noise.main([str(a), str(b)]), 0)
         self.assertIn("| B not recorded\n", out.getvalue())
 
+    def test_records_of_one_run_in_two_folders_are_not_compared(self) -> None:
+        """Two folders whose provenances name the same process hold one run's records twice: no noise floor."""
+        log = ["\n***  TIME TO FIRST FRAME: 9seconds\n"]
+        a, b = self.folder([f"1 {FACTORY}"], log), self.folder([f"1 {FACTORY}"], log)
+        one = {"pid": 16380, "started": "2026-12-01T02:24:38", "image": {"sha256": "1c" * 32}}
+        other = {**one, "pid": 22044, "started": "2026-12-01T02:20:45"}
+        (a / "original_provenance.json").write_text(json.dumps({"processes": [one]}), encoding="utf-8")
+        (b / "original_rungs_provenance.json").write_text(json.dumps({"processes": [other, one]}), encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(rung_noise.main([str(a), str(b)]), 2)
+        self.assertEqual(out.getvalue(), f"not compared: {a} and {b} hold records of the same run (pid 16380 started 2026-12-01T02:24:38)\n")
+        (b / "original_rungs_provenance.json").write_text(json.dumps({"processes": [other]}), encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(rung_noise.main([str(a), str(b)]), 0, "two processes: two runs")
+
     def test_no_records(self) -> None:
         empty = Path(self.enterContext(tempfile.TemporaryDirectory()))
         with contextlib.redirect_stdout(io.StringIO()):

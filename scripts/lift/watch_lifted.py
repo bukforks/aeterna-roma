@@ -28,9 +28,16 @@ live-run slot (scripts/lift/live_lock.py), so that no other checkout's live.exe 
      form scripts/lift/rung_noise.py compares two runs in, with the run log, status.json and lifted_log.txt: the
      guest's OutputDebugString messages taken from the run log (compare_rungs.guest_messages), one per line as
      watch_rungs.py writes a log record. That file is made from the run log, not watched; only rung_noise.py reads it.
+     Only this run's records are kept: a record is copied when a provenance sidecar written after the run began
+     vouches for it with the SHA-256 it still has, and the run log when it was written after the run began. A record
+     an earlier run left in the folder (a watcher that failed, a Direct3D decode that wrote nothing) is not kept, and
+     each record of KINDS this run has not is said on a "MISSING:" line.
 
 MENU_ARGS is the run to the menu of docs/parallel_lanes.md step 11: --stop-after 15 s after the game's first-frame line,
 at most 480 s. The original's record of 2026-11-30 is a run to the menu (run_original.py menu).
+
+Exit status: build_live.py's when it is not 0; else 1 when a record of KINDS or the run log of this run is missing;
+2 when refused, 3 when it gave up waiting for the lock or a slot.
 """
 from __future__ import annotations
 
@@ -62,8 +69,7 @@ EXE = "live.exe"
 ROLE = "lifted"
 MENU_ARGS = ("--max-insns", "0", "--max-seconds", "480", "--stop-after", "log:TIME TO FIRST FRAME+15")
 MONITOR_SECONDS = 900.0  # how long the monitor may take to decode and write its records after the run
-KEEP = ("{role}.txt", "{role}_files.txt", "{role}_windows.txt", "{role}_mods.log.txt", "{role}_gfx.log.txt",
-        "{role}_provenance.json", "{role}_rungs_provenance.json", "{role}_profile_provenance.json")
+KINDS = ("d3d", "files", "windows", "mods.log", "gfx.log")  # the records a watched run writes (provenance.RECORD)
 
 
 def say(text: str) -> None:
@@ -112,22 +118,51 @@ def log_record(run_log: str) -> list[str]:
     return [compare_rungs.escape(message) for message in compare_rungs.guest_messages(run_log)]
 
 
-def keep_run(records: Path, stamp: str, live: Path = LIVE) -> Path:
-    """Step 6: this run's records, run log and status under records/runs/<stamp>/records/."""
+def written_since(path: Path, since: float) -> bool:
+    return path.is_file() and path.stat().st_mtime >= since
+
+
+def keep_run(records: Path, stamp: str, since: float, live: Path = LIVE) -> tuple[Path, list[str]]:
+    """Step 6: this run's records, run log and status under records/runs/<stamp>/records/. since: when the run began
+    (time.time()). A record is kept with its sidecar when a sidecar written since then vouches for it and it still has
+    the SHA-256 the sidecar gives; the run log and status.json when written since then. Returns the folder and, for
+    each record of KINDS and for the run log this run has not, what is missing and why."""
     folder = records / "runs" / stamp / "records"
     folder.mkdir(parents=True, exist_ok=True)
-    for name in KEEP:
-        path = records / name.format(role=ROLE)
-        if path.is_file():
-            shutil.copy2(path, folder / path.name)
+    why: dict[str, str] = {}
+    for kind in KINDS:
+        name, sidecar = provenance.RECORD[kind].format(role=ROLE), records / provenance.sidecar(ROLE, kind)
+        if not written_since(sidecar, since):
+            why[name] = f"{sidecar.name} was not written in this run"
+            continue
+        try:
+            sha = (json.loads(sidecar.read_text(encoding="utf-8")).get("records") or {}).get(name)
+        except ValueError as error:
+            why[name] = f"{sidecar.name} not read ({error})"
+            continue
+        path = records / name
+        if sha is None:
+            why[name] = f"{sidecar.name} of this run does not vouch for it"
+        elif not written_since(path, since) or hashlib.sha256(path.read_bytes()).hexdigest() != sha:
+            why[name] = f"not the record {sidecar.name} of this run vouches for"
+        else:
+            shutil.copy2(sidecar, folder / sidecar.name)
+            shutil.copy2(path, folder / name)
     log = live / "last_run.txt"
-    if log.is_file():
+    if written_since(log, since):
         shutil.copy2(log, folder.parent / "last_run.txt")
         text = log.read_text(encoding="utf-8", errors="replace")
         (folder / f"{ROLE}_log.txt").write_text("".join(f"{line}\n" for line in log_record(text)), encoding="utf-8", newline="\n")
-    if (live / "status.json").is_file():
+    else:
+        why[f"{ROLE}_log.txt"] = f"{log} was not written in this run"
+    if written_since(live / "status.json", since):
         shutil.copy2(live / "status.json", folder.parent / "status.json")
-    return folder
+    return folder, [f"{name}: {reason}" for name, reason in why.items()]
+
+
+def exit_code(run_code: int, missing: list[str]) -> int:
+    """build_live.py's exit code when it is not 0, else 1 when a record of the run is missing."""
+    return run_code if run_code != 0 else 1 if missing else 0
 
 
 def elevated() -> bool:
@@ -164,6 +199,7 @@ def watched_run(live_args: list[str], records: Path, fresh_profile: bool, lock_w
             say(f"REFUSED: the session {w.session} or a monitor of {EXE} is open; end it (`python scripts/lift/watch_game.py "
                 f"disarm --exe {EXE}`) and start again")
             return 2
+        since = time.time()  # what this run's watchers and runner write is newer than this (keep_run)
         profile = LIVE / "profile"
         if fresh_profile and profile.exists():
             aside = LIVE / f"profile_{stamp}"
@@ -219,8 +255,13 @@ def watched_run(live_args: list[str], records: Path, fresh_profile: bool, lock_w
         say(f"watch_rungs.py vfs-log: exit code {watch_rungs.vfs_log(EXE, None, records, image=LIVE / EXE)}")
     (run_dir / "monitor_lines.txt").write_text(log.read_text(encoding="utf-8", errors="replace")[start:] if log.exists() else "",
                                                encoding="utf-8", newline="\n")
-    say(f"this run's records kept in {keep_run(records, stamp)}")
-    return code
+    folder, missing = keep_run(records, stamp, since)
+    say(f"this run's records kept in {folder}")
+    for line in missing:
+        say(f"MISSING: {line}")
+    if exit_code(code, missing) != code:
+        say(f"exit code 1: {len(missing)} record(s) of this run missing")
+    return exit_code(code, missing)
 
 
 def main(argv=None) -> int:

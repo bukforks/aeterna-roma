@@ -1,5 +1,6 @@
 """Tests of scripts/lift/watch_lifted.py's parts that need no run: copying the original's records next to the lifted
-side's (only records their sidecars vouch for), the log record made from a run log, and keeping a run's records.
+side's (only records their sidecars vouch for), the log record made from a run log, and keeping a run's records
+(only those of this run: a sidecar written since the run began vouches for each) with its exit status.
 The records here are made up for the test (their contents are not the game's); what is checked is only what is
 copied, refused and written.
 
@@ -9,13 +10,16 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts" / "lift"))
+import rung_noise  # noqa: E402
 import watch_lifted  # noqa: E402
 
 
@@ -68,24 +72,94 @@ class KeepRunTests(unittest.TestCase):
     RUN_LOG = ("launcher: a line of the runner\n"
                "guest: first message\nguest: second, with a back\\slash\n"
                "live: a runner line on stderr\n")
+    RECORDS = {"lifted_provenance.json": {"lifted.txt": b"1 d3d\n", "lifted_files.txt": b"1 data\\a.pack\n"},
+               "lifted_rungs_provenance.json": {"lifted_windows.txt": b"1 class=x\n"},
+               "lifted_profile_provenance.json": {"lifted_mods.log.txt": b"a.pack\n", "lifted_gfx.log.txt": b"gfx\n"}}
+    ALL = ["lifted.txt", "lifted_files.txt", "lifted_gfx.log.txt", "lifted_log.txt", "lifted_mods.log.txt",
+           "lifted_profile_provenance.json", "lifted_provenance.json", "lifted_rungs_provenance.json", "lifted_windows.txt"]
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.records, self.live = Path(self.tmp.name) / "d3d_watch", Path(self.tmp.name) / "live"
+        self.records.mkdir()
+        self.live.mkdir()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_writes(self, sidecars=RECORDS, log=True) -> None:
+        """What a watched run writes: each sidecar with the records it vouches for, the run log and status.json."""
+        for name, records in sidecars.items():
+            sidecar(self.records, name, records)
+        if log:
+            (self.live / "last_run.txt").write_text(self.RUN_LOG, encoding="utf-8")
+            (self.live / "status.json").write_text("{}", encoding="utf-8")
+
+    def age(self, seconds: float) -> None:
+        """Every file there is made older by seconds: what an earlier run left."""
+        for folder in (self.records, self.live):
+            for path in folder.iterdir():
+                if path.is_file():
+                    then = path.stat().st_mtime - seconds
+                    os.utime(path, (then, then))
 
     def test_the_run_is_kept_with_its_log_record(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            records, live = Path(tmp) / "d3d_watch", Path(tmp) / "live"
-            records.mkdir()
-            live.mkdir()
-            for name in ("lifted.txt", "lifted_windows.txt", "lifted_provenance.json", "original.txt"):
-                (records / name).write_text(name, encoding="utf-8")
-            (live / "last_run.txt").write_text(self.RUN_LOG, encoding="utf-8")
-            (live / "status.json").write_text("{}", encoding="utf-8")
-            folder = watch_lifted.keep_run(records, "20261201_000000", live)
-            self.assertEqual(folder, records / "runs" / "20261201_000000" / "records")
-            self.assertEqual(sorted(p.name for p in folder.iterdir()),
-                             ["lifted.txt", "lifted_log.txt", "lifted_provenance.json", "lifted_windows.txt"])
-            self.assertEqual((folder / "lifted_log.txt").read_text(encoding="utf-8"),
-                             "first message\\n\nsecond, with a back\\\\slash\\n\n")
-            self.assertEqual((folder.parent / "last_run.txt").read_text(encoding="utf-8"), self.RUN_LOG)
-            self.assertTrue((folder.parent / "status.json").is_file())
+        since = time.time() - 1
+        self.run_writes()
+        (self.records / "original.txt").write_text("the original's", encoding="utf-8")
+        folder, missing = watch_lifted.keep_run(self.records, "20261201_000000", since, self.live)
+        self.assertEqual(folder, self.records / "runs" / "20261201_000000" / "records")
+        self.assertEqual(missing, [])
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), self.ALL)
+        self.assertEqual((folder / "lifted_log.txt").read_text(encoding="utf-8"),
+                         "first message\\n\nsecond, with a back\\\\slash\\n\n")
+        self.assertEqual((folder.parent / "last_run.txt").read_text(encoding="utf-8"), self.RUN_LOG)
+        self.assertTrue((folder.parent / "status.json").is_file())
+        self.assertEqual(watch_lifted.exit_code(0, missing), 0)
+
+    def test_records_an_earlier_run_left_are_not_kept(self):
+        """The Direct3D decode of this run failed: the monitor wrote lifted_files.txt and a provenance for it alone, and
+        the window recorder and vfs-log wrote nothing. The earlier run's lifted.txt and the rest stay in the folder."""
+        self.run_writes()
+        self.age(600)
+        since = time.time() - 1
+        self.run_writes({"lifted_provenance.json": {"lifted_files.txt": b"1 data\\b.pack\n"}}, log=False)
+        folder, missing = watch_lifted.keep_run(self.records, "20261201_000100", since, self.live)
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["lifted_files.txt", "lifted_provenance.json"])
+        self.assertEqual((folder / "lifted_files.txt").read_bytes(), b"1 data\\b.pack\n")
+        self.assertEqual(missing, [
+            "lifted.txt: lifted_provenance.json of this run does not vouch for it",
+            "lifted_windows.txt: lifted_rungs_provenance.json was not written in this run",
+            "lifted_mods.log.txt: lifted_profile_provenance.json was not written in this run",
+            "lifted_gfx.log.txt: lifted_profile_provenance.json was not written in this run",
+            f"lifted_log.txt: {self.live / 'last_run.txt'} was not written in this run"])
+        self.assertFalse((folder.parent / "last_run.txt").exists())
+        self.assertFalse((folder.parent / "status.json").exists())
+        self.assertEqual(watch_lifted.exit_code(0, missing), 1)
+        self.assertEqual(watch_lifted.exit_code(3, missing), 3)
+
+    def test_a_record_changed_after_its_sidecar_was_written_is_not_kept(self):
+        since = time.time() - 1
+        self.run_writes()
+        (self.records / "lifted_windows.txt").write_bytes(b"1 class=y\n")
+        folder, missing = watch_lifted.keep_run(self.records, "20261201_000200", since, self.live)
+        self.assertNotIn("lifted_windows.txt", [p.name for p in folder.iterdir()])
+        self.assertNotIn("lifted_rungs_provenance.json", [p.name for p in folder.iterdir()])
+        self.assertEqual(missing, ["lifted_windows.txt: not the record lifted_rungs_provenance.json of this run vouches for"])
+
+    def test_two_keeps_of_one_run_do_not_make_a_noise_floor(self):
+        """The failure this guards against: a second noise run whose watchers wrote nothing, filed with the first run's
+        records, so that rung_noise.py compares one record with itself and finds every part the same."""
+        since = time.time() - 1
+        self.run_writes()
+        first, missing = watch_lifted.keep_run(self.records, "20261201_000300", since, self.live)
+        self.assertEqual(missing, [])
+        self.age(600)
+        second, missing = watch_lifted.keep_run(self.records, "20261201_000400", time.time() - 1, self.live)
+        self.assertEqual(sorted(p.name for p in second.iterdir()), [])
+        self.assertEqual(len(missing), 6)
+        result = rung_noise.noise(first, second, "lifted")
+        self.assertEqual({r["class"] for r in result.values()}, {"not compared"})
 
 
 class ArgumentTests(unittest.TestCase):
