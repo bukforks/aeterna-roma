@@ -25,7 +25,12 @@ failed:
     fast-rt   scripts/lift/check_fast_rt.py
               the inline runtime header the live build gives its hottest functions (port/lifted_live/fast_inc/lift_rt.h)
               against lift_rt.c: every function it replaces, run on the same inputs, must leave the same state
-    native    scripts/lift/check_native.py (--quick: only its sse-compare check)
+    live-rt   scripts/lift/check_live_rt.py (--quick: without the inline leaves, which need the game image)
+              the live runtime's own code (port/lifted_live/live_rt.c), which neither ledger runs, against what it
+              stands in for: live_lock_* against the host's LOCK instructions, live_v* against AVX2, lift_leave,
+              lift_stub_insn, live_access_fault, and live_ops.INLINE_LEAFS against the lifted callees; mutants of
+              live_rt.c must each be caught
+    native   scripts/lift/check_native.py (--quick: only its sse-compare check)
               the native stand-ins of port/native/ against the original bytes and against the lifted functions they
               replace, and live_sse.h's compare helpers against the instructions
     sync      scripts/lift/check_sync.py
@@ -143,6 +148,11 @@ def step_openssl() -> tuple[bool, str]:
 def step_fast_rt() -> tuple[bool, str]:
     ok, text = command(str(LIFT / "check_fast_rt.py"))
     return ok, text.splitlines()[-1] if ok else "\n".join(line for line in text.splitlines() if ": checked " not in line)[-3000:]
+
+
+def step_live_rt(quick: bool) -> tuple[bool, str]:
+    ok, text = command(str(LIFT / "check_live_rt.py"), *(["--quick"] if quick else []))
+    return ok, text.splitlines()[-1] if ok else "\n".join(line for line in text.splitlines() if " 0 mismatches" not in line)[-3000:]
 
 
 def step_native(quick: bool) -> tuple[bool, str]:
@@ -324,7 +334,8 @@ def run_steps(args) -> int:
     why = "--quick" if args.quick else "" if built else "no game image or no built tier in this checkout"
     no_header = "" if check_fast_rt.header_path(ROOT).exists() else f"no {check_fast_rt.HEADER.as_posix()} in this checkout"
     steps = [("ledger", step_ledger, ""), ("bridge", step_bridge, ""), ("input", step_input, ""),
-             ("fast-rt", step_fast_rt, no_header), ("native", lambda: step_native(bool(why)), ""), ("sync", step_sync, ""),
+             ("fast-rt", step_fast_rt, no_header), ("live-rt", lambda: step_live_rt(bool(why)), ""),
+             ("native", lambda: step_native(bool(why)), ""), ("sync", step_sync, ""),
              ("audio", step_audio, ""),
              ("openssl", step_openssl, "--quick" if args.quick else "" if IMAGE_PATH.exists() else "no game image in this checkout"),
              ("build", step_build, why), ("start-up", lambda: step_startup(args.record), why),

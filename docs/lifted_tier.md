@@ -1078,6 +1078,20 @@ Not covered by either ledger: the atomic forms themselves (`live_lock_*`,
 `live_v*`, `live_x87_*` in `live_rt.c` and the four `INLINE_LEAFS` snippets of
 `live_ops.py`), `live_rt.c`'s replacements of `lift_leave`, `lift_stub_insn`
 and the page-validity rule, and the runner's dispatch between functions.
+`scripts/lift/check_live_rt.py` (gate step live-rt) holds most of these to what
+they stand in for, outside the ledgers: `live_lock_*` against the host's LOCK
+instructions, `live_v*` against AVX2, `lift_leave`, `lift_stub_insn`,
+`live_access_fault`, and each `INLINE_LEAFS` snippet against its lifted callee
+(not under `--quick`); mutants of `live_rt.c` must each be caught.
+`live_x87_*` and the dispatch stay uncovered.
+
+What a live run executed that no trial reached: `live.exe --cov-out <file>`
+(build_live.py's runs write `generated/lifted/live/live_cov.txt`) writes the
+run's coverage bitmaps in the trial runner's bit order, and
+`live_verify.py live-gaps` holds them against the bitmaps of the ledgers'
+winning trials (replayed: `driver.py run --list ... --replay`,
+`live_verify.py extra --replay --list ...`, `live_verify.py hot`) by module and
+cause, into `generated/lifted/live_gaps.{tsv,json}`.
 
     python scripts/lift/live_verify.py extra && python scripts/lift/live_verify.py hot
     python scripts/lift/live_verify.py ledger
