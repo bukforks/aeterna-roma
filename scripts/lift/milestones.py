@@ -351,6 +351,69 @@ def build(root: Path, records: Path | None = None, startup: Path | None = None, 
             "rungs": rungs}
 
 
+VERIFY_RUNGS = ROOT / "port" / "lifted_live" / "verify_rungs.json"  # the evidence of the rungs compared by watched records
+# The records each such rung's check reads (compare_rungs.py, d3d_check), by kind (provenance.RECORD); "run log" is the lifted
+# run's own log, which the menu check reads in place of a watched record of the lifted side.
+RUNG_RECORDS = {"vfs": ("mods.log", "files"), "adapters": ("d3d", "gfx.log"), "device": ("d3d", "gfx.log"), "window": ("windows",),
+                "present": ("d3d",), "menu": ("log", "run log")}
+CONDITION_RECORDS = {"gfx": ("gfx.log",)}
+
+
+def side_build(records: Path, role: str, kinds) -> dict | None:
+    """The build a side's records are of, as the first of their provenances that names a process says it
+    (verify_rungs.schema.json, build); None when none does."""
+    for kind in kinds:
+        found = provenance.read(records, role, kind) if kind in provenance.SIDECARS else None
+        for p in (found or {}).get("processes") or []:
+            image, dll = p.get("image") or {}, p.get("dll") or {}
+            if image.get("sha256") and dll.get("sha256"):
+                return {"image": image.get("path", ""), "sha256": image["sha256"], "timestamp": image.get("timestamp"),
+                        "dll_sha256": dll["sha256"], "dll_timestamp": dll.get("timestamp"), "layer": p.get("layer") or ""}
+    return None
+
+
+def verify_rungs(ladder: dict, records: Path, root: Path) -> dict:
+    """port/lifted_live/verify_rungs.json (its schema beside it): each rung checked by watched records with the ladder's
+    result and sentence for it, the SHA-256 of the records it read, and the builds they are of."""
+    import datetime
+    import hashlib
+
+    log = root / "generated" / "lifted" / "live" / "last_run.txt"
+
+    def files(kinds) -> dict[str, str]:
+        out = {}
+        for kind in kinds:
+            paths = [log] if kind == "run log" else [records / provenance.RECORD[kind].format(role=role) for role in ("original", "lifted")
+                                                      if not (kind == "log" and role == "lifted")]
+            out.update({p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in paths if p.is_file()})
+        return out
+
+    watched = [kind for row in RUNG_RECORDS.values() for kind in row if kind != "run log"]
+    rungs = {r["id"]: r for r in ladder["rungs"]}
+    conditions = {key: compare_rungs.CONDITIONS[key](records, "", root / "generated" / "lifted" / "live") for key in CONDITION_RECORDS}
+    return {"written": datetime.datetime.now().isoformat(timespec="seconds"), "records": str(records),
+            "original": side_build(records, "original", watched), "lifted": side_build(records, "lifted", watched),
+            "rungs": {key: {"compared": rungs[key]["compared"], "comparison": rungs[key]["comparison"], "records": files(kinds)}
+                      for key, kinds in RUNG_RECORDS.items() if key in rungs},
+            "conditions": {key: {"compared": ok, "comparison": said, "records": files(CONDITION_RECORDS[key])}
+                           for key, (ok, said) in conditions.items()}}
+
+
+def missing_evidence(ladder: dict, evidence: dict | None) -> list[str]:
+    """The rungs the ladder has compared by watched records for which verify_rungs.json (evidence; None when there is
+    none) has no compared entry naming the records of both sides."""
+    entries = (evidence or {}).get("rungs") or {}
+    out = []
+    for r in ladder["rungs"]:
+        if r["compared"] and r["id"] in RUNG_RECORDS:
+            entry = entries.get(r["id"]) or {}
+            names = set(entry.get("records") or {})
+            if not (entry.get("compared") and any(n.startswith("original") for n in names)
+                    and any(n.startswith("lifted") or n == "last_run.txt" for n in names)):
+                out.append(r["id"])
+    return out
+
+
 def lost_and_gained(before: dict, after: dict) -> tuple[list[str], list[str]]:
     """The rungs of before that after no longer reaches or compares ('<title> (reached before)' or '(compared
     before)'), and the titles of the rungs after reaches that before did not."""
@@ -424,7 +487,8 @@ def main(argv=None) -> int:
             return 1
         return 0
     root = args.root.resolve()
-    ladder = build(root, args.records)
+    records = default_records(root) if args.records is None else args.records
+    ladder = build(root, records)
     lost, _ = lost_and_gained(json.loads(LADDER.read_text(encoding="utf-8")), ladder) if LADDER.exists() else ([], [])
     if lost and not args.allow_loss:
         print(f"would lose: {', '.join(lost)}\nnot written: {LADDER.name} and the README row stay as they are; the run log "
@@ -432,6 +496,8 @@ def main(argv=None) -> int:
         return 1
     print(f"run log kept in {keep_run(root, args.archive, ladder, sys.argv[1:] if argv is None else list(argv))}")
     LADDER.write_text(json.dumps(ladder, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+    VERIFY_RUNGS.write_text(json.dumps(verify_rungs(ladder, records, root), indent=2, ensure_ascii=False) + "\n", encoding="utf-8",
+                            newline="\n")
     text = row(ladder)
     if ROW.search(readme):
         readme = ROW.sub(lambda _: text, readme)
