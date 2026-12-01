@@ -1,7 +1,7 @@
 {
   "tool": "scripts/lift/gameplay_ladder.py --record",
   "about": "what scripted sessions of the lifted x64 build have done in the game; compared with nothing (the start-up ladder is port/lifted_live/milestones.json)",
-  "reached": 0,
+  "reached": 2,
   "rungs": 10,
   "rung": [
     {
@@ -13,7 +13,42 @@
       ],
       "absent": [],
       "run": [],
-      "status": "not established"
+      "status": "REACHED",
+      "evidence": [
+        "***  TIME TO FIRST FRAME: 135seconds"
+      ],
+      "archive": "20261201-032203-72d6e1db09",
+      "log_sha256": "1ccb56e47582a8124fca297bcae8210f54cdeb47b841726783c57d5b14c543c4",
+      "log": "generated/lifted/battle_ticks/m_rec_quit/run.txt",
+      "build": {
+        "live_exe_sha256": "c60f55492abcb298bbeb723cf596e49d181fb538c803a1c23ebd2b8f7b68abe3",
+        "lifted_dll_sha256": "6a1cb2989b1194602183407f5138f15ff466d4b82fcf93a486a68b4272e1493c",
+        "source_commit": "72d6e1db09103a7f5274372cba23b9bf128fe87b",
+        "source_changed": false,
+        "mode": "front_end",
+        "switches": [],
+        "arguments": [
+          "--image",
+          "generated\\lifted\\live\\image.bin",
+          "--game-dir",
+          "Total War Rome II",
+          "--profile",
+          "generated\\lifted\\battle_ticks\\m_rec_quit\\profile",
+          "--max-insns",
+          "0",
+          "--max-frames",
+          "0",
+          "--max-seconds",
+          "900",
+          "--stop-file",
+          "generated\\lifted\\battle_ticks\\m_rec_quit\\stop.request",
+          "--input",
+          "on:TIME TO FIRST FRAME;250:move:35,985@3840x2160;310:move:35,1045@3840x2160;370:move:35,1110@3840x2160;430:move:35,1175@3840x2160;600:close",
+          "--screenshots",
+          "300:generated\\lifted\\battle_ticks\\m_rec_quit\\shots\\frame_300.bmp;360:generated\\lifted\\battle_ticks\\m_rec_quit\\shots\\frame_360.bmp;420:generated\\lifted\\battle_ticks\\m_rec_quit\\shots\\frame_420.bmp;480:generated\\lifted\\battle_ticks\\m_rec_quit\\shots\\frame_480.bmp"
+        ]
+      },
+      "recorded": "2026-12-01"
     },
     {
       "id": "quit",
@@ -29,7 +64,45 @@
         "STOP: "
       ],
       "run": [],
-      "status": "not established"
+      "status": "REACHED",
+      "evidence": [
+        "[quit] PostQuitMessage(0) called from 100ed7d4 on thread 19884 at frame 628",
+        "REACHED: entry_point returned 0",
+        "REACHED: DLL entry returned 1 for DLL_PROCESS_DETACH (process exit, lpReserved 1)",
+        "REACHED: process exit, code 0"
+      ],
+      "archive": "20261201-032203-72d6e1db09",
+      "log_sha256": "1ccb56e47582a8124fca297bcae8210f54cdeb47b841726783c57d5b14c543c4",
+      "log": "generated/lifted/battle_ticks/m_rec_quit/run.txt",
+      "build": {
+        "live_exe_sha256": "c60f55492abcb298bbeb723cf596e49d181fb538c803a1c23ebd2b8f7b68abe3",
+        "lifted_dll_sha256": "6a1cb2989b1194602183407f5138f15ff466d4b82fcf93a486a68b4272e1493c",
+        "source_commit": "72d6e1db09103a7f5274372cba23b9bf128fe87b",
+        "source_changed": false,
+        "mode": "front_end",
+        "switches": [],
+        "arguments": [
+          "--image",
+          "generated\\lifted\\live\\image.bin",
+          "--game-dir",
+          "Total War Rome II",
+          "--profile",
+          "generated\\lifted\\battle_ticks\\m_rec_quit\\profile",
+          "--max-insns",
+          "0",
+          "--max-frames",
+          "0",
+          "--max-seconds",
+          "900",
+          "--stop-file",
+          "generated\\lifted\\battle_ticks\\m_rec_quit\\stop.request",
+          "--input",
+          "on:TIME TO FIRST FRAME;250:move:35,985@3840x2160;310:move:35,1045@3840x2160;370:move:35,1110@3840x2160;430:move:35,1175@3840x2160;600:close",
+          "--screenshots",
+          "300:generated\\lifted\\battle_ticks\\m_rec_quit\\shots\\frame_300.bmp;360:generated\\lifted\\battle_ticks\\m_rec_quit\\shots\\frame_360.bmp;420:generated\\lifted\\battle_ticks\\m_rec_quit\\shots\\frame_420.bmp;480:generated\\lifted\\battle_ticks\\m_rec_quit\\shots\\frame_480.bmp"
+        ]
+      },
+      "recorded": "2026-12-01"
     },
     {
       "id": "frontend_quit",
