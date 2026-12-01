@@ -53,7 +53,8 @@ These are separate completion axes and must not be blended into one percentage:
 | Playable/game-equivalent reconstruction | <1% (planning estimate) | No recovered launcher-facing startup, main loop, renderer, campaign, battle, UI, audio, networking, or save system is integrated. |
 
 Completed work is recorded in [progress.md](progress.md): analysis milestones,
-x64 port milestones, and the type-recovery layers.
+x64 port milestones, the lifted tier, the live runner, and the type-recovery
+layers.
 
 ## Open work
 

@@ -479,7 +479,8 @@ can replace the 638-function block once the adapters below exist. The block then
 
 **Blockers.**
 
-1. The native tier that hosts the adapters (`port/native/` in the plan; not started, per README), with an entry to
+1. The native tier that hosts the adapters (`port/native/` in the plan; it holds two hand-written stand-ins, off by
+   default, and none of the plan's infrastructure: no structure headers, adapter generator or admission gate), with an entry to
    the runner's `guest_call`. The re-entrant, per-thread `guest_call` that the write callback needs on the worker
    thread is already in the runner (section 7).
 2. The network-policy decision and an offline mode.
