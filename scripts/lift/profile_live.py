@@ -52,6 +52,17 @@ tick B's, --window-ms FROM TO the time between two milliseconds of samples.tsv: 
 import shims, other modules, before a wait), by item, and by lifted function with the helpers and transfers it was found
 in (all threads, then the main thread). Processor time is given in seconds by the time-stamp counter's
 rate that samples.tsv's last line gives.
+
+A look is one samples.tsv line: one thread looked at. A look round looks at every thread that ran since the round
+before, and its lines share one millisecond; rounds come INTERVAL_MS (live_profile.c, 4 ms) apart plus the time a round
+takes, and the reports give their number and spacing.
+
+--write-window PATH [--note TEXT ...] also writes the first window's tables to PATH as tab-separated rows whose first
+field names the table (thread: its processor time by kind G/H/R/M/W; category and item: all threads, then the main
+thread; function: every lifted function sampled with its helpers, tier and module; import: live.exe's --import-times
+lines of last_run.txt, over that report's own window), after "#" lines naming the run (samples.tsv's start, live.exe's
+arguments from ticks/ticks_provenance.json), the build (SHA-256 of the run's live.exe and lifted.dll), the window and
+the columns: port/lifted_live/battle_profile.tsv is one.
 """
 from __future__ import annotations
 
@@ -60,9 +71,11 @@ import ast
 import bisect
 import collections
 import hashlib
+import json
 import os
 import re
 import shutil
+import statistics
 import struct
 import subprocess
 import sys
@@ -261,7 +274,7 @@ def summarise(rows: list[tuple], top: int, src: dict, mods: dict, write: Path | 
         return
     share = lambda n: f"{100.0 * n / total:5.1f}%"  # noqa: E731
     span = (rows[-1][0] - rows[0][0]) / 1000.0
-    print(f"{len(rows)} looks at running threads over {span:.0f} s ({rows[0][0] / 1000.0:.1f} s to {rows[-1][0] / 1000.0:.1f} s), "
+    print(f"{look_rounds(rows, None)} over {span:.0f} s ({rows[0][0] / 1000.0:.1f} s to {rows[-1][0] / 1000.0:.1f} s), "
           f"{len(by_thread)} threads; the busiest used " + ", ".join(f"{share(n).strip()}" for _, n in by_thread.most_common(4))
           + " of the processor time")
     print(f"lifted code {share(by_kind['G'] + by_kind['H'])} (its own instructions {share(by_kind['G'])}, helpers it calls "
@@ -393,38 +406,68 @@ def classify(row: tuple, src: dict, helpers: list, tiers: dict[str, str] | None 
     return "other modules (no live.exe or lifted frame: driver and system threads)", name
 
 
-def window_report(rows: list[tuple], lo: int, hi: int, label: str, top: int, src: dict, hz: float | None) -> None:
-    """Where the processor time of the window [lo, hi) ms goes: by thread and category, then the busiest items."""
-    part = [r for r in rows if lo <= r[0] < hi]
-    wall = (hi - lo) / 1000.0
-    print(f"\n== window {label}: {lo / 1000.0:.1f} s to {hi / 1000.0:.1f} s ({wall:.1f} s), {len(part)} looks")
-    if not part or wall <= 0:
-        return
-    helpers, names = helper_names(), thread_names()
+def look_rounds(part: list[tuple], main: str | None) -> str:
+    """How many looks samples lines are and how often they came. live_profile.c looks at every thread that ran since
+    the round before in one round and writes that round's lines with one millisecond, so the distinct milliseconds are
+    the rounds that wrote a line; a round waits INTERVAL_MS (4 ms) after the one before, plus the time it takes."""
+    rounds = sorted({r[0] for r in part})
+    gaps = sorted(b - a for a, b in zip(rounds, rounds[1:]))
+    text = f"{len(part)} looks at threads in {len(rounds)} look rounds"
+    if gaps:
+        text += (f" (a round every {statistics.median(gaps):g} ms at the median, {statistics.fmean(gaps):.1f} ms on "
+                 f"average, {gaps[int(0.9 * (len(gaps) - 1))]} ms at the 90th percentile)")
+    if main is not None:
+        text += f", {sum(r[1] == main for r in part)} of the looks at the main thread"
+    return text
+
+
+def window_tables(part: list[tuple], src: dict, helpers: list, names: dict[str, str]) -> dict:
+    """The sums of window_report and write_window over the samples lines of a window: by category, item and thread,
+    by thread and kind, and by lifted function with the helpers and transfers it was found in."""
     tiers = {path: tier for path, tier in src.values()}
-    main = next((tid for tid, name in names.items() if name == "main thread"), None)
-    cats: collections.Counter = collections.Counter()
-    items: collections.Counter = collections.Counter()
-    item_cat: dict[str, str] = {}
-    per: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
-    # each lifted function with the helpers and transfers it was found in (H lines), all threads and the main thread
-    fn: dict[str, collections.Counter] = {"all": collections.Counter(), "main": collections.Counter()}
-    fn_helped: dict[str, collections.Counter] = {"all": collections.Counter(), "main": collections.Counter()}
-    fn_tier: dict[str, str] = {}
+    w = {"main": next((tid for tid, name in names.items() if name == "main thread"), None),
+         "cats": collections.Counter(), "items": collections.Counter(), "main_items": collections.Counter(), "item_cat": {},
+         "per": collections.defaultdict(collections.Counter),    # thread -> category -> cycles
+         "kinds": collections.defaultdict(collections.Counter),  # thread -> kind (G H R M W) -> cycles
+         # each lifted function with the helpers and transfers it was found in (H lines), all threads and the main one
+         "fn": {"all": collections.Counter(), "main": collections.Counter()},
+         "fn_helped": {"all": collections.Counter(), "main": collections.Counter()}, "fn_tier": {}}
     for row in part:
         cat, item = classify(row, src, helpers, tiers)
-        cats[cat] += row[4]
-        items[item] += row[4]
-        item_cat[item] = cat
-        per[row[1]][cat] += row[4]
+        w["cats"][cat] += row[4]
+        w["items"][item] += row[4]
+        w["main_items"][item] += row[4] if row[1] == w["main"] else 0
+        w["item_cat"][item] = cat
+        w["per"][row[1]][cat] += row[4]
+        w["kinds"][row[1]]["G" if cat.startswith("lifted code") else row[2]] += row[4]  # an atomic body is G
         if row[2] in "GH":
             entry, helped = (item.split(" ")[1], False) if cat.startswith("lifted code") else (row[3], True)
             if not helped:
-                fn_tier[entry] = item.split("(")[-1].rstrip(")")  # the source of the form that ran
-            for who in ("all", "main") if row[1] == main else ("all",):
-                fn[who][entry] += row[4]
-                fn_helped[who][entry] += row[4] if helped else 0
+                w["fn_tier"][entry] = item.split("(")[-1].rstrip(")")  # the source of the form that ran
+            for who in ("all", "main") if row[1] == w["main"] else ("all",):
+                w["fn"][who][entry] += row[4]
+                w["fn_helped"][who][entry] += row[4] if helped else 0
+    return w
+
+
+def window_report(rows: list[tuple], lo: int, hi: int, label: str, top: int, src: dict, hz: float | None,
+                  write: Path | None = None, mods: dict | None = None, notes: list[str] | None = None) -> None:
+    """Where the processor time of the window [lo, hi) ms goes: by thread and category, then the busiest items.
+    write: also write the window's tables there (write_window)."""
+    part = [r for r in rows if lo <= r[0] < hi]
+    wall = (hi - lo) / 1000.0
+    helpers, names = helper_names(), thread_names()
+    w = window_tables(part, src, helpers, names)
+    main = w["main"]
+    print(f"\n== window {label}: {lo / 1000.0:.1f} s to {hi / 1000.0:.1f} s ({wall:.1f} s), {look_rounds(part, main)}")
+    if not part or wall <= 0:
+        return
+    cats, items, item_cat, per = w["cats"], w["items"], w["item_cat"], w["per"]
+    fn, fn_helped, fn_tier = w["fn"], w["fn_helped"], w["fn_tier"]
     total = sum(cats.values())
+    if write is not None:
+        write_window(write, w, part, lo, hi, label, top, src, mods or {}, hz, names, notes or [])
+        print(f"wrote {write}")
     seconds = (lambda n: f"{n / hz:7.2f} s") if hz else (lambda n: f"{n / 1e9:7.2f} Gcycles")  # noqa: E731
     print("threads (processor time in the window" + (f", time-stamp counter {hz / 1e9:.3f} GHz" if hz else ", no clock rate: cycles")
           + "; share of the window's wall time it ran; its three largest categories):")
@@ -455,6 +498,128 @@ def window_report(rows: list[tuple], lo: int, hi: int, label: str, top: int, src
                   f"{fn_tier.get(entry) or src.get(entry, ('?', ''))[0]}")
 
 
+def file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(64 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def run_header() -> list[str]:
+    """Header lines naming the run samples.tsv is of and the build it ran: its start and length from its "#" lines;
+    live.exe and lifted.dll of the run's copy (RUN) by SHA-256, flagged when written after that start (a later run
+    replaced them); live.exe's arguments and conditions from ticks/ticks_provenance.json (a --replay run) when it
+    names that live.exe."""
+    start, _ = sample_clock()
+    with open(OUT / "samples.tsv", "rb") as f:
+        f.seek(max(0, f.seek(0, 2) - 512))
+        last = f.read().decode("utf-8", "replace").splitlines()[-1].split("\t")
+    ended = f", ended {int(last[1]) / 1000.0:.1f} s later (its last line)" if last[0] == "#" and len(last) == 5 else \
+        ", no end recorded (the profiler was ended)"
+    lines = [f"# run: live_profile.exe started live.exe at "
+             + (time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(start)) if start is not None else "(no start recorded)")
+             + f" (samples.tsv's first line){ended}"]
+    built, exe_sha = [], None
+    for name in ("live.exe", "lifted.dll"):
+        path = RUN / name
+        if not path.is_file():
+            built.append(f"{name} not found")
+            continue
+        sha = file_sha256(path)
+        exe_sha = sha if name == "live.exe" else exe_sha
+        late = start is None or path.stat().st_mtime >= start
+        built.append(f"{name} sha256 {sha} ({path.stat().st_size} bytes)"
+                     + (", WRITTEN AFTER THE RUN STARTED: not what ran" if late else ""))
+    lines.append(f"# build: {', '.join(built)}: the run's copy in "
+                 + (RUN.relative_to(ROOT).as_posix() if RUN.is_relative_to(ROOT) else str(RUN)))
+    prov = OUT / "ticks" / "ticks_provenance.json"
+    data = json.loads(prov.read_text(encoding="utf-8")) if prov.is_file() else {}
+    image = (data.get("processes") or [{}])[0].get("image", {})
+    if exe_sha is not None and image.get("sha256") == exe_sha:
+        command = data.get("command", [])
+        args = command[command.index(image["path"]) + 1:] if image.get("path") in command else command
+        lines.append(f"# run: live.exe's arguments (ticks/ticks_provenance.json, written {data.get('written')}): "
+                     + " ".join(args))
+        lines.append(f"# run: native stand-ins {'on' if data.get('native') else 'off (LIVE_NATIVE=0)'}; preferences at "
+                     f"start {data.get('preferences_at_start')}; {data.get('profiled', '')}; verdict: {data.get('verdict')}")
+    else:
+        lines.append("# run: live.exe's arguments not recorded (no ticks/ticks_provenance.json of this live.exe)")
+    return lines
+
+
+def import_times() -> tuple[list[str], list[list[str]]]:
+    """live.exe's --import-times report in last_run.txt: its "window:" line and the Direct3D 11 bridge's copies,
+    and a row (name, calls, main_ms, others_ms, us_per_call) per [import-time] line."""
+    path = OUT / "last_run.txt"
+    text = path.read_text(encoding="utf-8", errors="replace") if path.exists() else ""
+    window = re.search(r"^window:\s+(from frame \d+.*)$", text, re.M)  # not "window: the game's window has ..."
+    copies = re.search(r"^window d3d11 bridge copies:\s+(.*)$", text, re.M)
+    rows = [list(hit.groups()) for hit in re.finditer(
+        r"^\[import-time\] (\S+) calls=(\d+) main_ms=([\d.]+) others_ms=([\d.]+) us_per_call=([\d.]+)$", text, re.M)]
+    if window is None or not rows:
+        return [], []
+    head = [f"# imports: live.exe's --import-times report in last_run.txt, over its own window (\"{window.group(1)}\"), "
+            "not the one above"]
+    if copies is not None:
+        head.append(f"# imports: the Direct3D 11 bridge's copies in that window: {copies.group(1)}")
+    head.append("# columns of import: name, calls, milliseconds in the shim on the main thread, on the other threads, "
+                "microseconds a call (a shim's time includes guest code it calls back)")
+    return head, rows
+
+
+def write_window(path: Path, w: dict, part: list[tuple], lo: int, hi: int, label: str, top: int, src: dict, mods: dict,
+                 hz: float | None, names: dict[str, str], notes: list[str]) -> None:
+    """The window's tables as one tab-separated file: "#" lines (the run, the build, the window, the columns), then
+    rows whose first field names their table (thread, category, item, function, import)."""
+    wall = (hi - lo) / 1000.0
+    main, total = w["main"], sum(w["cats"].values())
+    procs = (lambda n: f"{n / hz / wall:.4f}") if hz else (lambda n: "-")  # noqa: E731
+    tiers = {p: tier for p, tier in src.values()}
+    imports_head, imports = import_times()
+    lines = [f"# where the processor time of a window of a profiled live run went: scripts/lift/profile_live.py --report "
+             f"with the window first given and --write-window {path.name}",
+             *run_header(),
+             f"# window: {label}: {lo} ms to {hi} ms of samples.tsv ({wall:.3f} s); {look_rounds(part, main)}",
+             (f"# clock: the time-stamp counter's {hz / 1e9:.6f} GHz (samples.tsv's last line): the cycles of a second"
+              if hz else "# clock: no rate recorded (samples.tsv has no last line): cycles only"),
+             *[f"# note: {note}" for note in notes],
+             "# kinds: G lifted code, its own instructions (an atomic form a native stand-in's wrapper ran counts as its "
+             "own), H helpers and transfers it called, R live.exe (the runner, import shims and bridges), M other "
+             "modules, W used before a wait the look found the thread blocked in (where is not seen)",
+             "# processors: processor seconds a second of the window; for one thread, the share of the window it ran",
+             "# columns of thread: thread, name ([thread] lines of last_run.txt), cycles, processors, G, H, R, M, W",
+             "# columns of category: threads (all, or main: the main thread), category, cycles, share of those threads' "
+             "processor time, processors",
+             f"# columns of item (the {top} busiest of all threads, then of the main thread): threads, item, category, "
+             "cycles, share, processors",
+             "# columns of function (every lifted function sampled, busiest first): entry, cycles of all threads with the "
+             "helpers and transfers it was found in, of them in helpers, share of all threads' processor time, the main "
+             "thread's cycles, of them in helpers, source of the form that ran, its tier, module (work/module_map)",
+             *imports_head]
+    for tid, c in sorted(w["kinds"].items(), key=lambda kv: (-sum(kv[1].values()), kv[0])):
+        n = sum(c.values())
+        lines.append("\t".join(["thread", tid, names.get(tid, "(no [thread] line)"), str(n), procs(n),
+                                *(str(c[k]) for k in "GHRMW")]))
+    groups = [("all", w["cats"], w["items"], total)]
+    if main in w["per"]:
+        groups.append(("main", w["per"][main], w["main_items"], sum(w["per"][main].values())))
+    for who, cats, _, of in groups:
+        for cat, n in sorted(cats.items(), key=lambda kv: (-kv[1], kv[0])):
+            lines.append("\t".join(["category", who, cat, str(n), f"{n / of:.4f}", procs(n)]))
+    for who, _, items, of in groups:
+        for item, n in sorted(((i, n) for i, n in items.items() if n), key=lambda kv: (-kv[1], kv[0]))[:top]:
+            lines.append("\t".join(["item", who, item, w["item_cat"][item], str(n), f"{n / of:.4f}", procs(n)]))
+    fn, helped = w["fn"], w["fn_helped"]
+    for entry, n in sorted(fn["all"].items(), key=lambda kv: (-kv[1], kv[0])):
+        source = w["fn_tier"].get(entry) or src.get(entry, ("?", ""))[0]
+        lines.append("\t".join(["function", entry, str(n), str(helped["all"][entry]), f"{n / total:.4f}",
+                                str(fn["main"][entry]), str(helped["main"][entry]), source,
+                                tiers.get(source, "(no source found)"), mods.get(entry, "(not in the module map)")]))
+    lines += ["\t".join(["import", *row]) for row in imports]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+
+
 def tick_ms(ticks: Path, tick: int, start: float) -> int | None:
     """The millisecond of samples.tsv's clock at which the tick log of tick was last written, None when there is none."""
     for name in (f"sync_logger_tick_{tick}_replay.txt", f"sync_logger_tick_{tick}.txt"):
@@ -463,7 +628,9 @@ def tick_ms(ticks: Path, tick: int, start: float) -> int | None:
     return None
 
 
-def report(top: int, phases: list[str], root: Path, windows: list[tuple[str, str, str]] | None = None) -> None:
+def report(top: int, phases: list[str], root: Path, windows: list[tuple[str, str, str]] | None = None,
+           write: Path | None = None, notes: list[str] | None = None) -> None:
+    """write: the first window's tables go there (write_window); notes: "# note:" lines of that file."""
     rows = load_samples()
     if not rows:
         print("no samples")
@@ -471,16 +638,18 @@ def report(top: int, phases: list[str], root: Path, windows: list[tuple[str, str
     src, mods, helpers = sources(root), modules(), helper_names()
     summarise(rows, top, src, mods, write=OUT / "hot_functions.tsv", helpers=helpers)
     start, hz = sample_clock()
-    for kind, a, b in windows or []:
+    for n, (kind, a, b) in enumerate(windows or []):
+        out = dict(write=write, mods=mods, notes=notes) if n == 0 else {}
         if kind == "ms":
-            window_report(rows, int(a), int(b), f"ms {a}-{b}", top, src, hz)
+            window_report(rows, int(a), int(b), f"ms {a}-{b}", top, src, hz, **out)
             continue
         bounds = [tick_ms(OUT / "ticks", int(t), start) if start is not None else None for t in (a, b)]
         if None in bounds:
             print(f"\n== window ticks {a}-{b}: " + ("samples.tsv has no start time" if start is None else
-                                                  f"no tick log of tick {a if bounds[0] is None else b} in {OUT / 'ticks'}"))
+                                                  f"no tick log of tick {a if bounds[0] is None else b} in {OUT / 'ticks'}")
+                  + (f"; {write} not written" if n == 0 and write is not None else ""))
             continue
-        window_report(rows, bounds[0], bounds[1], f"ticks {a}-{b} (their tick logs' times)", top, src, hz)
+        window_report(rows, bounds[0], bounds[1], f"ticks {a}-{b} (their tick logs' times)", top, src, hz, **out)
     if not phases:
         return
     start, label = 0, "the start"
@@ -508,12 +677,17 @@ def main(argv=None) -> int:
                     help="also report the time from tick A's tick log to tick B's (needs ticks/ and a samples.tsv with its start)")
     ap.add_argument("--window-ms", nargs=2, action="append", default=[], metavar=("FROM", "TO"),
                     help="also report the time between these milliseconds of samples.tsv")
+    ap.add_argument("--write-window", type=Path, metavar="PATH",
+                    help="write the first window's tables (the first --window-ticks, else the first --window-ms) to PATH")
+    ap.add_argument("--note", action="append", default=[], metavar="TEXT", help="a '# note:' line of --write-window's file")
     ap.add_argument("live_args", nargs="*", help="arguments passed to live.exe (after --)")
     args = ap.parse_args(argv)
     root = args.root.resolve()
     windows = [("ticks", a, b) for a, b in args.window_ticks] + [("ms", a, b) for a, b in args.window_ms]
+    if args.write_window is not None and not windows:
+        ap.error("--write-window needs --window-ticks or --window-ms")
     if args.report:
-        report(args.top, args.phase, root, windows)
+        report(args.top, args.phase, root, windows, args.write_window, args.note)
         return 0
     try:
         # <root>'s lock while its build is copied and linked against: not for the run, which uses the copy (module text)
@@ -580,7 +754,7 @@ def main(argv=None) -> int:
                                            profiled=f"under live_profile.exe (pid {pids[0] if pids else '?'}), a private build of {root}")
         print(f"{len(list(ticks.glob('sync_logger_tick_*.txt')))} tick logs in {ticks}"
               + (", REPLAY DESYNC reported by the engine" if (ticks / battle_ticks.DESYNC).exists() else ""))
-    report(args.top, args.phase, root, windows)
+    report(args.top, args.phase, root, windows, args.write_window, args.note)
     return 0
 
 

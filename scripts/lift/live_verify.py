@@ -446,8 +446,8 @@ def read_profile(samples: Path | None) -> tuple[dict[int, int], dict[str, int], 
     if samples is not None:
         for line in samples.read_text(encoding="utf-8", errors="replace").splitlines():
             fields = line.split("\t")
-            if len(fields) not in (5, 7) or not fields[4].isdigit():
-                continue  # the line being written when the run was ended
+            if len(fields) not in (5, 7) or not fields[0].isdigit() or not fields[4].isdigit():
+                continue  # the "#" lines (the last has five fields), and the line being written when the run was ended
             kinds[fields[2]] += int(fields[4])
             if fields[2] in "GH":
                 cycles[int(fields[3], 16)] += int(fields[4])
@@ -500,7 +500,8 @@ def write_profile(path: Path, cycles: dict[int, int], kinds: dict[str, int], sou
     stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(source.stat().st_mtime))
     lines = [f"# per-function lifted processor time of a samples.tsv of scripts/lift/profile_live.py (last written "
              f"{stamp}), summed by live_verify.py coverage --write-profile"] + [f"# {note}"] * bool(note)
-    lines += ["# kinds: G lifted code, H helpers it calls, R runner and shims, M elsewhere"]
+    lines += ["# kinds: G lifted code, H helpers it calls, R runner and shims, M elsewhere, W used before a wait the look "
+              "found the thread blocked in (where is not seen)"]
     lines += [f"# kind\t{k}\t{kinds[k]}" for k in sorted(kinds)]
     lines += ["entry\tcycles"] + [f"{e:08x}\t{n}" for e, n in sorted(cycles.items(), key=lambda kv: (-kv[1], kv[0]))]
     path.write_text("\n".join(lines) + "\n", encoding="ascii", newline="\n")
