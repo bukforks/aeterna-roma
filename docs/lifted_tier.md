@@ -1118,10 +1118,23 @@ and `watch_rungs.py`'s window and OutputDebugString recorders, starts
 not exist before the run and is moved to the run's folder after it), closes it
 with WM_CLOSE 30 s after the first-frame banner (taskkill /T after that, and
 for a dialog, which is never answered), and copies `mods.log.txt` and
-`gfx.log.txt`. Any registry change to a key the Steam install shares, any change
-to the owner's profile, or a second `Rome2.exe` writes `run_original.blocked`,
-and no later launch starts until a person removes it. `--check` prints the
-checks and starts nothing.
+`gfx.log.txt`. Before the launch it copies the owner's profile files of at most
+1 MiB (preferences and logs, not the saves) to the run's folder. It looks at the
+registry and the owner's profile again 150 s (`--settle-seconds`, no less)
+after the game ended: on the first launch NVIDIA App's NvBackend, which looks
+at the process list once a minute, logged the game's exit 42 s after it, and
+the owner's `scripts\preferences.script.txt` was rewritten in the same second,
+26 s after the launcher's first look. Each look's whole list is kept
+(`runs\<stamp>\owner_profile_{before,after,settled}.json`), the latest also as
+`owner_profile_last_look.json` in the records folder, and the next pre-flight
+compares the profile with it, so a change after a run's last look is still
+caught. Any registry change to a key the Steam install shares, any change to
+the owner's profile (also one the owner made, for example by playing the Steam
+game), or a second `Rome2.exe` writes `run_original.blocked`, and no later
+launch starts until a person removes it; a `menu` refused for a profile change
+adds it to that file and takes the profile as it is then as the last look, so
+removing the file is what accepts the change. `--check` prints the checks and
+starts nothing.
 
 The records are kept in one folder outside the repository that every checkout
 reads, `X:\Sandbox\aeterna-k\records` (each run's own folder under `runs\`):
@@ -1131,13 +1144,29 @@ reads, `X:\Sandbox\aeterna-k\records` (each run's own folder under `runs\`):
     python scripts/lift/gate.py --records X:\Sandbox\aeterna-k\records
 
 The run conditions are part of the baseline and are not yet the same on both
-sides: the original runs with `-sptest` on an empty `Rome2_autotest` profile
-(the game's default preferences, no mod packs), while `live.exe` gives the
-game the command line `"<game folder>\Rome2.exe"` (`live_main.c`), so the lifted
-run reads the owner's `Rome2` profile, its preferences and its
-`user.script.txt`. Records of the two are like for like only once both run on
-the same profile contents; until then a difference in `mods.log.txt`,
-`gfx.log.txt`, the windows or the log may come from the profile.
+sides. Neither side uses the owner's profile: every launcher of `live.exe`
+(`build_live.py`, `battle_ticks.py`, `compare_orig.py`, `profile_live.py`)
+passes `--profile`, the runner answers `SHGetFolderPathW` for `CSIDL_APPDATA`
+(and the local, common and documents folders) with that folder and
+`GetTempPathW` with it too, and it stops when the game opens a file for
+writing, or creates, deletes or moves one, outside it, unless
+`--allow-writes 1` is given (`live_main.c`: the `SHGetFolderPathW` shim and
+`write_allowed`). So `build_live.py` runs read and write
+`generated\lifted\live\profile\The Creative Assembly\Rome2`, whose contents
+come from earlier lifted runs (`battle_ticks.py` runs on a copy of that
+folder, to which it adds its own `scripts\user.script.txt`). What differs is
+the profile folder's name and contents, and the argument: `live.exe` gives the
+game the command line `"<game folder>\Rome2.exe"` with no `-sptest`
+(`live_main.c`, unless `--mirror` gives one), so the lifted run uses `Rome2`
+under its `--profile` folder, while the original runs with `-sptest` on an
+empty `Rome2_autotest` (the game's defaults, no mod packs). `empire.retail.dll`
+names `"-sptest"` in one place: `0x101016c0` pushes it at `0x10101835`
+(operand `0x10101836`), looks for it in `GetCommandLineA()`, and when it is
+there replaces the folder's last `\` with `_autotest\`; that branch does
+nothing else, and `Rome2.exe` does not name the string. Records of the two are
+like for like only once both start from the same profile contents; until then
+a difference in `mods.log.txt`, `gfx.log.txt`, the windows or the log may come
+from the profile.
 
 ## Mutation audit
 

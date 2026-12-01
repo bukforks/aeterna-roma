@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 r"""scripts/lift/run_original.py's pure logic, without starting anything: the pinned build and the refusal of any
 other, the command line Rome2.exe is started with, the registry exports' differences and which of them the Steam
-install's game shares, the lists of a profile's files, and the menu line among the game's messages.
+install's game shares, the lists of a profile's files, the looks at the owner's profile kept from one run to the next
+(a write after a run's last look is found at the next pre-flight), the copy of its small files, and the menu line
+among the game's messages.
 
 The registry lines below are in reg.exe's export format; the value names last_game_version and
 show_new_options_notification and the data 0x20004 are the ones Rome2.exe (0x402564) and empire.retail.dll
@@ -9,6 +11,9 @@ show_new_options_notification and the data 0x20004 are the ones Rome2.exe (0x402
 """
 from __future__ import annotations
 
+import contextlib
+import io
+import json
 import os
 import re
 import subprocess
@@ -17,6 +22,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts" / "lift"))
@@ -140,6 +146,87 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual([re.sub(r"modified .*", "modified ...", d) for d in diff if not d.startswith("changed logs:")],
                          ["removed keep.txt", "changed " + os.path.join("logs", "mods.log.txt") + ": size 2 -> 4, modified ...", "added new.txt (2 bytes)"])
         self.assertEqual(run_original.snapshot(folder / "absent"), {})
+
+
+class LookTests(unittest.TestCase):
+    """The looks at the owner's profile kept between runs, on a stand-in profile in a temporary folder."""
+
+    def setUp(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.object(run_original, "PROFILE_ROOT", root / "The Creative Assembly"))
+        self.own = root / "The Creative Assembly" / run_original.OWN_PROFILE
+        (self.own / "scripts").mkdir(parents=True)
+        self.prefs = self.own / "scripts" / "preferences.script.txt"
+        self.prefs.write_bytes(b"x_res 2560;\r\n")
+        self.records = root / "records"
+        (self.records / "runs").mkdir(parents=True)
+
+    def rewrite(self, seconds: float) -> None:
+        """The same number of bytes written again later, as the second write of the first launch was (4070 bytes)."""
+        self.prefs.write_bytes(b"x_res 3840;\r\n")
+        later = time.time() + seconds
+        os.utime(self.prefs, (later, later))
+
+    def keep(self, run: str, what: str) -> None:
+        run_original.write_look(self.records / run_original.LAST_LOOK, run_original.look(run_original.snapshot(self.own), run, what))
+
+    def test_no_look_yet_finds_nothing(self) -> None:
+        self.assertIsNone(run_original.last_look(self.records))
+        self.assertEqual(run_original.since_look(None, run_original.snapshot(self.own)), [])
+
+    def test_a_write_after_the_last_look_is_found(self) -> None:
+        self.keep("20261130_210657", "settled")
+        self.assertEqual(run_original.since_look(run_original.last_look(self.records), run_original.snapshot(self.own)), [])
+        self.rewrite(80)
+        changed = run_original.since_look(run_original.last_look(self.records), run_original.snapshot(self.own))
+        self.assertEqual(len(changed), 1, changed)
+        self.assertTrue(changed[0].startswith("changed " + os.path.join("scripts", "preferences.script.txt") + ": size 13 -> 13, modified"), changed)
+
+    def test_a_change_is_noted_once_and_the_owner_s_removal_of_the_note_accepts_it(self) -> None:
+        self.keep("20261130_210657", "after")
+        (self.records / run_original.BLOCKED).write_text("run 20261130_210657:\nan earlier blocker\n", encoding="utf-8")
+        self.rewrite(80)
+        changed = run_original.note_profile_change(self.records, "20261201_090000", "pre-flight of run 20261201_090000 (refused)")
+        self.assertEqual(len(changed), 1)
+        note = (self.records / run_original.BLOCKED).read_text(encoding="utf-8")
+        self.assertTrue(note.startswith("run 20261130_210657:\nan earlier blocker\n"), "the earlier text stays")
+        self.assertIn("pre-flight of run 20261201_090000 (refused): the owner's profile changed after the last look (after, run 20261130_210657", note)
+        self.assertIn(changed[0], note)
+        self.assertEqual(run_original.last_look(self.records)["run"], "20261201_090000", "the list now is the last look")
+        self.assertEqual(run_original.note_profile_change(self.records, "20261201_090100", "again"), [], "noted once")
+        self.assertEqual((self.records / run_original.BLOCKED).read_text(encoding="utf-8"), note)
+
+    def test_a_run_whose_look_kept_only_its_digest(self) -> None:
+        run = self.records / "runs" / "20261130_210657"
+        run.mkdir()
+        digest = run_original.snapshot_digest(run_original.snapshot(self.own))
+        (run / "launch.json").write_text(json.dumps({"owner_profile_after": {"files": 2, "digest": digest}}), encoding="utf-8")
+        last = run_original.last_look(self.records)
+        self.assertEqual((last["run"], last["digest"]), ("20261130_210657", digest))
+        self.assertEqual(run_original.since_look(last, run_original.snapshot(self.own)), [])
+        self.rewrite(80)
+        changed = run_original.since_look(last, run_original.snapshot(self.own))
+        self.assertEqual(len(changed), 1)
+        self.assertTrue(changed[0].startswith(f"list digest {digest[:16]} -> ") and changed[0].endswith("(that look kept no list)"), changed)
+        self.keep("20261201_090000", "settled")
+        self.assertEqual(run_original.last_look(self.records)["run"], "20261201_090000", "the kept last look goes before launch.json")
+
+    def test_the_small_files_are_copied_and_the_profile_is_only_read(self) -> None:
+        (self.own / "save_games").mkdir()
+        (self.own / "save_games" / "big.save").write_bytes(b"s" * 64)
+        before = run_original.snapshot(self.own)
+        to = self.records / "runs" / "20261201_090000" / "owner_profile_before"
+        self.assertEqual(run_original.copy_small(self.own, to, limit=32), (1, 13, []))
+        copy = to / "scripts" / "preferences.script.txt"
+        self.assertEqual(copy.read_bytes(), self.prefs.read_bytes())
+        self.assertEqual(copy.stat().st_mtime_ns, self.prefs.stat().st_mtime_ns, "the time is kept")
+        self.assertFalse((to / "save_games" / "big.save").exists())
+        self.assertEqual(run_original.snapshot(self.own), before)
+
+    def test_the_second_look_waits_longer_than_nvbackend_s_minute(self) -> None:
+        self.assertGreater(run_original.SETTLE_SECONDS, 60 * 2)
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            run_original.main(["menu", "--settle-seconds", "30", "--records", str(self.records)])
 
 
 if __name__ == "__main__":

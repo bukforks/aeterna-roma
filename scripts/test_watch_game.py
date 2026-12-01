@@ -29,12 +29,14 @@ import io
 import re
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts" / "lift"))
+import provenance  # noqa: E402
 import watch_d3d  # noqa: E402
 import watch_game  # noqa: E402
 
@@ -999,6 +1001,91 @@ class LeftoverTests(unittest.TestCase):
             with mock.patch.object(watch_game, "recover", return_value=recovered), mock.patch.object(watch_game.etw, "find_processes", return_value=[]), \
                     mock.patch.object(watch_game.etw, "stop_session", return_value=None), contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(watch_game.collect(self.w), code)
+
+
+class ProvenanceTests(unittest.TestCase):
+    """The monitor's provenance vouches for the records its pass wrote of the run it watched and for no other
+    (scripts/lift/provenance.py). The decoding (collect) and the list of files are stood in for; the records and the
+    lifted build are small files in a temporary folder, their contents made up for the test."""
+
+    def setUp(self) -> None:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        self.live = root / "live"
+        self.live.mkdir()
+        self.w = watch_game.Watch("live.exe", out=root / "records")
+        self.w.out.mkdir()
+        self.build("A")
+
+    def build(self, name: str) -> None:
+        """A checkout's live.exe and lifted.dll; each build's are of another length (provenance.sha256 is remembered by
+        size and modification time)."""
+        (self.live / "live.exe").write_bytes(f"live.exe of build {name}".encode() * len(name))
+        (self.live / "lifted.dll").write_bytes(f"lifted.dll of build {name}".encode() * len(name))
+
+    def refusal(self, kind: str) -> str | None:
+        return provenance.lifted_refusal(self.w.out, kind, self.live)
+
+    def run_pass(self, pid: int, d3d: int | None, files: bool = True, collect=None) -> str:
+        """One pass of the monitor over a run of `pid`: lifted.txt is written of process `d3d` (None: the trace held no
+        DXGI or Direct3D 11 event of it), the list of files when `files`. Returns what it said."""
+        def decoded(w, known=None, wrote=None):
+            if d3d is None:
+                return 1
+            (w.out / "lifted.txt").write_text(f"record of pid {d3d}\n", encoding="utf-8")
+            wrote["d3d"] = d3d
+            return 0
+
+        def listed(w, raw, folders):
+            (w.out / "lifted_files.txt").write_text(f"files of pid {pid}\n", encoding="utf-8")
+            return True
+
+        said = io.StringIO()
+        with mock.patch.object(watch_game, "collect", collect or decoded), mock.patch.object(watch_game, "write_files", listed), \
+                contextlib.redirect_stdout(said):
+            watch_game.record_run(self.w, {pid: (str(self.live / "live.exe"), 64, time.time())}, {pid: 64}, {pid: str(self.live)},
+                                  self.w.out / "raw_files.etl" if files else None)
+        return said.getvalue()
+
+    def test_the_records_of_the_run_are_vouched(self) -> None:
+        self.run_pass(100, 100)
+        self.assertEqual((self.refusal("d3d"), self.refusal("files")), (None, None))
+
+    def test_a_run_with_no_direct3d_record_leaves_the_earlier_build_s_record_unvouched(self) -> None:
+        self.run_pass(100, 100)
+        self.build("B, rebuilt")
+        self.assertIn("not this checkout's build", self.refusal("d3d"))
+        said = self.run_pass(200, None)  # build B's run ends before any DXGI call: lifted.txt stays build A's
+        self.assertEqual((self.w.out / "lifted.txt").read_text(encoding="utf-8"), "record of pid 100\n")
+        self.assertIn("lifted_provenance.json was not written for lifted.txt", self.refusal("d3d"))
+        self.assertIsNone(self.refusal("files"), "the list of files is this run's")
+        self.assertIn("for lifted_files.txt;", said)
+
+    def test_a_run_that_wrote_nothing_leaves_the_provenance_as_it_is(self) -> None:
+        self.run_pass(100, 100)
+        before = {path.name: path.read_bytes() for path in self.w.out.iterdir()}
+        said = self.run_pass(200, None, files=False)
+        self.assertEqual({path.name: path.read_bytes() for path in self.w.out.iterdir()}, before)
+        self.assertIn(watch_game.NOTHING_VOUCHED, said)
+        self.assertIsNone(self.refusal("d3d"), "the earlier run's records and provenance still go together")
+
+    def test_a_record_of_a_process_not_seen_alive_is_not_vouched(self) -> None:
+        said = self.run_pass(100, 300)
+        self.assertIn("lifted_provenance.json was not written for lifted.txt", self.refusal("d3d"))
+        self.assertIsNone(self.refusal("files"))
+        self.assertIn("pid 300, which this monitor did not see alive", said)
+
+    def test_a_record_recovered_from_an_older_trace_is_not_this_run_s(self) -> None:
+        def recover(w):
+            (w.out / "lifted.txt").write_text("record of an older trace\n", encoding="utf-8")
+            return 1
+
+        with mock.patch.object(watch_game, "recover", recover), mock.patch.object(watch_game.etw, "find_processes", return_value=[]), \
+                mock.patch.object(watch_game.etw, "stop_session", return_value=None):
+            self.run_pass(100, None, collect=watch_game.collect)
+        self.assertIn("lifted_provenance.json was not written for lifted.txt", self.refusal("d3d"))
+        self.assertIsNone(self.refusal("files"))
 
 
 if __name__ == "__main__":
