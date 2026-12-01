@@ -178,3 +178,29 @@ What a comparison of campaign ticks would need:
 - **Determinism first.** As in battle, the campaign setup is fixed only with `constant_random_seed` ("Fix random seed
   for battle and campaign setup", *research*), and the same packs and preferences on both sides; two runs of the
   original would have to agree before a lifted difference means anything.
+
+## Saves: two lifted runs of the same input
+
+The save is the one campaign state the game writes to a file. `scripts/lift/save_compare.py` unpacks a save's model
+(the raw LZMA stream of its `COMPRESSED_DATA` record, with the size and properties of `COMPRESSED_DATA_INFO`; the
+module's text gives the form, read from these saves) and lists where two differ. `t2_end_turn` and `t4_next_turn`
+(2026-12-01: the same build of 2b35d78, the same switches with `constant_random_seed true`, the same clicks up to
+the save) each wrote `save_games\auto_save.save` as Rome's first turn ended. The files differ (SHA-256 `d2d1862e...`
+and `604ae99f...`, 6780888 bytes each, zero-padded). Unpacked, the models (19989041 and 19989042 bytes) are byte for
+byte the same except for:
+
+- the times in the file's and the model's headers: the wall clock as each run saved;
+- 7 bytes at 0x1b8c54 in a run of eight 16-bit values, each after a 0x03 byte: 1, 2, 13, 0, 5, 12, 38, 2026 in t2 and
+  1, 2, 13, 0, 39, 12, 59, 2026 in t4. *Reading* (not from the image): the date 2026-12-01 and the UTC times 13:05:38
+  and 13:39:59, about 110 s into each run (summary.json's time less the run's length);
+- string 203 of the model's table: the same GUID `c49a42b0-4c4f-461d-9078-7165bcd5d21d` in both, followed by
+  `20261213549` in t2 and `202612134010` in t4 (*reading*: 2026-12-1 13:5:49 and 13:40:10, 11 s after the values
+  above). Its extra digit is the models' one-byte difference in size;
+- three 4-byte values, each after a 0x08 byte, at 0x1ca038, 0x1ca224 and 0x1ca410 (492 bytes apart): 0xf6c806dd,
+  0xf6c806de, 0xf6c806dd in t2 and 0xf6c806de, 0xf6c806dd, 0xf6c806de in t4. Both values also occur elsewhere in both
+  models, unchanged (0xf6c806dd at 0x230706 and 0x299030, 0xf6c806de at 0x27f589 and 0x2c3ea0). *Unknown*: what
+  they are, and why the two runs gave them to these three places in a different order.
+
+All 477 record names, all 193 wide strings and the other 7736 strings are the same. So the lifted build's campaign,
+from the same start and input, reached the same state at the first turn's end in two runs, apart from wall-clock
+values and that one swap. `t3_load`'s copy of t2's save is t2's byte for byte: the load wrote no save.
