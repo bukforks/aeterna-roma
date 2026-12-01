@@ -5,7 +5,9 @@ markers in order, its STOP line and live.exe's exit code. The log lines are in t
 The kept-run tests read the lane's run folders in generated/lifted/battle_ticks and are skipped without them."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import io
 import json
 import sys
 import tempfile
@@ -79,8 +81,36 @@ class CheckTests(unittest.TestCase):
         self.assertIsNone(session.read_run(folder / "run.txt")[1])
 
 
-@unittest.skipUnless((RUNS / "m_esc" / "run.txt").is_file(), "no m_esc run folder in generated/lifted/battle_ticks")
+class RouteTests(unittest.TestCase):
+    def test_pydna_concede(self) -> None:
+        route = session.ROUTES["pydna_concede"]
+        events = session.events_of(route).split(";")
+        self.assertEqual(len(events), 7)
+        frames = [int(e.split(":", 1)[0]) for e in events]
+        self.assertEqual(frames, sorted(frames))
+        self.assertTrue(all(e.endswith(session.CLIENT) for e in events if ":click:" in e))
+        self.assertEqual(route.phases, ("C", "D"))
+        self.assertFalse(route.force_exit)
+        args = session.command("s", route)
+        self.assertIn("--no-force-exit", args)
+        self.assertEqual(args[args.index("--ticks") + 1], "8000")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(session.main(["run", "s", "--route", "pydna_concede", "--dry-run"]), 0)
+        self.assertIn(" run s --mode battle ", out.getvalue())
+
+    def test_phases_are_checked(self) -> None:
+        route = session.ROUTES["pydna_concede"]
+        _, problems = session.check("", {"exit_code": 0, "phases": [{"value": "7"}, {"value": "C"}]}, route)
+        self.assertEqual(problems, ["battle phase D is not in the run's tick logs (summary.json phases: 7, C)"])
+
+
+def kept(label: str):
+    return unittest.skipUnless((RUNS / label / "run.txt").is_file(), f"no {label} run folder in generated/lifted/battle_ticks")
+
+
 class KeptRunTests(unittest.TestCase):
+    @kept("m_esc")
     def test_the_esc_run_reaches_the_conflict_only(self) -> None:
         """m_esc (2026-12-01, adbd131): Start Battle clicked, the cinematic skipped, stopped at --max-frames 640."""
         text, run = session.read_run(RUNS / "m_esc")
@@ -88,3 +118,19 @@ class KeptRunTests(unittest.TestCase):
         self.assertIsNotNone(found[0][1])
         self.assertEqual([line for _, line in found[1:]], [None] * (len(found) - 1))
         self.assertEqual(problems, [])
+
+    @kept("m_session1")
+    def test_m_session1_is_a_whole_session(self) -> None:
+        """m_session1 (2026-12-01, aea18d0): the route's events; End Battle at frame 834, DestroyWindow at 839."""
+        text, run = session.read_run(RUNS / "m_session1")
+        found, problems = session.check(text, run, session.ROUTES["pydna_concede"])
+        self.assertEqual([name for name, line in found if line is None], [])
+        self.assertEqual(problems, [])
+
+    @kept("m_concede5")
+    def test_m_concede5_ends_at_the_defeat_panel(self) -> None:
+        """m_concede5 (2026-12-01, aea18d0): no End Battle click; stopped at --max-frames 2000 with the panel up."""
+        text, run = session.read_run(RUNS / "m_concede5")
+        found, problems = session.check(text, run, session.ROUTES["pydna_concede"])
+        self.assertEqual([name for name, line in found if line is None][:1], ["DestroyWindow"])
+        self.assertEqual(problems, ["battle phase D is not in the run's tick logs (summary.json phases: 1, 2, 3, 7, C)"])
