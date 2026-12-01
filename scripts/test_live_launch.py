@@ -6,8 +6,8 @@ again when the lifting tools change, recompiling only the shards whose text chan
 fps_report.py, and source checks of live_main.c's --stop-after, [fps], [quit] and [wm] output.
 
 Needs neither the game nor a compiler. The children are small Python programs; the lock tests use a mutex name and a
-record folder of their own (AETERNA_LIVE_LOCK_NAME, AETERNA_LIVE_LOCK_DIR), so they neither wait for nor block a real
-run.
+record folder of their own (AETERNA_LIVE_LOCK_NAME, AETERNA_LIVE_LOCK_DIR), whose slots take no live.exe or orig32.exe
+for a run of theirs (live_lock.runners), so they neither wait for nor block a real run.
 """
 from __future__ import annotations
 
@@ -706,19 +706,41 @@ class LiveLockTest(unittest.TestCase):
 
     def test_a_new_holder_waits_for_a_run_no_holder_started(self):
         stray = self.sleeper()
-        procs = {stray.pid: (0, "live.exe")}  # a live.exe whose launcher is gone
+        runner = f"aeterna-test-runner-{uuid.uuid4().hex[:8]}.exe"  # no real process has it (the probe child's scan)
+        os.environ[live_lock.RUNNERS_ENV] = runner
+        procs = {stray.pid: (0, runner)}  # a runner whose launcher is gone
         with mock.patch.object(live_lock, "processes", lambda: procs):
             with self.assertRaises(TimeoutError) as caught:
                 live_lock.acquire("next run", timeout=1, say=self.said.append)
-            self.assertIn(f"live.exe pid {stray.pid} runs outside any slot", str(caught.exception))
-            self.assertIn(f"next run holds slot 0 and waits for live.exe pid {stray.pid}", "\n".join(self.said))
+            self.assertIn(f"{runner} pid {stray.pid} runs outside any slot", str(caught.exception))
+            self.assertIn(f"next run holds slot 0 and waits for {runner} pid {stray.pid}", "\n".join(self.said))
             self.assertIsNone(live_lock.read_info(0))  # it gave the slot back
             self.assertTrue(self.free_for_another_process())
             with live_lock.acquire("forced run", timeout=1, say=self.said.append, ignore_strays=True):
-                self.assertIn(f"WARNING: live.exe pid {stray.pid} runs outside any slot", self.said[-1])
+                self.assertIn(f"WARNING: {runner} pid {stray.pid} runs outside any slot", self.said[-1])
             run_log.kill_tree(stray)
             with live_lock.acquire("next run", timeout=5, say=self.said.append) as slot:
                 self.assertEqual((slot.index, slot.nested_in), (0, None))
+
+    def test_a_real_run_is_not_waited_for_in_a_test_namespace(self):
+        """A live.exe or orig32.exe of the machine's slots (another lane's run) is no stray of the tests' slots: they
+        take theirs at once and say nothing of it. The machine's slots still account for both, whatever RUNNERS_ENV is."""
+        real = self.sleeper()
+        procs = {real.pid: (0, "live.exe"), real.pid + 1: (0, "ORIG32.EXE")}  # alive() is asked of real.pid only
+        with mock.patch.object(live_lock, "processes", lambda: procs), \
+                mock.patch.object(live_lock, "alive", lambda pid: pid == real.pid):
+            self.assertEqual(live_lock.runners(), ())
+            self.assertEqual(live_lock.unaccounted_runners(procs, set()), [])
+            with live_lock.acquire("test run", timeout=1, say=self.said.append) as slot:
+                self.assertEqual((slot.index, slot.nested_in), (0, None))
+            self.assertEqual(self.said, [])
+            for real_name in (None, live_lock.NAME):  # the machine's slots
+                with mock.patch.dict(os.environ, {live_lock.RUNNERS_ENV: "other.exe"}):
+                    os.environ.pop(live_lock.NAME_ENV)
+                    if real_name:
+                        os.environ[live_lock.NAME_ENV] = real_name
+                    self.assertEqual(live_lock.runners(), ("live.exe", "orig32.exe"))
+                    self.assertEqual(live_lock.unaccounted_runners(procs, set()), [(real.pid, "live.exe")])
 
     def wait_verb(self, timeout: str = "1") -> tuple[int, str, float]:
         t0 = time.monotonic()

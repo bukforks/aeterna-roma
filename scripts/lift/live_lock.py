@@ -27,9 +27,12 @@ the job, so a holder killed alone (a tool call's time limit, taskkill without /T
 that ends normally. Should Windows refuse the job, the holder says so and holds the slot without it. A new holder that
 finds a live.exe or orig32.exe running that no holder started (started by hand, or left by a launcher of an older
 version) waits for it to end, saying which, within acquire's timeout; acquire(ignore_strays=True) and "live_lock.py
-run --ignore-strays" only warn, as before. A waiter for a slot leaves a record in <record folder>\\waiting\\<pid>.json
-(what, checkout, since, command) while it waits; status() lists the live ones, oldest first, and removes the records
-of ended ones. Which waiter gets a freed slot is Windows' choice: the list is shown, not enforced.
+run --ignore-strays" only warn, as before. Only the machine's slots (NAME) account for live.exe and orig32.exe: the
+slots of a mutex name of tests' own (AETERNA_LIVE_LOCK_NAME) account only for the image names that
+AETERNA_LIVE_LOCK_RUNNERS lists (none when it is not set), so a test's holder never waits for a real run (runners()).
+A waiter for a slot leaves a record in <record folder>\\waiting\\<pid>.json (what, checkout, since, command) while it
+waits; status() lists the live ones, oldest first, and removes the records of ended ones. Which waiter gets a freed
+slot is Windows' choice: the list is shown, not enforced.
 
     with live_lock.checkout_lock("build_live.py"):    wait for this checkout's lock; hold it
 
@@ -62,6 +65,7 @@ from pathlib import Path
 CHECKOUT = Path(__file__).resolve().parents[2]
 NAME = r"Global\aeterna-live-run"
 SLOTS_ENV, DIR_ENV, NAME_ENV = "AETERNA_LIVE_SLOTS", "AETERNA_LIVE_LOCK_DIR", "AETERNA_LIVE_LOCK_NAME"  # NAME_ENV: tests
+RUNNERS_ENV = "AETERNA_LIVE_LOCK_RUNNERS"  # tests: the runner image names of a NAME_ENV namespace (runners())
 RUNNERS = ("live.exe", "orig32.exe")
 WAIT_OBJECT_0, WAIT_ABANDONED_0, WAIT_TIMEOUT = 0x0, 0x80, 0x102
 POLL_MS = 500
@@ -280,10 +284,19 @@ def ancestors(pid: int, procs: dict[int, tuple[int, str]]) -> list[int]:
     return out
 
 
+def runners() -> tuple[str, ...]:
+    """The image names of the runs the slots of name() account for: live.exe and orig32.exe for the machine's slots;
+    for a mutex name of tests' own only those RUNNERS_ENV lists, comma-separated (none when it is not set)."""
+    if name() == NAME:
+        return RUNNERS
+    return tuple(n.strip().lower() for n in os.environ.get(RUNNERS_ENV, "").split(",") if n.strip())
+
+
 def unaccounted_runners(procs: dict[int, tuple[int, str]], holders: set[int]) -> list[tuple[int, str]]:
-    """The live.exe and orig32.exe processes no slot holder started."""
+    """The runner processes (runners(): live.exe and orig32.exe for the machine's slots) no slot holder started."""
+    images = runners()
     return [(pid, image) for pid, (_, image) in sorted(procs.items())
-            if image.lower() in RUNNERS and alive(pid) and not holders & set(ancestors(pid, procs))]
+            if image.lower() in images and alive(pid) and not holders & set(ancestors(pid, procs))]
 
 
 class Slot:
