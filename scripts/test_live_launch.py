@@ -459,6 +459,120 @@ class RecordedResultsTest(unittest.TestCase):
         self.assertEqual(lists[0], lists[1])
 
 
+class StoredResultsTest(unittest.TestCase):
+    """compare_orig's rules for what an import returned: in the writable sections only at the addresses the code stores
+    a result at (STORED_RESULTS, TIME_US), the result of the last call that stores there; in the VirtualAlloc regions
+    only a result of a call from a site IMPORT_SITES names. The import slots are the image's (0x1172f278
+    CreateSemaphoreA, 0x1172f2c4 TlsAlloc, 0x1172f7c0 timeGetTime); the calls are the main thread's, in the order of
+    compare_orig.py --entry 1169b63d's record (timeGetTime returning to 0x112dca04, 0x112e2cb6 and 0x112dcafd, TlsAlloc
+    to 0x112e1863 and 0x112e186a, CreateSemaphoreA to 0x100f12d7 and 0x101144f0), with that record's values."""
+
+    CREATE_SEMAPHORE, TLS_ALLOC, TIME = 0x172F278, 0x172F2C4, 0x172F7C0
+    NAMES = {CREATE_SEMAPHORE: "KERNEL32.dll!CreateSemaphoreA", TLS_ALLOC: "KERNEL32.dll!TlsAlloc", TIME: "WINMM.dll!timeGetTime"}
+    CALLS = [(TIME, 0x112DCA04), (TIME, 0x112E2CB6), (TIME, 0x112DCAFD), (TLS_ALLOC, 0x112E1863), (TLS_ALLOC, 0x112E186A),
+             (CREATE_SEMAPHORE, 0x100F12D7), (CREATE_SEMAPHORE, 0x101144F0)]
+    ORIGINAL = [0x01824919, 0x01824919, 0x01824919, 0x17, 0x18, 0x3D0, 0x3D4]
+    LIFTED = [0x01824E1A, 0x01824E1B, 0x01824E1B, 0x3, 0x4, 0x340, 0x34C]
+    TLS_INDEX = 0x12125644  # not in the regions below
+
+    def setUp(self):
+        try:
+            import compare_orig
+        except ImportError as error:  # the lifter's packages (capstone) are not installed
+            self.skipTest(f"compare_orig does not import: {error}")
+        self.co = compare_orig
+        self.trace = array.array("I", [w for call in self.CALLS for w in call])
+
+    def sections(self, values: dict[int, int]) -> dict:
+        """A record of the writable sections from 0x11af4230 and from 0x12031ad0, the dwords not given 0."""
+        regions = []
+        for start, count in ((0x11AF4230, 1), (0x12031AD0, 12)):
+            words = array.array("I", [values.get(start + 4 * k, 0) for k in range(count)])
+            regions.append((start - self.co.PREFERRED, words, bytes(count), bytes(count)))
+        return {"base": self.co.PREFERRED, "result": 0, "ids": set(), "sections": regions}
+
+    def compare(self, orig: dict, lifted: dict, same: int | None = None, lifted_trace=None) -> dict:
+        calls = (self.trace, lifted_trace or self.trace, dict(enumerate(self.ORIGINAL)), dict(enumerate(self.LIFTED)),
+                 len(self.CALLS) if same is None else same, self.NAMES)
+        env = self.co.environment(self.TLS_INDEX, calls)
+        with contextlib.redirect_stdout(io.StringIO()):
+            return self.co.compare_memory("sections", self.sections(orig), self.sections(lifted), (set(), set()),
+                                          self.co.PREFERRED, ((0, 0), env, 10.0))
+
+    def as_recorded(self, side: list[int]) -> dict[int, int]:
+        us = side[1] * 1000
+        return {0x11AF4230: side[6], 0x12031AD0: side[3], 0x12031AD4: side[4], 0x12031AE8: us & 0xFFFFFFFF,
+                0x12031AEC: us >> 32, 0x12031AF0: side[0], 0x12031AF4: side[2]}
+
+    def test_the_stored_results_are_explained_by_the_call_that_stored_them(self):
+        out = self.compare(self.as_recorded(self.ORIGINAL), self.as_recorded(self.LIFTED))
+        self.assertEqual((out["different"], out["environment_answer"]), (0, 6))  # the qword's high halves are the same
+        what = {e["address"]: e["what"] for e in out["explained_last"]}
+        self.assertTrue(what["12031af4"].endswith("; call 2"), what["12031af4"])  # the call returning to 0x112dcafd
+        self.assertTrue(what["12031af0"].endswith("; call 0"))
+        self.assertTrue(what["12031ae8"].endswith("; call 1"))
+        self.assertTrue(what["11af4230"].endswith("; call 6"))
+
+    def test_an_earlier_call_s_result_is_a_difference(self):
+        """0x12031af4 holding the result of the call returning to 0x112dca04 (stored at 0x112dca12) while a later call
+        returning to 0x112dcafd was made: a store at 0x112dcec7 lost. The original's two calls returned the same."""
+        lifted = {**self.as_recorded(self.LIFTED), 0x12031AF4: self.LIFTED[0]}
+        out = self.compare(self.as_recorded(self.ORIGINAL), lifted)
+        self.assertEqual(out["different"], 1)
+        self.assertEqual(out["first_runs"][0]["address"], "12031af4")
+
+    def test_a_result_pair_at_another_address_is_a_difference(self):
+        """TlsAlloc's pair (0x17, 3) at a dword no instruction stores a TlsAlloc result to."""
+        out = self.compare({0x12031AD8: 0x17}, {0x12031AD8: 0x3})
+        self.assertEqual((out["different"], out["first_runs"][0]["address"]), (1, "12031ad8"))
+
+    def test_a_call_past_the_common_part_explains_nothing(self):
+        """The last TlsAlloc returning to 0x112e1863 is not in the part of the two call records that is the same."""
+        out = self.compare({0x12031AD0: 0x17}, {0x12031AD0: 0x3}, same=3)
+        self.assertEqual(out["different"], 1)
+        later = array.array("I", [*self.trace, self.TLS_ALLOC, 0x112E1863])  # the lifted run called it once more
+        out = self.compare({0x12031AD0: 0x17}, {0x12031AD0: 0x3}, lifted_trace=later)
+        self.assertEqual(out["different"], 1)
+
+    def test_the_allocations_take_only_the_named_sites_results(self):
+        results = self.co.import_results(self.trace, dict(enumerate(self.ORIGINAL)), dict(enumerate(self.LIFTED)), self.NAMES,
+                                         len(self.CALLS))
+        self.assertEqual(results, {(0x3D0, 0x340): [("KERNEL32.dll!CreateSemaphoreA", 0x100F12D7, 5)]})
+        region = lambda *words: {"base": self.co.PREFERRED, "result": 0, "ids": set(),
+                                 "sections": [(0x0AC628A4, array.array("I", words), bytes(len(words)), bytes(len(words)))]}
+        with contextlib.redirect_stdout(io.StringIO()):
+            out = self.co.compare_memory("regions", region(0x3D0, 0x17, 0x3D4), region(0x340, 0x3, 0x34C), (set(), set()), 0,
+                                         results=results)
+        self.assertEqual((out["import_result"], out["different"]), (1, 2))
+        self.assertEqual(out["explained_last"][0]["address"], "0ac628a4")
+
+    def test_compare_records_gives_the_value_rule_to_the_allocations_only(self):
+        """The start-up and --entry comparisons alike: a result pair at a section address no entry names is a
+        difference, in the VirtualAlloc regions a named site's result is explained."""
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        image = bytearray(0x400)  # only what compare_records reads of the image's headers
+        struct.pack_into("<I", image, 0x3C, 0x80)
+        struct.pack_into("<I", image, 0x80 + 24 + 96 + 8 * 9, 0x200)  # TLS directory
+        struct.pack_into("<I", image, 0x80 + 24 + 96 + 8 * 10, 0x300)  # load configuration
+        struct.pack_into("<I", image, 0x200 + 8, self.TLS_INDEX)  # AddressOfIndex
+        struct.pack_into("<I", image, 0x300 + 60, 0x119EBDA4)  # SecurityCookie
+        (tmp / "image.bin").write_bytes(bytes(image))
+        region = lambda word: {"base": self.co.PREFERRED, "result": 0, "ids": set(),
+                               "sections": [(0x0AC628A4, array.array("I", [word]), bytes(1), bytes(1))]}
+        mems = {"orig.mem": self.sections({0x12031AD8: 0x17}), "lifted.mem": self.sections({0x12031AD8: 0x3}),
+                "orig.heap": region(0x3D0), "lifted.heap": region(0x340)}
+        with mock.patch.object(self.co, "read_mem", lambda path: mems[path.name]), \
+                mock.patch.object(self.co, "read_trace", lambda path: self.trace), \
+                mock.patch.object(self.co, "read_results", lambda path: dict(enumerate(self.ORIGINAL if path.name.startswith("orig")
+                                                                                      else self.LIFTED))), \
+                mock.patch.object(self.co, "import_names", lambda image: self.NAMES), contextlib.redirect_stdout(io.StringIO()):
+            result = self.co.compare_records(tmp, 10.0)
+        self.assertNotIn("import_result", result["memory"])
+        self.assertEqual((result["memory"]["different"], result["memory"]["first_runs"][0]["address"]), (1, "12031ad8"))
+        self.assertEqual((result["engine_heap"]["import_result"], result["engine_heap"]["different"]), (1, 0))
+
+
 class LockCoverageTest(unittest.TestCase):
     """Every function in scripts/lift/*.py that starts live.exe, orig32.exe or live_profile.exe (it names one and starts
     a process with subprocess or run_log) takes the live-run slot itself (live_lock.acquire), or is listed here with
@@ -1393,13 +1507,26 @@ class RunOutputsTest(unittest.TestCase):
 
     def test_the_source_state_leaves_out_the_records(self):
         """source_changed: tracked files other than those a recording rewrites (run_archive.RECORDS)."""
-        porcelain = " M port/lifted_live/verify_init.json\n M README.md\n"
+        porcelain = (" M port/lifted_live/verify_init.json\n M port/lifted_live/verify_first_thread.json\n"
+                     " M port/lifted_live/repeat_100e8e69.json\n M README.md\n")
         with mock.patch.object(self.build_live.run_archive.subprocess, "run",
                                lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "abc123\n" if "rev-parse" in cmd else porcelain, "")):
             self.assertEqual(self.build_live.run_archive.commit(ROOT, self.build_live.run_archive.RECORDS), ("abc123", False))
             porcelain += "M  scripts/lift/gate.py\n"
             self.assertEqual(self.build_live.run_archive.commit(ROOT, self.build_live.run_archive.RECORDS), ("abc123", True))
             self.assertEqual(self.build_live.run_archive.commit(ROOT), ("abc123", True))
+
+    def test_every_committed_comparison_is_a_record(self):
+        """The files compare_orig.py --record writes (its result files, the committed repeat_<stop>.json) are records."""
+        try:
+            import compare_orig
+        except ImportError as error:  # the lifter's packages (capstone) are not installed
+            self.skipTest(f"compare_orig does not import: {error}")
+        names = {compare_orig.RESULT.name, *compare_orig.ENTRY_STOPS.values(),
+                 *(p.name for p in (ROOT / "port" / "lifted_live").glob("repeat_*.json"))}
+        self.assertIn("verify_first_thread.json", names)
+        for name in sorted(names):
+            self.assertIn(f"port/lifted_live/{name}", self.build_live.run_archive.RECORDS)
 
     def test_record_writes_the_committed_status_and_keeps_the_log(self):
         recorded = self.tmp / "recorded_status.json"

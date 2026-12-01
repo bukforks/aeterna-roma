@@ -28,16 +28,20 @@ ENVIRONMENT below:
           the same kind (the records hold the decoded value's kind too)
   environment answer    the dword holds what the process chose and the code
           only stored: a heap or kernel handle, an FLS or TLS index, a clock
-          reading; both values pass that entry's own check
+          reading; both values pass that entry's own check. Where the code
+          stores what an import returned (STORED_RESULTS, TIME_US), that check
+          is the result of the last call of the import from the return
+          addresses that entry names: one call on both sides (the same index
+          in the part of the two call records that is the same), whose result
+          both runs record (<prefix>.results: the main thread's calls of the
+          imports orig32.c's and live_main.c's RESULTS name)
 
-One more, after those two, for the writable sections and the VirtualAlloc
-regions alike, at any address:
+One more, for the VirtualAlloc regions only, where an address says nothing:
 
-  import result   the two values are what one call of an import that
-          orig32.c's and live_main.c's RESULTS name returned on each side (a
-          kernel handle, a TLS index, a clock reading: what the process chose):
-          both runs record those results (<prefix>.results), and a call of the
-          part of the two call records that is the same is one call on both
+  import result   the two values are what one call of an import from a
+          return address IMPORT_SITES names returned on each side (a kernel
+          handle the code there stores in the engine's memory), one call on
+          both sides as above
 
 The result goes to generated/lifted/live/verify_init.json, and with --record to
 port/lifted_live/verify_init.json. Exit status 0 means the comparison ran, not
@@ -164,14 +168,21 @@ def read_results(path) -> dict[int, int]:
     return dict(struct.iter_unpack("<II", path.read_bytes())) if path.exists() else {}
 
 
+# The import result rule's calls, for the VirtualAlloc regions: (import, return address) -> what stores the result.
+IMPORT_SITES = {("KERNEL32.dll!CreateSemaphoreA", 0x100F12D7):
+                "the handle stored by mov [esi], eax at 0x100f12d7 (0x100f12c0, esi its object)"}
+
+
 def import_results(orig: array, res_o: dict, res_l: dict, names: dict[int, str], same: int) -> dict:
-    """The import result rule's table: (original's result, lifted run's result) of one call -> (import, return address,
-    call index), for the calls of the first `same` that both records hold a result of. The calls are the same imports
-    from the same return addresses on both sides up to there (compare_calls), so index i is one call on both."""
-    pairs = {}
+    """The import result rule's table: (original's result, lifted run's result) of one call -> the calls with that pair
+    as (import, return address, call index), of the first `same` calls, from a site IMPORT_SITES names, that both
+    records hold a result of. The calls are the same imports from the same return addresses on both sides up to there
+    (compare_calls), so index i is one call on both."""
+    pairs: dict = {}
     for i in sorted(res_o.keys() & res_l.keys()):
-        if i < same:
-            pairs.setdefault((res_o[i], res_l[i]), (names.get(orig[2 * i], hex(orig[2 * i])), orig[2 * i + 1], i))
+        site = (names.get(orig[2 * i], hex(orig[2 * i])), orig[2 * i + 1])
+        if i < same and site in IMPORT_SITES:
+            pairs.setdefault((res_o[i], res_l[i]), []).append((*site, i))
     return pairs
 
 
@@ -315,21 +326,55 @@ FLS_MAXIMUM_AVAILABLE = 4080  # winnt.h; above TlsAlloc's 1,088 indexes, the fal
 QPC_FREQUENCY, QPC_START = 0x12125c68, 0x12125c70  # 64-bit each, stored by 0x116a07ec
 TICK_SEED, TICK_MASK, TICK_SLACK = 0x11afa6e4, 0x55555550, 32  # ms: 4 bits lost in the seed, and the timer's step
 # 0x112e2cb0: timeGetTime (returning to 0x112e2cb6) times 1000 (mul at 0x112e2cc2), 64-bit, the low half stored at
-# 0x112e2cc4, the high half at 0x112e2cc9.
+# 0x112e2cc4, the high half at 0x112e2cc9; nothing else stores there.
 TIME_US, TIME_US_CALL = 0x12031ae8, 0x112e2cb6
+# Dwords of the writable sections that hold what an import returned: image address -> (import, the return addresses of
+# the calls whose result the code stores there, what stores it). At the stop the dword holds the result of the last of
+# those calls (environment). No other instruction of the image's code names one of these addresses as a destination.
+STORED_RESULTS = {
+    0x11AF4230: ("KERNEL32.dll!CreateSemaphoreA", (0x101144F0,),
+                 "CreateSemaphoreA's handle (the call at 0x101144ea), stored at 0x101144f0 (0 stored at 0x1011450e when "
+                 "GetLastError says it existed)"),
+    0x12031AD0: ("KERNEL32.dll!TlsAlloc", (0x112E1863,), "TlsAlloc's index (call esi at 0x112e1861), stored at 0x112e1863"),
+    0x12031AD4: ("KERNEL32.dll!TlsAlloc", (0x112E186A,), "TlsAlloc's index (call esi at 0x112e1868), stored at 0x112e186a"),
+    0x12031AF0: ("WINMM.dll!timeGetTime", (0x112DCA04,), "timeGetTime (the call at 0x112dc9fe), stored at 0x112dca0d"),
+    0x12031AF4: ("WINMM.dll!timeGetTime", (0x112DCA04, 0x112DCAFD),
+                 "timeGetTime: the call at 0x112dc9fe, stored at 0x112dca12, or the call at 0x112dcaf7, kept at [esp+0x10] "
+                 "by 0x112dcb01 and stored at 0x112dcec7 when 0x112dcaf0 returns; the last of them"),
+}
 
 
-def environment(tls_index: int, calls: tuple = ((), {}, {}, 0)) -> dict:
+def last_result(calls: tuple, name: str, rets: tuple[int, ...]) -> tuple[int, int, int] | None:
+    """(original's result, lifted run's result, call index) of the last call of import `name` from one of rets, when it is
+    one call on both sides: the last such call of each whole call record has the same index, that index is within the
+    part of the two records that is the same, and both record its result; else None. calls: environment()'s."""
+    trace_o, trace_l, res_o, res_l, same, names = calls
+    slots = {s for s, n in names.items() if n == name}
+
+    def last(trace) -> int | None:
+        return next((i for i in range(len(trace) // 2 - 1, -1, -1) if trace[2 * i] in slots and trace[2 * i + 1] in rets), None)
+    i = last(trace_o)
+    if i is None or i >= same or i != last(trace_l) or i not in res_o or i not in res_l:
+        return None
+    return res_o[i], res_l[i], i
+
+
+def environment(tls_index: int, calls: tuple | None = None) -> dict:
     """Image address -> (what stores it, check(orig, lifted, window)). orig and lifted read a dword of that side's
     record by image address; window is how many seconds the two runs took together, which bounds two clock readings.
-    calls: the original's call record, the original's and the lifted run's import results (read_results) and how many
-    calls the two records have in common, for an entry that holds what an import returned, transformed."""
-    trace, res_o, res_l, same = calls
+    A check returns True, or for an entry that holds what an import returned the call it found ("call <index>").
+    calls: (the original's and the lifted run's call records, their import results (read_results), how many calls the
+    two records have the same from the first, import_names()), for the entries that hold what an import returned
+    (STORED_RESULTS, TIME_US); without it those explain nothing."""
 
-    def microseconds(o, l, w):  # TIME_US: a timeGetTime result from TIME_US_CALL times 1000, the same call on both sides
-        q = lambda get: get(TIME_US) | get(TIME_US + 4) << 32
-        return any(trace[2 * i + 1] == TIME_US_CALL and res_o[i] * 1000 == q(o) and res_l[i] * 1000 == q(l)
-                   for i in res_o.keys() & res_l.keys() if i < same)
+    def stored(at, name, rets, scale=1, wide=False):
+        """The dword (wide: the qword) at `at` holds the last call's result times scale on each side."""
+        def check(o, l, w):
+            got = last_result(calls, name, rets) if calls else None
+            value = lambda get: get(at) | (get(at + 4) << 32 if wide else 0)
+            return got is not None and value(o) == got[0] * scale and value(l) == got[1] * scale and f"call {got[2]}"
+        return check
+    microseconds = stored(TIME_US, "WINMM.dll!timeGetTime", (TIME_US_CALL,), 1000, wide=True)
     def same_heap(sites):
         return lambda o, l, w: all(o(s) == o(sites[0]) != 0 and l(s) == l(sites[0]) != 0 for s in sites)
     heap = same_heap((0x119f3ec4, 0x119f3f34, 0x12126328))
@@ -362,8 +407,9 @@ def environment(tls_index: int, calls: tuple = ((), {}, {}, 0)) -> dict:
         0x11afa724: ("the copy of 0x11afa6e4 stored at 0x1012403f", tick(0x11afa724)),
         QPC_START: ("QueryPerformanceCounter (0x116a0806), low half, stored at 0x116a081f", qpc),
         QPC_START + 4: ("QueryPerformanceCounter (0x116a0806), high half, stored at 0x116a0847", qpc),
-        TIME_US: ("timeGetTime (returning to 0x112e2cb6) times 1000, low half, stored at 0x112e2cc4", microseconds),
-        TIME_US + 4: ("timeGetTime (returning to 0x112e2cb6) times 1000, high half, stored at 0x112e2cc9", microseconds),
+        TIME_US: ("timeGetTime (the last call returning to 0x112e2cb6) times 1000, low half, stored at 0x112e2cc4", microseconds),
+        TIME_US + 4: ("timeGetTime (the last call returning to 0x112e2cb6) times 1000, high half, stored at 0x112e2cc9", microseconds),
+        **{at: (what, stored(at, name, rets)) for at, (name, rets, what) in STORED_RESULTS.items()},
     }
 
 
@@ -390,8 +436,8 @@ def compare_memory(title: str, orig: dict, lifted: dict, cookies: tuple[set, set
                    threads: dict | None = None, results: dict | None = None) -> dict:
     """origin: what a region's key is relative to (the image base for sections, 0 for allocations). explain, for the
     sections: (cookie value on each side, environment(), window in seconds) for the two rules that come last. threads,
-    for --entry's sections: thread_attach()'s rule, which comes after them. results: import_results()'s table, for the
-    import result rule, after the environment answers (sections and allocations)."""
+    for --entry's sections: thread_attach()'s rule, which comes after them. results, for the allocations:
+    import_results()'s table, for the import result rule."""
     counts = {"equal": 0, "image_address_rebased": 0, "image_address_partly_overwritten": 0, "heap_or_stack_address_pair": 0,
               "other_module_address_pair": 0, "process_or_thread_id": 0, "stack_cookie": 0, "encoded_pointer_pair": 0,
               "environment_answer": 0, **({"import_result": 0} if results is not None else {}),
@@ -430,13 +476,13 @@ def compare_memory(title: str, orig: dict, lifted: dict, cookies: tuple[set, set
                     and decoded_pair(va, vb, da[i], db[i]):
                 counts["encoded_pointer_pair"] += 1
                 explained.append(("encoded_pointer_pair", origin + rva + 4 * i, va, vb, where))
-            elif explain and (entry := answers.get(origin + rva + 4 * i)) and entry[1](get_o, get_l, window):
+            elif explain and (entry := answers.get(origin + rva + 4 * i)) and (got := entry[1](get_o, get_l, window)):
                 counts["environment_answer"] += 1
-                explained.append(("environment_answer", origin + rva + 4 * i, va, vb, entry[0]))
-            elif results and (call := results.get((va, vb))):
+                explained.append(("environment_answer", origin + rva + 4 * i, va, vb, entry[0] if got is True else f"{entry[0]}; {got}"))
+            elif results and (calls := results.get((va, vb))):
                 counts["import_result"] += 1
-                explained.append(("import_result", origin + rva + 4 * i, va, vb,
-                                  f"what {call[0]} returned to {call[1]:08x} (call {call[2]}) on each side"))
+                explained.append(("import_result", origin + rva + 4 * i, va, vb, "; or ".join(
+                    f"what {name} returned to {ret:08x} (call {at}) on each side: {IMPORT_SITES[name, ret]}" for name, ret, at in calls)))
             elif threads and (entry := threads.get(origin + rva + 4 * i)) and entry[1](va, vb, ca[i]):
                 counts["other_thread_attach"] += 1
                 explained.append(("other_thread_attach", origin + rva + 4 * i, va, vb, entry[0]))
@@ -492,7 +538,7 @@ def compare_records(out, window: float, names: tuple[str, str] = ("orig", "lifte
     cookies = stack_cookie(orig, lifted, cookie_rva)
     keys = (dword(orig, cookie_rva), dword(lifted, cookie_rva))
     result["memory"] = compare_memory("writable sections after start-up", orig, lifted, cookies, PREFERRED,
-                                      (keys, environment(tls_index, (trace_o, res_o, res_l, same)), window), threads, results)
+                                      (keys, environment(tls_index, (trace_o, trace_l, res_o, res_l, same, imports)), window), threads)
     result["engine_heap"] = compare_memory("VirtualAlloc regions after start-up", read_mem(out / f"{o_name}.heap"),
                                            read_mem(out / f"{l_name}.heap"), cookies, 0, results=results)
     return result

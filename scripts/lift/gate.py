@@ -3,8 +3,9 @@
     python scripts/lift/gate.py            every step
     python scripts/lift/gate.py --quick    the steps that need neither the game nor the built tier (what CI runs)
     python scripts/lift/gate.py --record   also write the ladder the run gives (port/lifted_live/milestones.json, README),
-                                           the run's status (port/lifted_live/status.json) and the start-up and
-                                           entry_point comparisons (port/lifted_live/verify_init.json, verify_entry.json)
+                                           the run's status (port/lifted_live/status.json) and the start-up,
+                                           entry_point and first-thread comparisons (port/lifted_live/verify_init.json,
+                                           verify_entry.json, verify_first_thread.json)
     python scripts/lift/gate.py --lock-wait S   wait at most S seconds for this checkout's lock and for the live-run
                                            slot; exit code 3 when one is not free by then
     python scripts/lift/gate.py --records <dir>   compare the run's rungs by the watched records in <dir> (default
