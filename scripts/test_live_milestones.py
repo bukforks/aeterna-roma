@@ -245,6 +245,21 @@ class BuildTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("to 0x100ed3c0 (original: 100edf2d, lifted: not reached):", text)
 
+    def test_the_start_up_comparison_read_can_be_another(self) -> None:
+        """gate.py reads the result compare_orig.py has just written (generated/lifted/live/verify_init.json), the
+        ladder the committed one (port/lifted_live/verify_init.json, compare_orig.py --record)."""
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / "generated" / "lifted" / "live").mkdir(parents=True)
+        (root / "generated" / "lifted" / "live" / "last_run.txt").write_text(LOG, encoding="utf-8", newline="\n")
+        fresh = root / "generated" / "lifted" / "live" / "verify_init.json"
+        fresh.write_text(json.dumps({"calls": {"identical": True, "lifted_calls": 5, "original_calls": 5},
+                                     "entry_result": {"original": 1, "lifted": 1}, "memory": {"different": 0, "dwords": 9}}), encoding="utf-8")
+        self.assertFalse(milestones.build(root, root)["rungs"][0]["compared"])  # no committed result in root
+        rung = milestones.build(root, root, startup=fresh)["rungs"][0]
+        self.assertTrue(rung["compared"])
+        self.assertEqual(rung["comparison"], "compare_orig.py: 5 import calls against the original's 5, identical; DLL entry result 1 "
+                                             "against 1; 0 of 9 dwords of the writable sections differ unexplained")
+
     def test_a_rung_not_reached_is_not_compared(self) -> None:
         rungs = self.ladder(LOG.replace(" IDXGISwapChain#8=232", ""), original=TO_DEVICE + [PRESENT], lifted=TO_DEVICE + [PRESENT])
         self.assertEqual([rungs[key]["compared"] for key in D3D_RUNGS], [True, True, False])

@@ -2,8 +2,12 @@
 
     python scripts/lift/build_live.py              lift everything, build lifted.dll and live.exe
     python scripts/lift/build_live.py --exe-only   rebuild live.exe (loader, dispatch loop, import shims)
-    python scripts/lift/build_live.py --run        build, then run; code the run reaches outside the
-                                                   inventory is added (live_extra.py) and the run repeated
+    python scripts/lift/build_live.py --run        build, then run once
+    python scripts/lift/build_live.py --run --discover   code the run reaches outside the inventory is added to
+                                                   port/lifted_live/extra_functions.tsv (live_extra.py) and the run
+                                                   repeated, at most --max-rounds times
+    python scripts/lift/build_live.py --run --record     the status also goes to port/lifted_live/status.json, and
+                                                   the run's log is kept outside the checkout (run_archive.py)
     python scripts/lift/build_live.py --log-at 0x100edd70[,...]   also probe these guest addresses (live_probes.py)
 
 Output in generated/lifted/live/ (git-ignored):
@@ -16,6 +20,8 @@ Output in generated/lifted/live/ (git-ignored):
     live.exe                 port/lifted_live/live_main.c
     image.bin                the mapped image the runner loads
     last_run.txt             output of the last run, written as it comes (run_log.py)
+    status.json              the last run's status: counts, REACHED lines, the log's and binaries' sha256, the command
+                             (the committed port/lifted_live/status.json is written only with --record)
 
 The inventory's lifted sources are reused while core/.lift_stamp says the tools that wrote them are this checkout's
 (LIFT_SOURCES, the capstone version, the image and the inventory rows read); otherwise, and with --relift, they are
@@ -37,6 +43,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -47,6 +54,7 @@ import live_extra
 import live_lock
 import live_ops
 import live_probes
+import run_archive
 import run_log
 import toolchain
 from build_batch import _thunk_definition, _write, build_batch
@@ -536,7 +544,7 @@ def run_live(extra_args) -> tuple[int, str]:
     return code, out + err
 
 
-STATUS = LIVE_DIR / "status.json"
+STATUS = LIVE_DIR / "status.json"  # the recorded status (--record); every run's is OUT/status.json
 COUNTERS = {
     "instructions_executed": r"^instructions executed:\s+(\d+)",
     "functions_executed": r"^functions executed:\s+(\d+) of \d+",
@@ -548,8 +556,17 @@ COUNTERS = {
 }
 
 
-def write_status(text: str) -> None:
-    """Records the last real run (never a survey) in port/lifted_live/status.json."""
+def run_record(argv: list[str]) -> dict:
+    """What a run's status names besides its counts, taken right after the run (a --discover round rebuilds): the
+    log's sha256, the command, and the sha256 of the binaries it ran."""
+    return {"log_sha256": run_archive.sha256(OUT / "last_run.txt"),
+            "command": "python scripts/lift/build_live.py " + subprocess.list2cmdline(argv),
+            "live_exe_sha256": run_archive.sha256(OUT / "live.exe"), "lifted_dll_sha256": run_archive.sha256(OUT / "lifted.dll")}
+
+
+def write_status(text: str, run: dict, record: bool = False, archive: Path = run_archive.DEFAULT_ROOT) -> None:
+    """The status of the last real run (never a survey) in generated/lifted/live/status.json. With record also in
+    port/lifted_live/status.json, the run's log kept (run_archive.py) and its folder named there."""
     stop = re.search(r"^STOP: (.*)$", text, re.M)
     reached = re.findall(r"^REACHED: (.*)$", text, re.M)
     status = {"reached": reached, "stopped_at": stop.group(1) if stop else None,
@@ -557,7 +574,14 @@ def write_status(text: str) -> None:
     for key, pattern in COUNTERS.items():
         hit = re.search(pattern, text, re.M)
         status[key] = int(hit.group(1)) if hit else None
-    STATUS.write_text(json.dumps(status, indent=2) + "\n", encoding="utf-8", newline="\n")
+    status.update(run)
+    if record:
+        folder = run_archive.keep(OUT / "last_run.txt", archive, ROOT, f"run: {run['command']}\nrecorded by: the same command",
+                                  {"live.exe": run["live_exe_sha256"], "lifted.dll": run["lifted_dll_sha256"]})
+        status["archive"] = folder.name
+        print(f"run log kept in {folder}")
+    for path in (OUT / "status.json", STATUS) if record else (OUT / "status.json",):
+        path.write_text(json.dumps(status, indent=2) + "\n", encoding="utf-8", newline="\n")
 
 
 def main(argv=None) -> int:
@@ -570,8 +594,15 @@ def main(argv=None) -> int:
                     help="link functions with untranslated instructions (a build stops at them otherwise)")
     ap.add_argument("--exe-only", action="store_true", help="rebuild live.exe only")
     ap.add_argument("--jobs", type=int, default=None, help="lifter processes")
-    ap.add_argument("--run", action="store_true", help="run after building; add missing code and repeat")
-    ap.add_argument("--max-rounds", type=int, default=200, help="rebuilds a --run may do for missing code")
+    ap.add_argument("--run", action="store_true", help="run once after building")
+    ap.add_argument("--discover", action="store_true",
+                    help="with --run: add code the run reaches outside the inventory to port/lifted_live/extra_functions.tsv, "
+                         "rebuild and run again")
+    ap.add_argument("--max-rounds", type=int, default=200, help="runs a --run --discover may do")
+    ap.add_argument("--record", action="store_true",
+                    help="with --run: also write port/lifted_live/status.json and keep the run's log (run_archive.py)")
+    ap.add_argument("--archive", type=Path, default=run_archive.DEFAULT_ROOT,
+                    help="with --record: folder that keeps the logs (default: %(default)s)")
     ap.add_argument("--adopt-headers", action="store_true",
                     help="core objects without a record of their headers (core/.live_deps.json) are taken to match "
                          "the headers there are now, not recompiled when one is newer: for a generated/ folder copied "
@@ -585,6 +616,8 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     if args.exe_only and args.log_at:
         ap.error("--log-at builds probes into lifted.dll; --exe-only does not build it")
+    if (args.record or args.discover) and not args.run:
+        ap.error("--record and --discover are about a run: use them with --run")
     args.probes = live_probes.merge(live_probes.load_defaults(), args.log_at)
     if args.check_core:
         return check_core(args)
@@ -596,12 +629,15 @@ def main(argv=None) -> int:
         build_exe()
         if args.survey:
             args.live_args += ["--survey", str(stack_bytes_table())]
-        code, text, found = 0, "", []
+        code, text, found, run, missing = 0, "", [], {}, None
         for _ in range(args.max_rounds if args.run else 0):
             code, text = run_live(args.live_args)
+            if not args.survey:
+                run = run_record(sys.argv[1:] if argv is None else list(argv))
             hit = MISSING_CODE.search(text)
             # A survey run goes on after calls that did nothing, so where it ends up is not evidence of real code.
-            added = live_extra.add([int(hit.group(1) or hit.group(2), 16)], "run") if hit and not args.survey else []
+            missing = int(hit.group(1) or hit.group(2), 16) if hit and not args.survey else None
+            added = live_extra.add([missing], "run") if missing is not None and args.discover else []
             if not added:
                 break
             found += added
@@ -611,11 +647,14 @@ def main(argv=None) -> int:
         return 1
     print(", ".join(f"{k} {v:.1f}s" for k, v in timings.items()) + f", total {time.perf_counter() - t_start:.1f}s")
     if args.run and not args.survey:
-        write_status(text)
+        write_status(text, run, args.record, args.archive)
     if args.run:
         if found:
             print(f"added {len(found)} functions outside the inventory: " + " ".join(f"{e:08x}" for e in found[:40])
                   + (" ..." if len(found) > 40 else ""))
+        if missing is not None and not args.discover:
+            print(f"the run stopped at code outside the inventory ({missing:08x}): --discover adds it to "
+                  "port/lifted_live/extra_functions.tsv, rebuilds and runs again")
         shown = [line for line in text.splitlines() if not line.startswith(("imports called:", "-> "))]
         print("\n".join(line[:460] for line in shown[-14:]))
         return code

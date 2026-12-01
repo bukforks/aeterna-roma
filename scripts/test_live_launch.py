@@ -10,6 +10,8 @@ run.
 from __future__ import annotations
 
 import contextlib
+import gzip
+import hashlib
 import io
 import json
 import os
@@ -500,6 +502,94 @@ class CompileCoreTest(unittest.TestCase):
         self.assertNotIn("live_extra.h", text)
         self.assertTrue(text.endswith(one[0] + "\n" + two[0] + "\n"))
         self.assertNotIn("live_sse.h", self.build_live._shard_text([one], set()))
+
+
+class RunOutputsTest(unittest.TestCase):
+    """build_live.main --run with the build and live.exe replaced (OUT a temporary folder): a run changes no tracked
+    file unless asked: its status goes to OUT/status.json, port/lifted_live/status.json only with --record (which also
+    keeps the log), and code outside the inventory goes to extra_functions.tsv only with --discover."""
+
+    LOG = ("REACHED: DLL entry returned 1 for DLL_PROCESS_ATTACH (x)\ninstructions executed:      10\n"
+           "STOP: no lifted code at 12345678\n")
+
+    def setUp(self):
+        try:
+            import build_live
+        except ImportError as error:  # the lifter's packages (capstone) are not installed
+            self.skipTest(f"build_live does not import: {error}")
+        self.build_live = build_live
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.out = self.tmp / "live"
+        self.out.mkdir()
+        (self.out / "live.exe").write_bytes(b"MZ live")
+        (self.out / "lifted.dll").write_bytes(b"MZ lifted")
+        for tracked in (build_live.STATUS, build_live.live_extra.TABLE):  # put back should a broken build_live write them
+            self.addCleanup(lambda path=tracked, kept=tracked.read_bytes(): path.read_bytes() == kept or path.write_bytes(kept))
+        self.runs, self.builds = [], 0
+        for patch in (mock.patch.object(build_live, "OUT", self.out), mock.patch.object(build_live, "run_live", self.fake_run),
+                      mock.patch.object(build_live, "build_dll", self.fake_build), mock.patch.object(build_live, "build_exe", lambda: None)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def fake_run(self, extra_args):
+        self.runs.append(list(extra_args))
+        (self.out / "last_run.txt").write_text(self.LOG + f"run {len(self.runs)}\n", encoding="utf-8", newline="\n")
+        return 3, self.LOG
+
+    def fake_build(self, args, timings):
+        self.builds += 1
+
+    def porcelain(self) -> str:
+        return subprocess.run(["git", "status", "--porcelain", "--untracked-files=all", "port/lifted_live"], cwd=ROOT,
+                              capture_output=True, text=True, check=True).stdout
+
+    def main(self, *argv: str) -> tuple[int, str]:
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(io.StringIO()):
+            code = self.build_live.main(list(argv))
+        return code, printed.getvalue()
+
+    def test_an_exploratory_run_changes_no_tracked_file(self):
+        before, status, table = self.porcelain(), self.build_live.STATUS.read_bytes(), self.build_live.live_extra.TABLE.read_bytes()
+        code, printed = self.main("--run", "--max-rounds", "5", "--", "--max-frames", "1")
+        self.assertEqual(code, 3)
+        self.assertEqual((self.porcelain(), self.build_live.STATUS.read_bytes(), self.build_live.live_extra.TABLE.read_bytes()),
+                         (before, status, table))
+        self.assertEqual((self.runs, self.builds), ([["--max-frames", "1"]], 1))
+        self.assertIn("the run stopped at code outside the inventory (12345678): --discover adds it", printed)
+        fresh = json.loads((self.out / "status.json").read_text(encoding="utf-8"))
+        self.assertEqual(fresh["stopped_at"], "no lifted code at 12345678")
+        self.assertEqual(fresh["instructions_executed"], 10)
+        self.assertEqual(fresh["log_sha256"], hashlib.sha256((self.out / "last_run.txt").read_bytes()).hexdigest())
+        self.assertEqual(fresh["lifted_dll_sha256"], hashlib.sha256(b"MZ lifted").hexdigest())
+        self.assertEqual(fresh["command"], "python scripts/lift/build_live.py --run --max-rounds 5 -- --max-frames 1")
+        self.assertNotIn("archive", fresh)
+
+    def test_record_writes_the_committed_status_and_keeps_the_log(self):
+        recorded = self.tmp / "recorded_status.json"
+        with mock.patch.object(self.build_live, "STATUS", recorded):
+            code, printed = self.main("--run", "--record", "--archive", str(self.tmp / "runs"))
+        self.assertEqual(code, 3)
+        status = json.loads(recorded.read_text(encoding="utf-8"))
+        self.assertEqual(status, json.loads((self.out / "status.json").read_text(encoding="utf-8")))
+        folder = self.tmp / "runs" / status["archive"]
+        self.assertIn(f"run log kept in {folder}", printed)
+        self.assertEqual(gzip.decompress((folder / "last_run.txt.gz").read_bytes()), (self.out / "last_run.txt").read_bytes())
+        self.assertIn("run: python scripts/lift/build_live.py --run --record", (folder / "command.txt").read_text(encoding="utf-8"))
+
+    def test_discover_adds_the_code_and_runs_again(self):
+        added = iter([[0x12345678], []])
+        with mock.patch.object(self.build_live.live_extra, "add", lambda entries, why: next(added)):
+            code, printed = self.main("--run", "--discover", "--max-rounds", "5")
+        self.assertEqual((code, len(self.runs), self.builds), (3, 2, 2))
+        self.assertIn("added 1 functions outside the inventory: 12345678", printed)
+        self.assertNotIn("--discover adds it", printed)
+
+    def test_record_and_discover_need_a_run(self):
+        for flag in ("--record", "--discover"):
+            with self.assertRaises(SystemExit):
+                self.main(flag)
 
 
 class LiftStampTest(unittest.TestCase):

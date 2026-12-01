@@ -130,9 +130,11 @@ RUNGS = (
 )
 
 
-def startup_check(root: Path) -> tuple[bool, str]:
-    """Rung 1's comparison: compare_orig.py's record of the lifted start-up against the original DLL's."""
-    path = root / "port" / "lifted_live" / "verify_init.json"
+def startup_check(root: Path, path: Path | None = None) -> tuple[bool, str]:
+    """Rung 1's comparison: compare_orig.py's record of the lifted start-up against the original DLL's, the committed
+    one (compare_orig.py --record) unless path names another: gate.py reads the result compare_orig.py has just written
+    to generated/lifted/live/."""
+    path = path or root / "port" / "lifted_live" / "verify_init.json"
     if not path.exists():
         return False, "compare_orig.py has not been run"
     v = json.loads(path.read_text(encoding="utf-8"))
@@ -197,7 +199,8 @@ def d3d_check(records: Path, marker: str, through: bool) -> tuple[bool, str]:
                           f"then original: {call(x)} | lifted: {call(y)}")
 
 
-def build(root: Path, records: Path = RECORDS) -> dict:
+def build(root: Path, records: Path = RECORDS, startup: Path | None = None) -> dict:
+    """The ladder <root>'s last run gives; startup: the start-up comparison to read (startup_check)."""
     log_path = root / "generated" / "lifted" / "live" / "last_run.txt"
     log = log_path.read_text(encoding="utf-8", errors="replace")
     calls: dict[str, int] = {}
@@ -213,7 +216,7 @@ def build(root: Path, records: Path = RECORDS) -> dict:
         held = reached
         passed, comparison = False, "none yet"
         if check == "start-up":
-            passed, comparison = startup_check(root)
+            passed, comparison = startup_check(root, startup)
         elif check == "entry_point":
             passed, comparison = entry_check(root)
         elif check in compare_rungs.CHECKS:

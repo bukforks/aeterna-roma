@@ -1,9 +1,10 @@
 """Compares the lifted DLL start-up with the original DLL's.
 
-    python scripts/lift/compare_orig.py [arguments for live.exe]
+    python scripts/lift/compare_orig.py [--record] [arguments for live.exe]
 
-Arguments are for checking a runner option against the original (--selftest-reenter 1); with any, the committed
-result file is left alone.
+Arguments are for checking a runner option against the original (--selftest-reenter 1); with any, the result files
+are left alone. --record, as the first argument, also writes the result to the committed record in port/lifted_live/
+(what the milestone ladder reads); without it the result goes to generated/lifted/live/ only.
 
 Runs DLL_PROCESS_ATTACH twice: the game's own 32-bit empire.retail.dll in
 port/lifted_live/orig32.c, and the lifted code in live.exe (build it first:
@@ -29,10 +30,11 @@ ENVIRONMENT below:
           only stored: a heap or kernel handle, an FLS or TLS index, a clock
           reading; both values pass that entry's own check
 
-The result goes to port/lifted_live/verify_init.json. Exit status 0 means the
-comparison ran, not that the two agree: read the report.
+The result goes to generated/lifted/live/verify_init.json, and with --record to
+port/lifted_live/verify_init.json. Exit status 0 means the comparison ran, not
+that the two agree: read the report.
 
-    python scripts/lift/compare_orig.py --entry [<stop address>] [arguments for live.exe]
+    python scripts/lift/compare_orig.py [--record] --entry [<stop address>] [arguments for live.exe]
 
 compares entry_point the same way, from inside: both runs go on past the DLL
 entry, call entry_point as Rome2.exe's WinMain does (orig32.c, live_main.c's
@@ -56,6 +58,7 @@ is kept in OUT/entry_profile_original, and the files the two wrote are
 compared too. orig32 stops the original where live.exe stops the lifted code:
 at a write outside the profile folder, and also at a registry write, a window,
 a thread or a process (orig32.c). The result goes to
+generated/lifted/live/verify_entry.json, and with --record to
 port/lifted_live/verify_entry.json.
 """
 from __future__ import annotations
@@ -424,7 +427,13 @@ def compare_entry(out, window: float, stop: int, profiles: tuple[Path, Path], ot
     return result
 
 
-def run_entry(orig32: Path, game_dir: Path, stop: int, live_args: list[str]) -> int:
+def write_result(result: dict, name: str, record: bool) -> None:
+    """generated/lifted/live/<name>, and with record the committed port/lifted_live/<name>."""
+    for folder in (OUT, LIVE_DIR) if record else (OUT,):
+        (folder / name).write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8", newline="\n")
+
+
+def run_entry(orig32: Path, game_dir: Path, stop: int, live_args: list[str], record: bool = False) -> int:
     profile, kept = OUT / "entry_profile", OUT / "entry_profile_original"
     for name in ("orig_entry", "lifted_entry"):
         for kind in ("trace", "mem", "heap", "env", "valloc", "others"):
@@ -456,7 +465,7 @@ def run_entry(orig32: Path, game_dir: Path, stop: int, live_args: list[str]) -> 
     result = compare_entry(OUT, window, stop, (kept, profile), int(threads.group(1)) if threads else None)
     result["original_exit"] = ref.returncode
     if not live_args and stop == ENTRY_STOP:
-        ENTRY_RESULT.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8", newline="\n")
+        write_result(result, ENTRY_RESULT.name, record)
     return 0
 
 
@@ -471,10 +480,13 @@ def main() -> int:
     except toolchain.BuildError as error:
         print(str(error)[-4000:], file=sys.stderr)
         return 1
-    if sys.argv[1:2] == ["--entry"]:
-        rest = sys.argv[2:]
+    argv = sys.argv[1:]
+    record = argv[:1] == ["--record"]  # this script's, before live.exe's arguments (live.exe has a --record PREFIX)
+    argv = argv[1:] if record else argv
+    if argv[:1] == ["--entry"]:
+        rest = argv[1:]
         stop = int(rest.pop(0), 16) if rest and re.fullmatch(r"(0x)?[0-9a-fA-F]{8}", rest[0]) else ENTRY_STOP
-        return run_entry(orig32, game_dir, stop, rest)
+        return run_entry(orig32, game_dir, stop, rest, record)
     for name in ("orig.trace", "orig.mem", "orig.heap", "orig.env", "orig.valloc", "lifted.trace", "lifted.mem", "lifted.heap"):
         (OUT / name).unlink(missing_ok=True)
     slot = live_lock.acquire("orig32.exe, then live.exe (compare_orig.py)")  # released at exit if not before
@@ -486,7 +498,7 @@ def main() -> int:
         return 1
     _, out, err = run_log.run([OUT / "live.exe", "--image", OUT / "image.bin", "--game-dir", game_dir,
                                "--record", OUT / "lifted", "--mirror", OUT / "orig.env",
-                               "--place", OUT / "orig.valloc", *sys.argv[1:]], OUT / "last_compare_run.txt", timeout=1800)
+                               "--place", OUT / "orig.valloc", *argv], OUT / "last_compare_run.txt", timeout=1800)
     window = time.perf_counter() - started  # both runs, and so any two clock readings of theirs, lie in it
     slot.release()
     print("\n".join(line for line in (out + err).splitlines() if line.startswith(("STOP", "  eip", "instructions exec"))))
@@ -494,8 +506,8 @@ def main() -> int:
         print("live.exe wrote no record", file=sys.stderr)
         return 1
     result = compare_records(OUT, window)
-    if not sys.argv[1:]:
-        RESULT.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8", newline="\n")
+    if not argv:
+        write_result(result, RESULT.name, record)
     return 0
 
 

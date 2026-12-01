@@ -3,6 +3,7 @@
     python scripts/lift/gate.py            every step
     python scripts/lift/gate.py --quick    the steps that need neither the game nor the built tier (what CI runs)
     python scripts/lift/gate.py --record   also write the ladder the run gives (port/lifted_live/milestones.json, README)
+                                           and the start-up comparison (port/lifted_live/verify_init.json)
 
 Steps, cheapest first; a failed step does not keep the later ones from running, and the exit code is 1 when any
 failed:
@@ -29,9 +30,9 @@ failed:
               as live_main.c does (NOT CHECKED on a machine without an audio output device)
     openssl   scripts/lift/check_openssl_shims.py
               port/lifted_live/openssl_shims.c against the installed OpenSSL DLLs' exports and the image's exit path
-    start-up  scripts/lift/compare_orig.py
+    start-up  scripts/lift/compare_orig.py (--record under --record)
               the lifted DLL start-up against the original DLL in a 32-bit process; fails when the import calls or
-              the DLL entry result differ
+              the DLL entry result differ in the result it has just written (generated/lifted/live/verify_init.json)
     run       scripts/lift/build_live.py --run
               builds and runs the game from entry_point. The run ends at a STOP until the port is complete, so its
               exit code is not the verdict: the step fails when a rung of the committed milestone ladder is no
@@ -136,16 +137,20 @@ def compat_layer(exe: Path) -> str:
     return "; ".join(found)
 
 
-def step_startup() -> tuple[bool, str]:
+FRESH_STARTUP = GENERATED / "live" / "verify_init.json"  # compare_orig.py's result of this gate's run (--record: also committed)
+
+
+def step_startup(record: bool) -> tuple[bool, str]:
+    FRESH_STARTUP.unlink(missing_ok=True)  # a result an earlier run left is not this run's
     with live_lock.acquire("gate.py start-up"):  # compare_orig.py runs in this slot; a wait is shown here
-        ok, text = command(str(LIFT / "compare_orig.py"))
+        ok, text = command(str(LIFT / "compare_orig.py"), *(["--record"] if record else []))
     layer = compat_layer(GENERATED / "live" / "live.exe")
     note = (f"\nWARNING: live.exe runs with a compatibility layer ({layer}). Its environment then has __COMPAT_LAYER, "
             "which the guest's CRT copies like any variable: the lifted start-up makes one HeapAlloc (from 0x116ab77b) "
             "more than the original's. Not a code difference; a renamed copy of live.exe has no layer.") if layer else ""
     if not ok:
         return False, text[-3000:] + note
-    ok, text = milestones.startup_check(ROOT)
+    ok, text = milestones.startup_check(ROOT, FRESH_STARTUP)
     return ok, text + note
 
 
@@ -153,7 +158,7 @@ def step_run(record: bool) -> tuple[bool, str]:
     with live_lock.acquire("gate.py run"):
         _, text = command(str(LIFT / "build_live.py"), "--run")  # ends at a STOP: see the module text
     before = json.loads(milestones.LADDER.read_text(encoding="utf-8"))
-    after = milestones.build(ROOT)
+    after = milestones.build(ROOT, startup=FRESH_STARTUP)
     lost, gained = milestones.lost_and_gained(before, after)
     if record and not lost:
         milestones.main([])
@@ -175,7 +180,7 @@ def main(argv=None) -> int:
              ("fast-rt", step_fast_rt, no_header), ("native", lambda: step_native(bool(why)), ""), ("sync", step_sync, ""),
              ("audio", step_audio, ""),
              ("openssl", step_openssl, "--quick" if args.quick else "" if IMAGE_PATH.exists() else "no game image in this checkout"),
-             ("start-up", step_startup, why), ("run", lambda: step_run(args.record), why)]
+             ("start-up", lambda: step_startup(args.record), why), ("run", lambda: step_run(args.record), why)]
     failed = []
     for name, fn, skip in steps:
         if skip:
