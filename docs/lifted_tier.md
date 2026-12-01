@@ -1176,6 +1176,33 @@ like for like only once both start from the same profile contents; until then
 a difference in `mods.log.txt`, `gfx.log.txt`, the windows or the log may come
 from the profile.
 
+Each run's records are also copied to `runs\<stamp>\records`, and
+`scripts/lift/rung_noise.py <runs\A\records> <runs\B\records>` compares two runs
+of the same build as the rungs compare them, classing each difference (order
+only, thread numbering or assignment, a repeated line's count, content): the
+noise floor below which an original-against-lifted difference says nothing of
+the lifting. `run_original.py manifest` (and every launch) rewrites
+`MANIFEST.tsv` in the records folder: each file's SHA-256, run, build and the
+run's conditions.
+
+`run_original.py replay --replay <file> --ticks N` (and `battle --ticks N`)
+starts the original on a new `Rome2_autotest` holding only the switches
+`battle_ticks.py run` gives a lifted run (`battle_ticks.switches`) and the
+replay, ends it after the engine's `sync_logger_tick_<N-1>_replay.txt`, and
+keeps the tick logs in `runs\<stamp>\ticks` with `ticks_provenance.json` (the
+image and DLL, the switches, no preferences at the start). `battle_ticks.py run`
+writes the same provenance for the lifted side. `battle_ticks.py compare
+<original ticks> <lifted ticks>` names tick 0, the engine's `replay_desync.txt`,
+the conflict tick and both sides' conditions (replay SHA-256, switches, packs,
+preferences at the start); a difference voids the comparison and one not
+recorded leaves it not established. With `--record
+port/lifted_live/verify_battle.json` it is the battle rung's check
+(`milestones.battle_check`), which passes only for the pinned original against
+this checkout's build. `battle_ticks.py phases <ticks>` prints the phase
+timeline with the names the image's notifier `0x10222380` gives the
+`MANAGER::set_battle_phase` values, and exits 0 only when the battle reached
+Complete (C or D).
+
 ## Mutation audit
 
 `scripts/lift/mutation_audit.py` measures what these tests would notice by

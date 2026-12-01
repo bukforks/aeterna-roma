@@ -3,7 +3,8 @@
 
 Needs neither the game nor a compiler: the committed ladder must be well formed, a ladder (no rung held above
 one that is not), and the README must hold exactly the row the ladder gives. The rules and the Direct3D comparison
-are run on a small log and small records written to a temporary folder.
+are run on a small log and small records written to a temporary folder. The battle check is run on records in the form
+battle_ticks.py compare --record writes, and on one it writes from two small tick-log folders (test_battle_ticks.py).
 """
 from __future__ import annotations
 
@@ -15,6 +16,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts" / "lift"))
+sys.path.insert(1, str(ROOT / "scripts"))  # test_battle_ticks's tick-folder stand-ins
+import battle_ticks  # noqa: E402
 import compare_rungs  # noqa: E402
 import live_probes  # noqa: E402
 import milestones  # noqa: E402
@@ -53,6 +56,37 @@ TO_DEVICE = [FACTORY, ADAPTER, DEVICE, CONTEXT]
 D3D_RUNGS = ("adapters", "device", "present")
 # Lines of the gfx.log.txt the pinned 2023 build wrote in a -sptest run on 2026-11-30 (scripts/lift/run_original.py).
 GFX = ['device_description = "NVIDIA GeForce RTX 4090"', "vendor_id = 0x10de", "final_quality = 0", "sixty_four_bit_OS = tRUE"]
+
+
+KNOWN = battle_ticks.KNOWN_REPLAYS["9371485c6b4c1aca53802f814e739f13c2e332f1d2243f141cac8b7670b4eff8"]
+
+
+def battle_record(live: Path, original: dict | None = None, lifted: dict | None = None, ticks: dict | None = None,
+                  conditions: dict | None = None) -> dict:
+    """port/lifted_live/verify_battle.json as battle_ticks.py compare --record writes it, for the Pydna replay played 388
+    ticks by the pinned original and by live's build, with every tick identical (the counts of identical ticks with entries
+    and of entries are those of the salvaged lifted replay logs); the arguments change parts of it."""
+    switches = battle_ticks.switches(388, replay=True)
+    said = {"replay": "9371485c6b4c1aca53802f814e739f13c2e332f1d2243f141cac8b7670b4eff8", "switches": switches, "packs": "68" * 32,
+            "preferences_at_start": "none"}
+
+    def side(role: str, image: dict, dll: str) -> dict:
+        return {"dir": f"{role}/ticks", "ticks": 388, "first": 0, "last": 387, "desync": False, "unvouched": None, "conditions": said,
+                "provenance": {"role": role, "processes": [{"pid": 1, "image": image, "dll": {"sha256": dll}}], "records_vouched": 388}}
+    record = {"sides": {"original": side("original", {"path": r"X:\decompilation\Total War Rome II\Rome2.exe", "sha256": provenance.PINNED_EXE_SHA256},
+                                         provenance.PINNED_DLL_SHA256),
+                        "lifted": side("lifted", {"path": str(live / "live.exe"), "sha256": provenance.sha256(live / "live.exe")},
+                                       provenance.sha256(live / "lifted.dll"))},
+              "replay": {"sha256": said["replay"], "known_as": KNOWN},
+              "conditions": {"same": True, "different": [], "not_recorded": [], "other_differences": []},
+              "ticks": {"a": 388, "b": 388, "both": 388, "identical": 388, "identical_with_entries": 117, "entries": 5738, "one_side_only": [],
+                        "differing": 0, "tick0": "identical", "first_difference": None,
+                        "conflict": {"tick": 276, "value": "7", "identical_through": True}}}
+    for key, change in (("original", original), ("lifted", lifted)):
+        record["sides"][key].update(change or {})
+    record["ticks"].update(ticks or {})
+    record["conditions"].update(conditions or {})
+    return record
 
 
 def vouched(records: Path, live: Path, original: dict | None = None) -> None:
@@ -112,15 +146,19 @@ class BuildTests(unittest.TestCase):
     """The ladder milestones.build gives for a run log and two watched records."""
 
     def ladder(self, log: str = LOG, original: list[str] | None = None, lifted: list[str] | None = None, image: dict | None = None,
-               **others: list[str]) -> dict[str, dict]:
+               battle=None, **others: list[str]) -> dict[str, dict]:
         """others: more records of the folder, by name (original_log for original_log.txt); both sides' gfx.log.txt are
-        GFX unless others names them. image: the original's image as its provenance names it (default the pinned one)."""
+        GFX unless others names them. image: the original's image as its provenance names it (default the pinned one).
+        battle: a function of the live folder giving port/lifted_live/verify_battle.json's content."""
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         live = root / "generated" / "lifted" / "live"
         live.mkdir(parents=True)
         (live / "last_run.txt").write_text(log, encoding="utf-8", newline="\n")
         (live / "live.exe").write_bytes(b"a live.exe")
         (live / "lifted.dll").write_bytes(b"a lifted.dll")
+        if battle is not None:
+            (root / milestones.BATTLE_RECORD).parent.mkdir(parents=True)
+            (root / milestones.BATTLE_RECORD).write_text(json.dumps(battle(live)), encoding="utf-8")
         others = {"original_gfx.log": GFX, "lifted_gfx.log": GFX, **others}
         for name, lines in (("original", original), ("lifted", lifted), *others.items()):
             if lines is not None:
@@ -281,6 +319,85 @@ class BuildTests(unittest.TestCase):
                                "called_from": {"original": "100edf2d", "lifted": None}})
         self.assertFalse(ok)
         self.assertIn("to 0x100ed3c0 (original: 100edf2d, lifted: not reached):", text)
+
+    def test_the_battle_rung_without_a_record_of_both_sides(self) -> None:
+        rungs = self.ladder(LOG + CONFLICT)
+        self.assertTrue(rungs["battle"]["reached"])
+        self.assertFalse(rungs["battle"]["compared"])
+        self.assertEqual(rungs["battle"]["comparison"], "not compared: no record of one replay played by both the original game and the lifted "
+                                                        "build (port/lifted_live/verify_battle.json: python scripts/lift/battle_ticks.py "
+                                                        "compare <original ticks> <lifted ticks> --record)")
+
+    def test_the_battle_rung_compared_by_a_replay_s_ticks(self) -> None:
+        rungs = self.ladder(LOG + CONFLICT, battle=battle_record)
+        self.assertTrue(rungs["battle"]["compared"], rungs["battle"]["comparison"])
+        self.assertEqual(rungs["battle"]["comparison"],
+                         f"battle_ticks.py compare of {KNOWN}, SHA-256 9371485c6b4c1aca...: 388 ticks logged on both sides (original 388, "
+                         "lifted 388), 388 identical (5,738 entries), tick 0 identical; the conflict phase (MANAGER::set_battle_phase 7) at "
+                         "tick 276 on both; no replay desync")
+        rungs = self.ladder(LOG, battle=battle_record)
+        self.assertFalse(rungs["battle"]["compared"])
+        self.assertTrue(rungs["battle"]["comparison"].endswith("no replay desync; not counted: the last run does not reach this rung"))
+
+    def test_the_battle_rung_fails_on_a_difference(self) -> None:
+        cases = (
+            ({"ticks": {"identical": 300, "differing": 88, "first_difference": {
+                "tick": 300, "entry": 4, "a_entry": "SQUAD::update\tC9EE5FFE\t0\t0\t838", "b_entry": "SQUAD::update\tC9EE5FFF\t0\t0\t838"}}},
+             "FIRST DIFFERING TICK 300, entry 4: original SQUAD::update\tC9EE5FFE\t0\t0\t838 | lifted SQUAD::update\tC9EE5FFF\t0\t0\t838"),
+            ({"original": {"desync": True}}, "the engine reported a replay desync (replay_desync.txt) on the original side"),
+            ({"lifted": {"ticks": 200, "last": 199}}, "not every tick 0-387 (DUMP_TICKLOGS 388) logged on both sides"),
+            ({"ticks": {"conflict": None}}, "no conflict phase (MANAGER::set_battle_phase 6-A) at the same tick on both sides"),
+            ({"ticks": {"tick0": "different", "identical": 387, "first_difference": {"tick": 0, "entry": None}}}, "FIRST DIFFERING TICK 0"),
+        )
+        for changes, why in cases:
+            rungs = self.ladder(LOG + CONFLICT, battle=lambda live, c=changes: battle_record(live, **c))
+            self.assertFalse(rungs["battle"]["compared"], why)
+            self.assertIn(why, rungs["battle"]["comparison"])
+
+    def test_one_side_alone_or_two_lifted_runs_are_not_a_comparison(self) -> None:
+        other = {"role": "lifted", "processes": [{"image": {"path": "live.exe", "sha256": "1" * 64}, "dll": {"sha256": "2" * 64}}]}
+        for changes, why in (
+                ({"original": {"provenance": None}}, "not compared: the original game's tick logs do not say which build wrote them"),
+                ({"original": {"provenance": other}}, "not compared: the original game's tick logs are of a lifted run, not of the original"),
+                ({"lifted": {"provenance": other}}, "not compared: the lifted tick logs are of live.exe (SHA-256 1111111111111111, DLL "
+                                                    "2222222222222222), not this checkout's build"),
+                ({"lifted": {"unvouched": "not compared: 3 tick logs in x are not as its ticks_provenance.json says (a, ...)"}},
+                 "not compared: 3 tick logs in x"),
+                ({"conditions": {"same": False, "different": ["replay: A 93 | B 00"], "not_recorded": []}},
+                 "not compared: the two runs' conditions differ, so the comparison is void: replay: A 93 | B 00"),
+                ({"conditions": {"same": False, "different": [], "not_recorded": ["preferences_at_start: not recorded for B"]}},
+                 "not compared: the two runs' conditions are not all recorded: preferences_at_start: not recorded for B")):
+            rungs = self.ladder(LOG + CONFLICT, battle=lambda live, c=changes: battle_record(live, **c))
+            self.assertFalse(rungs["battle"]["compared"], why)
+            self.assertTrue(rungs["battle"]["comparison"].startswith(why), rungs["battle"]["comparison"])
+
+    def test_the_record_battle_ticks_writes(self) -> None:
+        """battle_ticks.py compare --record on two tick folders, read by the battle check."""
+        import test_battle_ticks as tb
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        live = root / "live"
+        live.mkdir()
+        (live / "live.exe").write_bytes(b"a live.exe")
+        (live / "lifted.dll").write_bytes(b"a lifted.dll")
+        sides = tb.Sides(root / "runs", n=12)
+        sides.vouch("original", tb.PINNED, provenance.PINNED_DLL_SHA256)
+        sides.vouch("lifted", {"path": str(live / "live.exe"), "sha256": provenance.sha256(live / "live.exe")}, provenance.sha256(live / "lifted.dll"))
+        self.assertEqual(sides.compare(root / milestones.BATTLE_RECORD)[0], 0)
+        passed, text = milestones.battle_check(root, live)
+        self.assertTrue(passed, text)
+        self.assertIn("12 ticks logged on both sides (original 12, lifted 12), 12 identical (11 entries), tick 0 identical; the conflict phase "
+                      "(MANAGER::set_battle_phase 7) at tick 8 on both", text)
+        self.assertIn("compare of a replay, SHA-256", text, "a replay the records do not name is not given a name")
+        ours = [{"pid": 1, "image": {"path": str(live / "live.exe"), "sha256": provenance.sha256(live / "live.exe")},
+                 "dll": {"sha256": provenance.sha256(live / "lifted.dll")}}]
+        sides = tb.Sides(root / "lifted_twice", n=12)
+        for folder in sides.dirs.values():  # two lifted runs, the first given as the original's
+            battle_ticks.write_tick_provenance(folder, "lifted", ours, game_arguments=[], preferences_at_start="none")
+        self.assertEqual(sides.compare(root / milestones.BATTLE_RECORD)[0], 0, "their ticks are the same")
+        self.assertEqual(milestones.battle_check(root, live), (False, "not compared: the original game's tick logs are of a lifted run, not of the original"))
+        battle_ticks.write_tick_provenance(sides.dirs["original"], "original", ours, game_arguments=[], preferences_at_start="none")
+        sides.compare(root / milestones.BATTLE_RECORD)
+        self.assertTrue(milestones.battle_check(root, live)[1].endswith("not the pinned 2023 build"), "a lifted run named the original")
 
     def test_a_rung_not_reached_is_not_compared(self) -> None:
         rungs = self.ladder(LOG.replace(" IDXGISwapChain#8=232", ""), original=TO_DEVICE + [PRESENT], lifted=TO_DEVICE + [PRESENT])

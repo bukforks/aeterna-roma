@@ -6,7 +6,9 @@ install's game shares, the lists of a profile's files, the looks at the owner's 
 game's messages, the stop note and the last look kept in STATE whatever --records names, and the order of a launch's
 writes after the run (Launch.after() on stand-ins: no game, no registry): the note is on disk from the launch's start
 and holds the first look's blockers before the list after the run becomes the last look, so a launcher ended in the
-settle wait leaves a stop.
+settle wait leaves a stop. For replay and battle: the new profile holds only the switches battle_ticks.py gives a
+lifted run and the replay, the game is ended after the last tick log, the tick logs are collected with their
+provenance, each run's records are copied to its folder, and the records manifest names each file's run and build.
 
 The registry lines below are in reg.exe's export format; the value names last_game_version and
 show_new_options_notification and the data 0x20004 are the ones Rome2.exe (0x402564) and empire.retail.dll
@@ -429,6 +431,117 @@ class NoteOrderTests(StandInProfile):
             note.write("the owner: keep this\n")
         self.launch.take_note_away("the looks after the run found nothing")
         self.assertIn("the owner: keep this", self.note())
+
+
+class BattleModeTests(StandInProfile):
+    """replay and battle: the profile the game is started on, the end after the last tick log, the tick logs collected
+    with their provenance, each run's records and the manifest (stand-ins: nothing is started)."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+        root = self.records.parent
+        self.exe = root / "game" / "Rome2.exe"
+        self.exe.parent.mkdir()
+        self.exe.write_bytes(b"MZ a stand-in")
+        self.replay = root / "pydna_I.replay"
+        self.replay.write_bytes(b"a stand-in replay")
+        self.autotest = run_original.PROFILE_ROOT / run_original.RUN_PROFILE
+
+    def launch(self, **kw) -> run_original.Launch:
+        launch = run_original.Launch(self.exe, self.records, None, 600, 30, 90, 900, mode="replay", lines=run_original.battle_ticks.switches(3, True),
+                                     replay=self.replay, ticks=3, **kw)
+        launch.run.mkdir(parents=True, exist_ok=True)  # two launches in one second have one stamp
+        return launch
+
+    def test_the_profile_is_a_lifted_run_s(self) -> None:
+        lines = run_original.battle_ticks.switches(388, replay=True)
+        run_original.seed_profile(self.autotest, lines, self.replay)
+        self.assertEqual((self.autotest / "scripts" / "user.script.txt").read_bytes(),
+                         b"constant_random_seed true;\r\nDUMP_TICKLOGS 388;\r\nforce_exit_after_battle true;\r\ngame_startup_mode replay det_input;\r\n")
+        self.assertEqual((self.autotest / "replays" / "det_input.replay").read_bytes(), self.replay.read_bytes())
+        self.assertEqual(sorted(p.relative_to(self.autotest).as_posix() for p in self.autotest.rglob("*") if p.is_file()),
+                         ["replays/det_input.replay", "scripts/user.script.txt"], "no preferences.script.txt at the start")
+        with self.assertRaises(FileExistsError):
+            run_original.seed_profile(self.autotest, lines, None)
+
+    def test_the_last_tick_log(self) -> None:
+        self.assertEqual(run_original.last_tick(388, True), "sync_logger_tick_387_replay.txt")
+        self.assertEqual(run_original.last_tick(200, False), "sync_logger_tick_199.txt")
+
+    def test_a_replay_needs_its_ticks_and_its_file(self) -> None:
+        for argv in (["replay", "--ticks", "388"], ["replay", "--replay", str(self.replay)], ["battle"],
+                     ["replay", "--replay", str(self.replay.with_name("absent.replay")), "--ticks", "388"]):
+            with self.assertRaises(SystemExit, msg=argv), contextlib.redirect_stderr(io.StringIO()):
+                run_original.main(argv + ["--records", str(self.records)])
+
+    def test_the_game_is_ended_after_the_last_tick_log(self) -> None:
+        launch = self.launch(after_ticks_seconds=0)
+        (self.autotest / "logs").mkdir(parents=True)
+        (self.autotest / "logs" / "sync_logger_tick_2_replay.txt").write_bytes(b"log tick 2\r\n")
+        ended = []
+        proc = mock.Mock(pid=4242)
+        proc.poll.return_value = None
+        launch.t0 = time.monotonic()
+        with mock.patch.object(run_original, "windows_of", lambda pids: []), mock.patch.object(run_original.Launch, "children", lambda s, pid: None), \
+                mock.patch.object(run_original.Launch, "end", lambda s, p, why, close=True: ended.append(why) or "ended"):
+            self.assertEqual(launch.wait_menu(proc), "ended")
+        self.assertEqual(ended, ["0 s after sync_logger_tick_2_replay.txt"])
+        launch = self.launch()
+        launch.max_seconds, launch.t0 = 0, time.monotonic()
+        (self.autotest / "logs" / "sync_logger_tick_2_replay.txt").unlink()
+        with mock.patch.object(run_original, "windows_of", lambda pids: []), mock.patch.object(run_original.Launch, "children", lambda s, pid: None), \
+                mock.patch.object(run_original.Launch, "end", lambda s, p, why, close=True: ended.append(why) or "ended"):
+            launch.wait_menu(proc)
+        self.assertEqual(ended[-1], "--max-seconds 0 without the last tick log")
+
+    def test_the_tick_logs_are_collected_with_their_provenance(self) -> None:
+        launch = self.launch()
+        launch.game_pid = 4242
+        (self.autotest / "logs").mkdir(parents=True)
+        for name in ("sync_logger_tick_0_replay.txt", "sync_logger_tick_1_replay.txt", "sync_logger_tick_2_replay.txt", "replay_desync.txt",
+                     "mods.log.txt"):
+            (self.autotest / "logs" / name).write_bytes(name.encode())
+        launch.collect_ticks("ended after WM_CLOSE")
+        ticks = launch.run / "ticks"
+        self.assertEqual(sorted(p.name for p in ticks.iterdir()), ["replay_desync.txt", "sync_logger_tick_0_replay.txt", "sync_logger_tick_1_replay.txt",
+                                                                    "sync_logger_tick_2_replay.txt", "ticks_provenance.json"])
+        found = run_original.battle_ticks.read_tick_provenance(ticks)
+        self.assertEqual((found["role"], found["game_arguments"], found["preferences_at_start"], found["switches"]),
+                         ("original", ["-sptest"], "none", run_original.battle_ticks.switches(3, True)))
+        self.assertEqual(found["processes"][0]["image"]["sha256"], run_original.file_sha256(self.exe))
+        self.assertEqual(len(found["records"]), 4)
+        self.assertEqual(launch.report["ticks"]["logs"], 4)
+        self.assertTrue(launch.report["ticks"]["desync"] and launch.report["ticks"]["last_written"])
+        self.assertIsNone(run_original.battle_ticks.unvouched(ticks, found))
+
+    def test_this_run_s_records_are_copied(self) -> None:
+        launch = self.launch()
+        launch.wall0 = time.time()
+        for name in ("original.txt", "original_log.txt", "original_rungs_provenance.json", "lifted.txt"):
+            (self.records / name).write_text(name, encoding="utf-8")
+        old = self.records / "original_files.txt"
+        old.write_text("an earlier run's", encoding="utf-8")
+        os.utime(old, (launch.wall0 - 60, launch.wall0 - 60))
+        launch.copy_records()
+        self.assertEqual(sorted(p.name for p in (launch.run / "records").iterdir()), ["original.txt", "original_log.txt", "original_rungs_provenance.json"])
+
+    def test_the_manifest(self) -> None:
+        run = self.records / "runs" / "20261201_090000"
+        run.mkdir()
+        (run / "launch.json").write_text(json.dumps({"mode": "replay", "arguments": ["-sptest"], "switches": ["DUMP_TICKLOGS 3"], "replay_sha256": "ab" * 32,
+                                                     "build": {"exe_sha256": "1" * 64, "dll_sha256": "2" * 64},
+                                                     "records_written": {"original_log.txt": 5}}), encoding="utf-8")
+        (self.records / "original_log.txt").write_bytes(b"12345")
+        (self.records / "loose.txt").write_bytes(b"x")
+        path = run_original.write_manifest(self.records)
+        rows = {r.split("\t")[0]: r.split("\t") for r in path.read_text(encoding="utf-8").splitlines()[1:]}
+        self.assertEqual(rows["original_log.txt"][1:4], ["5", "5994471abb01112afcc18159f6cc74b4f511b99806da59b3caf5a9c173cacfc5", "20261201_090000"])
+        self.assertEqual(rows["original_log.txt"][4:], ["Rome2.exe 1111111111111111, empire.retail.dll 2222222222222222",
+                                                        f"replay, arguments -sptest, switches DUMP_TICKLOGS 3, replay sha256 {'ab' * 32}"])
+        self.assertEqual(rows["runs/20261201_090000/launch.json"][3], "20261201_090000")
+        self.assertEqual(rows["loose.txt"][3:], ["", "", ""])
+        self.assertNotIn(run_original.MANIFEST, rows)
 
 
 if __name__ == "__main__":

@@ -50,6 +50,16 @@ port/lifted_live/probes.tsv). What the code there is, from the image (empire.ret
     "BATTLE_DEPLOYMENT_PHASE_COMMENCED" to 0x10c987f0. The probe at 0x101857d0 shows a battle in deployment, which
     does not count. The checksum lines the game prints while a battle is loading ("- BMD checksum ---", text at
     0x117e4754) do not count either.
+
+The battle rung is checked by the engine's own per-tick sync logs of one replay played by both sides
+(port/lifted_live/verify_battle.json, written by `battle_ticks.py compare <original ticks> <lifted ticks> --record`):
+it passes when the original's logs are of the pinned 2023 build (scripts/lift/run_original.py writes their
+provenance) and the lifted run's of this checkout's live.exe and lifted.dll (battle_ticks.py run writes theirs), both
+were given the same replay, switches, packs and preferences, every tick 0 to DUMP_TICKLOGS-1 is logged on both sides
+and identical, tick 0 included, MANAGER::set_battle_phase takes a conflict value (6-A) at the same tick on both, and
+neither side has the engine's replay_desync.txt. A record of one side, or of two lifted runs, is not a comparison.
+The battle compared is the replay's, not the prologue battle whose conflict phase the rung's rule names: the
+comparison sentence names it.
 """
 from __future__ import annotations
 
@@ -59,6 +69,7 @@ import re
 import sys
 from pathlib import Path
 
+import battle_ticks
 import compare_d3d
 import compare_rungs
 import live_probes
@@ -66,6 +77,7 @@ import provenance
 
 ROOT = Path(__file__).resolve().parents[2]
 BATTLE_CONFLICT = 0x1018583F  # the battle rung's probe (module text); port/lifted_live/probes.tsv lists it
+BATTLE_RECORD = Path("port") / "lifted_live" / "verify_battle.json"  # battle_ticks.py compare --record's result (module text)
 LADDER = ROOT / "port" / "lifted_live" / "milestones.json"
 README = ROOT / "README.md"
 ROW = re.compile(r"(?m)^\| Live x64 run milestones \|.*$")
@@ -125,7 +137,7 @@ RUNGS = (
     # Start Prologue and the last frame they save is a loading screen. That is a battle being loaded, not one running. The rule is
     # the conflict phase's event (see the module text).
     ("battle", "battle", "the battle's conflict phase starts: 0x10185780 passes the game's BattleConflictPhaseCommenced event on (the call at 0x1018583f)",
-     line(rf"^{re.escape(live_probes.reached_line(BATTLE_CONFLICT))}.*$"), None),
+     line(rf"^{re.escape(live_probes.reached_line(BATTLE_CONFLICT))}.*$"), "battle"),
 )
 
 
@@ -158,6 +170,51 @@ def entry_check(root: Path) -> tuple[bool, str]:
                     f"{'identical' if calls['identical'] else 'different'}; {memory['different']:,} of {memory['dwords']:,} dwords of the "
                     f"writable sections and {heap['different']:,} of {heap['dwords']:,} of the VirtualAlloc regions differ unexplained; "
                     f"files written to the profile folder {'the same' if files['same'] else 'different'}")
+
+
+def battle_check(root: Path, live: Path | None = None) -> tuple[bool, str]:
+    """The battle rung's comparison: one replay's per-tick sync logs, the pinned original's against the lifted build's
+    (module text). live: the build the lifted logs must be of (None: any lifted build)."""
+    path = root / BATTLE_RECORD
+    if not path.exists():
+        return False, ("not compared: no record of one replay played by both the original game and the lifted build "
+                       f"({BATTLE_RECORD.as_posix()}: python scripts/lift/battle_ticks.py compare <original ticks> <lifted ticks> --record)")
+    v = json.loads(path.read_text(encoding="utf-8"))
+    original, lifted = v["sides"]["original"], v["sides"]["lifted"]
+    refused = (battle_ticks.side_refusal(original.get("provenance"), "original", None)
+               or battle_ticks.side_refusal(lifted.get("provenance"), "lifted", live)
+               or next((s["unvouched"] for s in (original, lifted) if s.get("unvouched")), None))
+    if refused:
+        return False, refused
+    c = v["conditions"]
+    if not c["same"]:
+        return False, ("not compared: the two runs' conditions differ, so the comparison is void: " + "; ".join(c["different"]) if c["different"] else
+                       "not compared: the two runs' conditions are not all recorded: " + "; ".join(c["not_recorded"]))
+    sha = (v.get("replay") or {}).get("sha256") or ""
+    if not re.fullmatch(r"[0-9a-f]{64}", sha):
+        return False, f"not compared: the runs played no replay ({sha or 'none recorded'}), so their ticks need not be the same"
+    t = v["ticks"]
+    dump = next((int(s.split()[1]) for s in original["conditions"]["switches"] if re.fullmatch(r"DUMP_TICKLOGS \d+", s)), None)
+    text = (f"battle_ticks.py compare of {v['replay'].get('known_as') or 'a replay'}, SHA-256 {sha[:16]}...: {t['both']:,} ticks logged on both "
+            f"sides (original {t['a']:,}, lifted {t['b']:,}), {t['identical']:,} identical ({t['entries']:,} entries), tick 0 {t['tick0']}")
+    problems = []
+    if not dump:
+        problems.append("no DUMP_TICKLOGS among the switches")
+    elif any((s["ticks"], s["first"], s["last"]) != (dump, 0, dump - 1) for s in (original, lifted)):
+        problems.append(f"not every tick 0-{dump - 1} (DUMP_TICKLOGS {dump}) logged on both sides")
+    d = t.get("first_difference")
+    if d:
+        problems.append(f"FIRST DIFFERING TICK {d['tick']}" + (f", entry {d['entry']}: original {d['a_entry'] or '(no more entries)'} | lifted "
+                                                              f"{d['b_entry'] or '(no more entries)'}" if d.get("entry") is not None else ""))
+    desync = [role for role, s in (("original", original), ("lifted", lifted)) if s["desync"]]
+    if desync:
+        problems.append(f"the engine reported a replay desync ({battle_ticks.DESYNC}) on the {' and the '.join(desync)} side")
+    conflict = t.get("conflict")
+    if not conflict or not conflict.get("identical_through"):
+        problems.append("no conflict phase (MANAGER::set_battle_phase 6-A) at the same tick on both sides with every tick through it identical")
+    if problems:
+        return False, text + "; " + "; ".join(problems)
+    return True, text + f"; the conflict phase (MANAGER::set_battle_phase {conflict['value']}) at tick {conflict['tick']} on both; no replay desync"
 
 
 def part(lines: list[str], marker: str, through: bool) -> list[str] | None:
@@ -221,6 +278,8 @@ def build(root: Path, records: Path = RECORDS) -> dict:
             passed, comparison = startup_check(root)
         elif check == "entry_point":
             passed, comparison = entry_check(root)
+        elif check == "battle":
+            passed, comparison = battle_check(root, live)
         elif check in compare_rungs.CHECKS:
             passed, comparison = compare_rungs.CHECKS[check](records, log, live)
         elif check:

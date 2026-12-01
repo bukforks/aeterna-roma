@@ -2,6 +2,9 @@ r"""Starts the pinned 2023 Rome2.exe unattended, with every watcher armed, and e
 
     python scripts/lift/run_original.py --check [--records DIR]      every pre-flight check; launches nothing
     python scripts/lift/run_original.py menu [--records DIR]         one launch to the main menu (an elevated prompt)
+    python scripts/lift/run_original.py replay --replay FILE --ticks N    one replay played, its first N ticks logged
+    python scripts/lift/run_original.py battle [--battle XML] --ticks N   one battle started, its first N ticks logged
+    python scripts/lift/run_original.py manifest                     rewrite STATE/MANIFEST.tsv; launches nothing
 
 --records defaults to the canonical records folder X:\Sandbox\aeterna-k\records (STATE). Whatever it names, the stop
 note run_original.blocked and the last look at the owner's profile are kept in STATE, so one note stops a launch from
@@ -89,6 +92,22 @@ WHAT A LAUNCH DOES, in order (menu):
      launch.json once more, with every record's size, and the note: with a blocker it stays, saying the blockers, and
      no later launch starts until the owner has looked and removed it; with none it is taken away (unless another
      hand changed it). Nothing here writes to the registry.
+ 10. STATE/MANIFEST.tsv anew: every file of the records folder with its size and SHA-256, the run it belongs to, the
+     build and the run's conditions (`manifest` rewrites it alone).
+
+BATTLE AND REPLAY. `battle` and `replay` do the same with the switches scripts/lift/battle_ticks.py gives a lifted run
+(battle_ticks.switches: constant_random_seed, DUMP_TICKLOGS N, force_exit_after_battle, game_startup_mode battle XML or
+replay det_input), written as Rome2_autotest\scripts\user.script.txt, and for `replay` the file as
+Rome2_autotest\replays\det_input.replay, just before the start (step 5): the profile is otherwise new, so there is no
+preferences.script.txt at the start, as in a lifted run. Step 6 then waits, instead of the menu line, for the game's
+logs\sync_logger_tick_<N-1>(_replay).txt (the last tick asked for; the end of a replay cut off at its last tick is not
+known, so the game is ended there) and --after-ticks-seconds more, or for the game to leave by itself. A game ended by
+taskkill skips Rome2.exe's write of last_game_version (see above): the export after the run shows it, and it is a
+BLOCKER. Before Rome2_autotest moves, its tick logs and any replay_desync.txt are copied to runs/<stamp>/ticks with
+ticks_provenance.json (the image, its DLL, the switches; battle_ticks.write_tick_provenance), the original side of
+`battle_ticks.py compare <runs/<stamp>/ticks> <lifted ticks>`. Each run's records of the watchers (original.txt,
+original_files.txt, ..., with their provenance) are also copied to runs/<stamp>/records, so two runs can be compared
+with each other (scripts/lift/rung_noise.py).
 """
 from __future__ import annotations
 
@@ -107,6 +126,7 @@ from ctypes import wintypes
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import battle_ticks  # noqa: E402
 import provenance  # noqa: E402
 
 LIFT = Path(__file__).resolve().parent
@@ -129,6 +149,67 @@ SETTLE_SECONDS = 150.0  # the second look after the game's exit: NvBackend acts 
 SESSION, MONITOR = "aeterna_watch_rome2", "Global\\aeterna_watch_rome2_monitor"  # watch_game.Watch("Rome2.exe")
 WM_CLOSE = 0x0010
 RELAUNCH_SECONDS = 15.0
+MANIFEST = "MANIFEST.tsv"  # in STATE: every record with its SHA-256, run, build and conditions
+ROLE_RECORDS = tuple(provenance.RECORD[k].format(role="original") for k in provenance.RECORD) + tuple(
+    f"original_{name}.json" for name in sorted(set(provenance.SIDECARS.values())))  # a run's records, copied to runs/<stamp>/records
+
+
+def seed_profile(run_profile: Path, lines: list[str], replay: Path | None) -> None:
+    """A new Rome2_autotest with only the run's switches (and the replay to play): as a lifted run's profile."""
+    (run_profile / "scripts").mkdir(parents=True)
+    (run_profile / "scripts" / "user.script.txt").write_bytes(battle_ticks.script_bytes(lines))
+    if replay is not None:
+        (run_profile / "replays").mkdir()
+        shutil.copy2(replay, run_profile / "replays" / "det_input.replay")
+
+
+def last_tick(ticks: int, replay: bool) -> str:
+    """The tick log the game writes last for DUMP_TICKLOGS ticks (_replay while a replay plays)."""
+    return f"sync_logger_tick_{ticks - 1}{'_replay' if replay else ''}.txt"
+
+
+def copy_ticks(logs: Path, to: Path) -> int:
+    """The game's tick logs and desync report from its logs folder to `to`; returns how many."""
+    to.mkdir(parents=True, exist_ok=True)
+    found = battle_ticks.tick_logs(logs)
+    for f in found:
+        shutil.copy2(f, to / f.name)
+    return len(found)
+
+
+def manifest_rows(state: Path) -> list[list[str]]:
+    """MANIFEST.tsv's rows: every file under the records folder but the manifest, with its size and SHA-256, the run
+    it belongs to (its runs/<stamp> folder, else the latest run whose launch.json lists it among the records written,
+    at that size), and that run's build and conditions as its launch.json says them."""
+    runs = {}
+    for launch in sorted(state.glob("runs/*/launch.json")):
+        try:
+            runs[launch.parent.name] = json.loads(launch.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            runs[launch.parent.name] = {}
+    rows = []
+    for path in sorted(p for p in state.rglob("*") if p.is_file() and p.name != MANIFEST):
+        rel = path.relative_to(state)
+        size = path.stat().st_size
+        run = rel.parts[1] if len(rel.parts) > 2 and rel.parts[0] == "runs" else next(
+            (stamp for stamp, r in sorted(runs.items(), reverse=True) if (r.get("records_written") or {}).get(rel.as_posix()) == size), "")
+        r = runs.get(run) or {}
+        build = r.get("build") or ({"exe_sha256": provenance.PINNED_EXE_SHA256, "dll_sha256": provenance.PINNED_DLL_SHA256} if r else {})
+        build_text = f"Rome2.exe {build['exe_sha256'][:16]}, empire.retail.dll {build['dll_sha256'][:16]}" if build else ""
+        said = [r.get("mode", "menu"), "arguments " + " ".join(r.get("arguments") or [])] if r else []
+        if r.get("switches"):
+            said.append("switches " + "; ".join(r["switches"]))
+        if r.get("replay_sha256"):
+            said.append(f"replay sha256 {r['replay_sha256']}")
+        rows.append([rel.as_posix(), str(size), file_sha256(path), run, build_text, ", ".join(said)])
+    return rows
+
+
+def write_manifest(state: Path) -> Path:
+    head = ["path", "bytes", "sha256", "run", "build", "conditions"]
+    text = "\n".join("\t".join(row) for row in [head] + manifest_rows(state)) + "\n"
+    (state / MANIFEST).write_text(text, encoding="utf-8", newline="\n")
+    return state / MANIFEST
 
 
 # --- pure logic ------------------------------------------------------------------------------------------------
@@ -484,16 +565,20 @@ def checks(exe: Path, records: Path, need_elevation: bool) -> tuple[list[str], l
 
 class Launch:
     def __init__(self, exe: Path, records: Path, reg_backup: Path | None, max_seconds: float, menu_seconds: float, close_seconds: float,
-                 monitor_seconds: float, settle_seconds: float = SETTLE_SECONDS):
+                 monitor_seconds: float, settle_seconds: float = SETTLE_SECONDS, mode: str = "menu", lines: list[str] | None = None,
+                 replay: Path | None = None, ticks: int = 0, after_ticks_seconds: float = 30.0):
         self.exe, self.records, self.reg_backup = exe, records, reg_backup
         self.max_seconds, self.menu_seconds, self.close_seconds, self.monitor_seconds = max_seconds, menu_seconds, close_seconds, monitor_seconds
         self.settle_seconds = settle_seconds
+        self.mode, self.lines, self.replay, self.ticks, self.after_ticks_seconds = mode, lines or [], replay, ticks, after_ticks_seconds
         self.game_end = 0.0  # time.monotonic() when the game had ended
         self.stamp = time.strftime("%Y%m%d_%H%M%S")
         self.run = records / "runs" / self.stamp
         self.t0 = self.wall0 = 0.0
         self.events: list[tuple[float, str]] = []
-        self.report: dict = {"stamp": self.stamp, "exe": str(exe), "arguments": list(ARGS), "cwd": str(exe.parent)}
+        self.report: dict = {"stamp": self.stamp, "exe": str(exe), "arguments": list(ARGS), "cwd": str(exe.parent), "mode": mode,
+                             "switches": self.lines, "replay": str(replay) if replay else None,
+                             "replay_sha256": file_sha256(replay) if replay else None}
         self.menu = threading.Event()
         self.tail = ""
         self.blockers: list[str] = []
@@ -574,7 +659,7 @@ class Launch:
             self.say(f"REFUSED: {refusal}")
         if refusals:
             return self.refused()
-        slot = live_lock.acquire("run_original.py menu (Rome2.exe)")
+        slot = live_lock.acquire(f"run_original.py {self.mode} (Rome2.exe)")
         try:
             refusals, _ = checks(self.exe, self.records, True)  # again, now that the slot is held
             for refusal in refusals:
@@ -690,6 +775,11 @@ class Launch:
                 self.take_note_away("the game was not started")
                 return 2
             self.say(f"watchers armed: {SESSION} with its monitor (records in {self.records}), the window and OutputDebugString recorders")
+            self.report["build"] = {"exe_sha256": file_sha256(self.exe), "dll_sha256": file_sha256(self.exe.with_name("empire.retail.dll"))}
+            if self.mode != "menu":
+                seed_profile(PROFILE_ROOT / RUN_PROFILE, self.lines, self.replay)
+                self.say(f"{PROFILE_ROOT / RUN_PROFILE}: scripts\\user.script.txt = {'; '.join(self.lines)}"
+                         + (f"; replays\\det_input.replay = {self.replay} (SHA-256 {self.report['replay_sha256'][:16]}...)" if self.replay else ""))
             self.t0, self.wall0 = time.monotonic(), time.time()
             self.report["started"] = datetime.datetime.now().isoformat(timespec="seconds")
             # Standard handles to NUL: the DLL prints each log line to stdout too (0x1011f6b0), and that must not reach this
@@ -742,12 +832,24 @@ class Launch:
             if found:
                 self.blockers.append(f"the game showed {found} instead of the menu")
                 return self.end(proc, found, close=False)
-            if self.menu.is_set() and menu_at is None:
-                menu_at = now
-            if menu_at is not None and now - menu_at >= self.menu_seconds:
-                return self.end(proc, f"{self.menu_seconds:.0f} s after the menu line")
+            if self.mode == "menu":
+                if self.menu.is_set() and menu_at is None:
+                    menu_at = now
+                if menu_at is not None and now - menu_at >= self.menu_seconds:
+                    return self.end(proc, f"{self.menu_seconds:.0f} s after the menu line")
+            else:  # battle or replay: the last tick log asked for, then --after-ticks-seconds
+                last = last_tick(self.ticks, self.replay is not None)
+                logs = PROFILE_ROOT / RUN_PROFILE / "logs"
+                if int(now) // 30 != int(now - 0.5) // 30:
+                    self.say(f"tick logs so far: {len(battle_ticks.tick_logs(logs))}")
+                if menu_at is None and (logs / last).exists():
+                    menu_at = now
+                    self.event(f"the game wrote {last}")
+                if menu_at is not None and now - menu_at >= self.after_ticks_seconds:
+                    return self.end(proc, f"{self.after_ticks_seconds:.0f} s after {last}")
             if now >= self.max_seconds:
-                return self.end(proc, f"--max-seconds {self.max_seconds:.0f}" + (" without the menu line" if menu_at is None else ""))
+                return self.end(proc, f"--max-seconds {self.max_seconds:.0f}" + (
+                    "" if menu_at is not None else " without the menu line" if self.mode == "menu" else " without the last tick log"))
             time.sleep(0.5)
         return f"the game ended by itself {time.monotonic() - self.t0:.1f} s after start, exit code {proc.returncode}"
 
@@ -810,6 +912,8 @@ class Launch:
         self.report["ended"] = ended
         self.report["exit_code"] = proc.returncode if proc is not None else None
         self.report["events"] = self.events
+        if self.mode != "menu" and proc is not None:
+            self.collect_ticks(ended)
         if "result" in held:
             lines, messages, dropped = held["result"]
             for path in watch_rungs.write_watched(self.records, "Rome2.exe", program, {"windows": lines, "log": messages}):
@@ -818,6 +922,7 @@ class Launch:
         else:
             self.say(f"the window and log recorders failed: {held.get('error')}")
         self.say(f"watch_rungs.py vfs-log: exit code {watch_rungs.vfs_log('Rome2.exe', None, self.records, RUN_PROFILE, self.exe)}")
+        self.copy_records()
         reg_after = self.reg_export("reg_after.reg")
         diff = reg_diff(reg_before, reg_after)
         self.report["registry_differences"] = [f"{key}: {what}" for key, what in diff]
@@ -866,7 +971,35 @@ class Launch:
         self.write_report(complete=True)
         if not self.blockers:
             self.take_note_away("the looks after the run found nothing")
+        self.say(f"written {write_manifest(self.records)}")
         return 1 if self.blockers else 0
+
+    def collect_ticks(self, ended: str) -> None:
+        """The game's tick logs to runs/<stamp>/ticks, with their provenance: the original side of battle_ticks.py
+        compare. Read from Rome2_autotest before it moves."""
+        ticks = self.run / "ticks"
+        n = copy_ticks(PROFILE_ROOT / RUN_PROFILE / "logs", ticks)
+        image = provenance.describe_image(self.exe, self.game_pid, 32, self.wall0 or None)
+        battle_ticks.write_tick_provenance(ticks, "original", [image], command=command(self.exe), game_arguments=list(ARGS),
+                                           preferences_at_start="none", profile=str(PROFILE_ROOT / RUN_PROFILE), mode=self.mode,
+                                           switches=self.lines, verdict=ended, run=self.stamp)
+        self.report["ticks"] = {"folder": str(ticks), "logs": n, "desync": (ticks / battle_ticks.DESYNC).exists(),
+                                "last_asked": last_tick(self.ticks, self.replay is not None),
+                                "last_written": (ticks / last_tick(self.ticks, self.replay is not None)).exists()}
+        self.say(f"{n} tick logs copied to {ticks}" + (", with the engine's REPLAY DESYNC report" if self.report["ticks"]["desync"] else ""))
+
+    def copy_records(self) -> None:
+        """This run's records of the watchers (written since the start) to runs/<stamp>/records, under their names."""
+        to = self.run / "records"
+        copied = []
+        for name in ROLE_RECORDS:
+            path = self.records / name
+            if path.is_file() and self.wall0 and path.stat().st_mtime >= self.wall0 - 5:
+                to.mkdir(exist_ok=True)
+                shutil.copy2(path, to / name)
+                copied.append(name)
+        self.report["records_copied"] = copied
+        self.say(f"this run's records copied to {to}: {', '.join(copied) or 'none'}")
 
     def write_report(self, complete: bool) -> None:
         """runs/<stamp>/launch.json as things stand; complete is False until the second look is done."""
@@ -913,7 +1046,13 @@ class Launch:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("verb", nargs="?", choices=("menu",), help="menu: one launch to the main menu (without it: --check)")
+    ap.add_argument("verb", nargs="?", choices=("menu", "replay", "battle", "manifest"),
+                    help="menu: one launch to the main menu; replay, battle: one launch that logs ticks (module text); "
+                         "manifest: rewrite the records folder's MANIFEST.tsv (without a verb: --check)")
+    ap.add_argument("--replay", type=Path, help="replay: the .replay file to play (copied as det_input.replay)")
+    ap.add_argument("--battle", default="script\\py_pydna\\py_battle.xml", help="battle: the battle to start (game_startup_mode battle)")
+    ap.add_argument("--ticks", type=int, help="replay, battle: DUMP_TICKLOGS, the ticks to log; the game is ended after the last")
+    ap.add_argument("--after-ticks-seconds", type=float, default=30.0, help="replay, battle: end the game this long after the last tick log")
     ap.add_argument("--check", action="store_true", help="the pre-flight checks only; nothing is started")
     ap.add_argument("--exe", type=Path, default=EXE, help="the Rome2.exe to start; refused unless it and its empire.retail.dll are the pinned ones")
     ap.add_argument("--records", type=Path, default=STATE,
@@ -929,6 +1068,16 @@ def main(argv=None) -> int:
     if args.settle_seconds < SETTLE_SECONDS:
         ap.error(f"--settle-seconds is at least {SETTLE_SECONDS:.0f}: NvBackend looks at the process list once a minute")
     records = args.records.resolve()
+    if args.verb == "manifest":
+        print(f"written {write_manifest(records)}")
+        return 0
+    lines = None
+    if args.verb in ("replay", "battle"):
+        if not args.ticks or args.ticks < 1:
+            ap.error(f"{args.verb} needs --ticks N (DUMP_TICKLOGS): the game is ended after the last tick log")
+        if args.verb == "replay" and not (args.replay and args.replay.is_file()):
+            ap.error("replay needs --replay FILE, an existing .replay file")
+        lines = battle_ticks.switches(args.ticks, args.verb == "replay", args.battle)
     if args.check or not args.verb:
         refusals, notes = checks(args.exe, records, False)
         for note in notes:
@@ -941,7 +1090,8 @@ def main(argv=None) -> int:
     records.mkdir(parents=True, exist_ok=True)
     STATE.mkdir(parents=True, exist_ok=True)
     return Launch(args.exe, records, args.reg_backup, args.max_seconds, args.menu_seconds, args.close_seconds, args.monitor_seconds,
-                  args.settle_seconds).go()
+                  args.settle_seconds, args.verb, lines, args.replay.resolve() if args.verb == "replay" else None, args.ticks or 0,
+                  args.after_ticks_seconds).go()
 
 
 if __name__ == "__main__":
