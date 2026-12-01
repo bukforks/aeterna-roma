@@ -978,7 +978,7 @@ than that into `lifted.dll`:
 | inventory with atomic forms (`core/atomic.tsv`), cold | 464 | lifted again under `live_ops.atomic()`: LOCK-prefixed instructions and XCHG with memory call `live_lock_*`, VEX and x87-environment instructions `live_v*`/`live_x87_*` (all in `live_rt.c`), and calls to the four `live_ops.INLINE_LEAFS` are replaced by C |
 | hot (`hot_functions.tsv`) | 400 (398 inventory, 17 of them in `atomic.tsv` and 2 the native stand-ins' fallbacks; 2 extra) | lifted under `atomic()` and `fast_sse()` (common SSE forms as `live_sse.h` intrinsics instead of thunks) and compiled `/O2` against `port/lifted_live/fast_inc/lift_rt.h` |
 | extra (`extra_functions.tsv`) | 11,827 | not in the inventory, so not in the ledger; lifted under `atomic()` |
-| native stand-ins (`live_ops.NATIVE`) | 2 | hand-written C, checked by `check_native.py` against the original bytes |
+| native stand-ins (`live_ops.NATIVE`) | 2 | hand-written C, checked by `check_native.py` against the original bytes; off unless the environment has `LIVE_NATIVE=1` (`a8afbd9`); while off, each hands its calls to the lifted function |
 
 `scripts/lift/live_verify.py` tests the extra and the hot functions with the
 same harness and rules as the ledger:
@@ -1216,6 +1216,44 @@ this checkout's build. `battle_ticks.py phases <ticks>` prints the phase
 timeline with the names the image's notifier `0x10222380` gives the
 `MANAGER::set_battle_phase` values, and exits 0 only when the battle reached
 Complete (C or D).
+
+### Gameplay identity
+
+`scripts/lift/battle_ticks.py` compares battles by the engine's own per-tick
+fingerprint of the battle simulation (its module text has the details). A
+sync logger (global `0x11f843f4`, entry `0x10c87f30`) sums a few entries every
+tick: player and setup checksums at tick 0, the x/z position bits of every
+squad from `SQUAD::update`, and `MANAGER::set_battle_phase`.
+`DUMP_TICKLOGS <n>` writes tick k < n of it to
+`logs\sync_logger_tick_<k>.txt` (`_replay.txt` when a replay plays), and
+replay playback compares the recorded sum of every tick with the simulated
+one, writing `logs\replay_desync.txt` at the first mismatch (`0x10306a90`; a
+mismatch at tick 0 switches the check off without a report, `0x102d7dfc`).
+Only squad positions and the phase feed the sum, so a difference in anything
+else shows once it moves a squad.
+
+`live.exe` gives `entry_point` an empty command line, so `battle_ticks.py run`
+puts the switches in the run's fresh copy of the build's profile, as
+`scripts\user.script.txt`: `constant_random_seed true` (battle seed `0x6394`
+instead of `timeGetTime()`, `0x10caec30`), `DUMP_TICKLOGS N`,
+`force_exit_after_battle true`, and `game_startup_mode battle <XML>` (by
+default `script\py_pydna\py_battle.xml`, the Pydna historical battle) or, with
+`--replay FILE`, `game_startup_mode replay det_input`; `--save-replay` adds
+`ALWAYS_SAVE_BATTLE_REPLAY true`. Frames are not ticks (host clocks pace the
+model), so two live runs with the same click can start the battle at
+different ticks; a replay is what repeats one battle exactly.
+
+    python scripts/lift/battle_ticks.py run <label> --ticks N [--battle XML | --replay FILE] [--click F:X,Y]
+                                         [--input EVENTS] [--save-replay] [--native] [--max-frames N] [--limit S]
+    python scripts/lift/battle_ticks.py compare <dir A> <dir B> [--record PATH]
+    python scripts/lift/battle_ticks.py phases <dir>
+
+On record: nothing. No tick log is committed, `port/lifted_live/verify_battle.json`
+does not exist, and the original's side has never been run:
+`run_original.py replay` exists, but the original has not been launched since
+its one run to the menu, because the stop note `run_original.blocked` stands.
+Two lifted runs, or one side alone, never count for the battle rung
+(`milestones.battle_check`).
 
 ## Mutation audit
 

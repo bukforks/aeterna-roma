@@ -397,6 +397,157 @@ evidence: `port/lifted_live/milestones.json`.
     and say when a message was dropped by a drain loop. Before the first
     scripted message, the window is sent WM_ACTIVATEAPP and WM_ACTIVATE
     when another window holds the foreground.
+- [x] Foreground hand-off and phase profiling (2026-11-29, `fe69d27`): the
+  launcher's `AllowSetForegroundWindow` reaches `live.exe`, which brings the
+  game's window to the front once at its first `BringWindowToTop` and logs the
+  window that kept the foreground when Windows refuses; the report counts
+  Presents answered `DXGI_STATUS_OCCLUDED`; `run_log.py` stamps every output
+  line with its time (`line_times.tsv`); `profile_live.py --phase TEXT`
+  profiles from a log line on, by source file and by module
+  (`work/module_map/`).
+- [x] Run control, the battle replayed by the gate, and the original's records
+  (2026-11-30/12-01, `6af1a57` to `ebbe18b`, with lane `k/orig` merged as
+  `9b3e621`):
+  - Build guards (`6af1a57`): `core/.lift_stamp` (the lifter's sources, the
+    capstone version, the image and the inventory rows read) makes
+    `build_live.py` lift again when other tools wrote the lifted sources, and
+    only shards whose text changed are compiled again (the first build after
+    the change: 15.4 s of lifting, "217 sources came out the same", compile
+    0.0 s, total 37.7 s). Before linking, `core/functions.tsv` must give every
+    function the verified ledger's `lift_sha256`, and no function may have
+    untranslated instructions (`--check-core` shows both without building).
+  - Recording is explicit (`49238cd`, `e0d2d4c`): `build_live.py --run`
+    writes only `generated/lifted/live/status.json`; `--record` (also on
+    `compare_orig.py` and `gate.py`) writes the committed files;
+    `milestones.py` refuses a ladder that loses a recorded rung; and
+    `run_archive.py` keeps each recorded run's log, command and binaries'
+    sha256 outside the checkout. A run adds rows to `extra_functions.tsv` only
+    with `--discover`.
+  - Run control: a lock per checkout (`33760f2`); what a live-run slot holder
+    starts ends with it, runs no holder started are waited for, waiters are
+    listed, `--lock-wait` (`20af611`, `fff5eae`); `--stop-after SPEC[+S]`
+    ends a run cleanly S seconds after a probe or a game log line
+    (`ea7c98c`); `--stall S` dumps the guest threads of a silent run and ends
+    it (`26f64ca`); `compare_orig.py --entry` runs both sides in one slot
+    (`8f30a6f`); every launcher prints the compatibility layer of its
+    `live.exe` path, and a run records its client area and the layer at its
+    start and end (`2c6222f`, `356bc2f`); `[quit]` and `[wm]` lines name what
+    ends the game's window (`75e1fc9`, not yet seen in a run).
+  - Frame rates (`d6a2586`, `6844b91`): an `[fps]` line every 50 Presents,
+    frame times and instructions by thread in the report, and
+    `fps_report.py`, which calls a run not valid for timing when a Present was
+    occluded or made while the game's window was not the foreground one. The
+    report's instruction total now includes workers still running at the end
+    (main 149,851,853,913 and 30 running workers 116,174,214,299 of the
+    ladder's 266,026,233,731 below); totals recorded before `d6a2586`, such
+    as the 779,479,730,303 of 2026-11-29, left those out. Measured: 163.23
+    frames a second over menu frames 50-2450 (the run C of `6844b91`, valid
+    for timing); in the ladder's run below, at 3840x2160, 155.22 to 162.78 for
+    menu frames 50-250 and 3.35 for frames 400-450, around the conflict-phase
+    probe (the run's `[fps]` lines; `fps_report.py` on the archived log gives
+    neither rate: "the frame of "TIME TO FIRST FRAME" is not known (no line
+    gives its frame and there is no line_times.tsv)" and "fewer than two
+    [fps] lines after the battle rung's probe").
+  - The gate replays the battle (`5387eae`): `gate.py` builds first, outside
+    the live-run slot, then compares the DLL start-up and `entry_point` with
+    the original, runs the exception and re-entry self-tests, and replays the
+    ladder's run (`milestones.LADDER_RUN_ARGS`: the Start Prologue click, then
+    one every 50 frames on the loading screen's "Press any key to continue"
+    bar, until 10 s after `0x1018583f`); it fails when a recorded rung is
+    lost. `gate.py --record` passed in 443 s at `5387eae` (`44e392b`) and in
+    454 s at `54f73b1` (`994cff1`).
+  - No run changes the desktop's display mode (`79349e7`): on 2026-11-30 a
+    lifted run passed the game's exclusive full-screen swap chain and its
+    `SetFullscreenState(TRUE)` (from `0x11479d5f`) to DXGI, and the desktop
+    went to 2560x1440 for two minutes. The d3d11 bridge now creates such a
+    swap chain windowed, refuses `SetFullscreenState(TRUE)` with
+    `DXGI_ERROR_NOT_CURRENTLY_AVAILABLE` and passes `ResizeTarget` only while
+    windowed; `ChangeDisplaySettingsW` never reaches Windows. `live.exe` and
+    `orig32.exe` call `SetProcessDPIAware` first, so the client area no longer
+    depends on a compatibility layer (3840x2160 from a path with none).
+    `live.exe`, `build_live.py --run` and the gate's last step, `display`,
+    read the desktop's modes before and after, and a change fails the run.
+  - The original's records (`c4a7681`, `16f620d`, `f0ad9fc`, `64a89d2`,
+    `52b6ecb`, `69d1a14`): `run_original.py` launches only the pinned 2023
+    `Rome2.exe` and `empire.retail.dll` (SHA-256 pins), unattended to the menu
+    under the live-run slot and watched from outside, and writes the stop note
+    `run_original.blocked` on any change to the owner's profile or to a
+    registry key the Steam install shares; `provenance.py` makes every record
+    name the build and launch it came from, and comparisons refuse records of
+    another build or of a battle or replay launch. One run to the menu was
+    made, `20261130_210657`; its records in the canonical folder
+    `X:\Sandbox\aeterna-k\records` are what `milestones.py` and `gate.py`
+    compare with when a checkout has none. The stop note has stood since that
+    run (the owner's `preferences.script.txt` changed during and after it,
+    and the pre-flight of `20261130_222304` was refused for a later change),
+    so the original has not been launched again. `battle_ticks.py` gained
+    `compare --record` and `phases`, and `milestones.py` the battle check
+    (`port/lifted_live/verify_battle.json`), which needs one replay played by
+    the pinned original and by this build.
+  - Lanes (`c344561`, `54f73b1`, `ebbe18b`): `scripts/lift/lane.py` creates,
+    lists and removes lane worktrees, deleting junctions on their own before a
+    removal; `docs/parallel_lanes.md` is the protocol several agents follow.
+  - The ladder, recorded by `gate.py --record` at `54f73b1` (`994cff1`): 9 of
+    9 rungs reached, 2 compared. Start-up: 10,916 import calls identical;
+    `entry_point`: 61,257 identical; 0 dwords unexplained in either. TIME TO
+    FIRST FRAME 132 s; the deployment probe `0x101857d0` at 306.540 s and the
+    conflict-phase probe `0x1018583f` at 319.983 s (frame 437); 468 frames;
+    client area 3840x2160; the display mode the same at the start and the
+    end.
+  - Not done: rungs 3-9 are reached and not compared. The menu rung's game log
+    differs from its fourth line on, where the original logs `[S_API FAIL]
+    SteamAPI_Init() failed; no appID found.`; the VFS, adapter, device,
+    window and first-Present rungs lack only watched records of the lifted
+    run. No battle tick logs of the original exist, so the battle rung has
+    nothing to be compared with, and launches of the original stay stopped by
+    the note until the owner removes it.
+- Native migration plan (approved by the owner on 2026-11-25; the plan text is
+  kept outside the repository), where each milestone stands:
+  - M1, the identity-mapped 4 GiB guest space: done (`1fc6895`). Guest
+    address a is host address a in `[0x10000, 0xfffe0000)`
+    (`reserve_guest_space` in `live_main.c`), and `GlobalMemoryStatusEx`
+    reports the large-address-aware limits; the start-up comparison stays at
+    0 dwords unexplained.
+  - M2, the game's own threads: steps 1 to 6 done (`1fc6895`): a re-entrant
+    `guest_call` (the gate's `re-entry` self-test, `5387eae`), a context per
+    thread, LOCK-prefixed instructions as atomic forms in the live build
+    only (`live_ops.py`), sync shims on the guest's own fields with
+    `WaitOnAddress` (`live_sync.c`, `7c09dbe`; held against Windows by
+    `test_live_sync.c`, the gate's `sync` step: 31 scenarios, 394 values),
+    `g_lock`, `g_heap_lock` and `g_loader_lock` around the runner's tables,
+    and `CreateThread` as host threads (34 worker threads in the ladder's
+    run: 4 ended, 30 still running at its end).
+    Step 7, calls compared per thread, is open: `compare_orig.py --entry`
+    stops before the game's first `CreateThread`.
+  - M3, exceptions and page protections: done (`070f13f`, merged as
+    `95f91be`): `RaiseException` and `RtlUnwind` walk the guest `fs:[0]`
+    chain, `VirtualProtect` applies to the host pages, and a host fault at a
+    guest page becomes a guest exception. A C++ throw of the image
+    (`net_socket_send`'s `CA::String`) reaches its catch block in the gate's
+    `eh` self-test (`5387eae`; 35 checks passed at `54f73b1`). Gaps: no write
+    to a read-only guest page is tested (no SEH vehicle for one was found in
+    the image; a TODO in `live_main.c`); a handler that continues a
+    noncontinuable exception stops the run where Windows raises
+    `STATUS_NONCONTINUABLE_EXCEPTION`; registers the generated code had not
+    stored when its access faulted are not recovered.
+  - M4, the native tier and its pilot: two stand-ins only (`2538c25`;
+    `0x1156a650` and `0x1018ce70`, checked by `check_native.py`), off unless
+    `LIVE_NATIVE=1` since `a8afbd9`. The hang behind that default was the
+    `PeekMessageW` shim's null message pointer, fixed in `6f0559d`; the
+    default has not been revisited. Not started: structure headers, the
+    adapter generator, the bit-exact admission gate, the pilot and a status
+    axis for native functions.
+  - M5, scale-out: not started. For the third-party code it would bind,
+    `docs/lua_binding_audit.md` and `docs/libcurl_binding_audit.md` find
+    upstream x64 Lua and libcurl replaceable at their API entries, given
+    adapters.
+  - M6, engine data above 4 GiB: not started; lifted code keeps 32-bit
+    pointers, so it needs native code. What the engine asks of the address
+    space, from the canonical decompilations of `0x10103220` and
+    `0x10102350`: the second sets the flag `0x11af4229` when `ullTotalVirtual`
+    of the `GlobalMemoryStatusEx` result the first caches at `0x11af4098` is
+    above `0x80000000`; the runner's shim answers `g_vm_hi`, `0xfffe0000`
+    unless `--mirror` is given, so the flag is set.
 
 ## Type-recovery layers
 
@@ -2653,3 +2804,19 @@ callees.
 - **Tests**: `test_l82_ssl_kill_session_offsets` fills a session record by raw offset and checks every dword of it after the call; `test_layer86_revision1_session_record_and_conncache_fidelity` pins the instruction bytes behind each correction.
 - **Open**: The Layer 82 formatter model prints `0x0` for a NULL `%p` argument where the image loads `"(nil)"` (`0x11840308`) and does not quote an alternate-form `%#s`; no Layer 86 format reaches either arm.
 - **Verification**: Passed **143/143** native CTest suites (`/W4 /WX /analyze` and ASan), **133** contract tests, whole-binary contract validation (**11,299** globals), and **996** clean-public Python tests (**362** skipped) on Python 3.14 & 3.15.
+
+## Current verification
+
+The counts the status page shows come from the last Tests run on `main` whose
+jobs all passed: run 46294443387 on `fe69d27` (2026-11-29). They are copied
+here by hand, so they are as old as the run they name: **135/135** native
+CTest suites (the `analyze` and `asan` jobs alike), **1,201** clean-public
+Python tests (**453** skipped) on Python 3.14 and 3.15, and **3,219**
+cumulative REA records (Layer 86, the last handwritten layer; not a CI count).
+
+The next run, 46607506359 on `ebbe18b` (2026-12-01), passed both native jobs
+with 135 of 135 suites and failed both Python jobs and the live-tier job's
+ledger step: 1,370 Python tests ran, 484 skipped, 6 failed, five in
+`test_lane.py` and one in `test_live_milestones.py`, which compared the long
+form of a path with the runners' 8.3 short `TEMP` path. The fix (each test
+resolves its temporary folder) has not yet run in CI.

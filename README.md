@@ -5,9 +5,17 @@
 [![License: Unlicense](https://img.shields.io/badge/license-Unlicense-blue.svg)](LICENSE)
 
 Long-horizon effort to decompile Total War: Rome II (2013) so the game can be
-recompiled as a native 64-bit executable. This remains a work in progress: the
-whole engine is decompiled and exported, but only small, test-only slices are
-reconstructed and nothing is playable yet.
+recompiled as a native 64-bit executable. This remains a work in progress, and
+nothing is playable yet. The whole engine is decompiled and exported. Every
+function is also lifted mechanically, instruction by instruction, into C that
+keeps the original's 32-bit pointers and data layout: 32-bit logic recompiled
+for x64, not native-width source. That lifted code runs as one x64 process
+(`port/lifted_live/live.exe`): it starts the game, renders the main menu and,
+with scripted clicks, loads the prologue battle into its conflict phase. Of
+the nine steps of that run, only the first two (DLL start-up and
+`entry_point`) are compared with the original game so far. Native-width code
+is two hand-written stand-ins, off by default, and the hand-reconstructed C17
+of `port/recovered_types/` is a set of small, test-only slices.
 
 <a href="https://ctclostio.github.io/aeterna-roma/">
   <picture>
@@ -21,7 +29,9 @@ reconstructed and nothing is playable yet.
 The [status page](https://ctclostio.github.io/aeterna-roma/) and the card above
 are rebuilt from this repository on every push to `main`
 (`scripts/gen_status_site.py`). They read the table and open-work list below,
-the latest verification counts in [progress.md](progress.md), the pinned counts
+the latest verification counts in [progress.md](progress.md) (its "Current
+verification" section names the CI run they come from and is updated by hand),
+the pinned counts
 in `port/recovered_types/contracts.json` and its Git history, the lifted-tier
 ledger in `port/lifted/`, and the next milestone in
 `docs/x64_next_milestone_candidates.md`. Update those sources and
@@ -49,29 +59,45 @@ x64 port milestones, and the type-recovery layers.
 
 - **Live execution:** the lifted tier runs as one real x64 process
   (`port/lifted_live/live.exe`): 93,107 lifted functions (11,827 of them listed
-  in `extra_functions.tsv` beyond the canonical index), the guest in the low
-  4 GiB at its own addresses, guest threads as host threads, guest SEH
-  (`RaiseException`, `RtlUnwind`), real file mapping, Direct3D 11 through
-  `d3d11_bridge.c` and DirectSound 8 through `audio_bridge.c` (the lifted
-  Wwise plays sound; XAudio2 stays refused because it calls the guest back on
-  its own threads); 379 of 615 static imports have a shim. It renders the main
-  menu (the game's own "TIME TO FIRST FRAME" line, about 135-190 s, with the
-  400 hottest functions of `hot_functions.tsv` compiled `/O2`), and with scripted clicks (`--input`)
-  it starts the prologue, loads "The Siege of Capua", plays the battle's
-  opening cutscene and starts its conflict phase (the battle rung: the probe
-  at `0x1018583f` of `port/lifted_live/probes.tsv`, hit 359.8 s into the
-  recorded run, between frames 300 and 350, after the click on Start Prologue
-  at `1920,2118` of the 3840x2160 client at frame 282 and before any further
-  scripted input). `entry_point` is compared from inside
-  (`compare_orig.py --entry`: both runs to the call of `0x100ed3c0`, 61,263
-  import calls identical, 0 dwords unexplained; `port/lifted_live/verify_entry.json`),
-  and the game's window has its title ("Total War: ROME 2" in a
-  `watch_rungs.py --windows` record of the run). Open: comparisons with the
-  original game for rungs 3-9 (none yet for the battle rung; the three Direct3D
-  rungs and the VFS rung wait on records of the original from
-  `scripts/lift/watch_game.py`, the VFS, window and menu rungs on records from
-  `scripts/lift/watch_rungs.py`; `scripts/lift/compare_rungs.py` says what each
-  compares). Explained, not defects: the DLL-init comparison's 19
+  in `extra_functions.tsv` beyond the canonical index), still 32-bit code with
+  32-bit pointers: the guest has the low 4 GiB at its own addresses, guest
+  threads run as host threads, guest SEH (`RaiseException`, `RtlUnwind`) is
+  dispatched as Windows does, and each file view is a private copy of the
+  file's bytes made when it is mapped (read-only when the game maps it for
+  reading). Direct3D 11 goes through `d3d11_bridge.c` and DirectSound 8
+  through `audio_bridge.c` (the lifted Wwise plays sound; XAudio2 stays refused
+  because it calls the guest back on its own threads); 379 of 615 static
+  imports have a shim. It renders the main menu: the game's own "TIME TO FIRST
+  FRAME" line came after 132 to 186 s in the runs recorded since 2026-11-28,
+  with the 400 hottest functions of `hot_functions.tsv` compiled `/O2`, and
+  the menu then presents 155 to 163 frames a second at 3840x2160 (the `[fps]`
+  lines of the run the ladder is recorded from). With scripted clicks
+  (`--input`; the gate's recipe, `milestones.LADDER_RUN_ARGS`) it starts the
+  prologue, loads "The Siege of Capua", plays the battle's opening cutscene
+  and starts its conflict phase: the battle rung, the probe at `0x1018583f` of
+  `port/lifted_live/probes.tsv`, first hit 319.983 s into that run at frame
+  437, where its 50 frames from 400 to 450 came at 3.35 a second. The full
+  `scripts/lift/gate.py` builds, compares start-up and `entry_point`, runs the
+  self-tests and replays that run (443 s and 454 s in its two recordings). No
+  run changes the desktop's display mode: the bridge creates the game's
+  exclusive full-screen swap chain windowed and refuses
+  `SetFullscreenState(TRUE)`, and `live.exe` and `orig32.exe` call
+  `SetProcessDPIAware`. Compared with the original 32-bit game: the DLL
+  start-up (`compare_orig.py`: 10,916 import calls identical, 0 dwords
+  unexplained) and `entry_point` from inside (`compare_orig.py --entry`: both
+  runs to the call of `0x100ed3c0`, 61,257 import calls identical, 0 dwords
+  unexplained; `port/lifted_live/verify_entry.json`). Open: comparisons for
+  rungs 3-9. The original's records are one run to the menu of the pinned 2023
+  build (`scripts/lift/run_original.py`, 2026-11-30); against it the menu
+  rung's game log differs from its fourth line on (the original logs
+  `SteamAPI_Init() failed`), and the VFS, adapter, device, window and
+  first-Present rungs lack only watched records of the lifted run (`watch_game.py`,
+  `watch_rungs.py`; `compare_rungs.py` says what each compares). The battle
+  rung needs one replay played by both games (`battle_ticks.py`; see
+  `docs/lifted_tier.md`, "Gameplay identity"), and no original battle has been
+  run: the stop note `run_original.blocked` in the canonical records folder
+  stops every launch of the original until the owner removes it. Explained,
+  not defects: the DLL-init comparison's 19
   former differences (FLS slots, heap and handle values, clocks, the TLS index
   and encoded pointers, counted as `environment_answer` and
   `encoded_pointer_pair`; 0 unexplained), and the game's `E_INVALIDARG` lines
@@ -82,14 +108,24 @@ x64 port milestones, and the type-recovery layers.
   game itself asks for at `0x11400086` and that Direct3D 11 refuses on x86 as
   on x64.
 - **Native-width migration:** the identity-mapped guest space, guest threads
-  and guest SEH are in the runner. Not started: the native tier (`port/native/`,
-  structure headers at original layout, adapters between native and lifted
-  code, and an admission gate bit-exact against the lifted function), its
-  pilot (CA string and VFS name-table functions, the hottest at start-up),
-  upstream x64 libcurl and Lua bound at their API entries (the image's Lua is
-  5.1 with `float` numbers, not stock 5.1.4; `docs/lua_binding_audit.md` finds
-  it replaceable at its 70 entries), and engine
-  data above 4 GiB, which needs gameplay reached first.
+  and guest SEH with page protections are in the runner (progress.md, "Live
+  runner", gives each step's evidence and gaps). The native tier has two
+  hand-written stand-ins in `port/native/`, for `0x1156a650` and `0x1018ce70`
+  (`live_ops.NATIVE`), checked by `scripts/lift/check_native.py` against the
+  original bytes and against the lifted functions they replace, and off unless
+  the environment has `LIVE_NATIVE=1` (a8afbd9). That default followed two
+  battle-load runs with them on that hung; the hang was the `PeekMessageW`
+  shim's handling of a null message pointer, seen with the stand-ins off too
+  and fixed in 6f0559d, and the default has not been revisited since. Not
+  started: structure headers at original layout, adapters between native and
+  lifted code, an admission gate bit-exact against the lifted function (the
+  `verify_native.py` that `docs/lua_binding_audit.md` names; not written), its
+  pilot (CA string and VFS name-table functions, the
+  hottest at start-up), upstream x64 libcurl and Lua bound at their API
+  entries (the image's Lua is 5.1 with `float` numbers, not stock 5.1.4;
+  `docs/lua_binding_audit.md` finds it replaceable at its 70 entries), and
+  engine data above 4 GiB, which lifted code with 32-bit pointers cannot
+  address.
 - **Next x64 milestone:** not yet frozen. The `entry_point` (`0x100edd70`)
   entry decision is admitted up to the hard stops `0x100edf41` and
   `0x100edf94`. Past them lie the installed tail, exception gap, common
@@ -112,9 +148,11 @@ x64 port milestones, and the type-recovery layers.
   63,326-function canonical index. Against the current 81,280-function local
   export its local-only tests fail (`initterm_e_int` finds 7 exact joins where
   1 is pinned). Re-pinning needs a reviewed admission, not a hash update.
-- **Game integration:** the main loop and Direct3D 11 renderer run as lifted
-  code (see Live execution). Still to reach and compare: battle play past the
-  prologue cutscene, campaign, UI beyond the front end, audio, networking and
+- **Game integration:** the main loop, the Direct3D 11 renderer and the
+  audio run as lifted code and reach the start of the prologue battle's
+  conflict phase (see Live execution); none of it is compared with the
+  original past `entry_point`. Still to reach: battle play beyond the start
+  of the conflict phase, the campaign, UI beyond the front end, networking and
   the save system; then hot paths moved to native pointer width.
 - **Post-validation rewrite:** After decompilation and validation are complete, the
   engine will be rewritten in Rust for memory safety, modern tooling, and long-term
@@ -190,6 +228,16 @@ py -3.15 -m unittest discover -s scripts -p "test_*.py" -t scripts
 :: status page, written to out/status-site
 py -3.15 scripts/gen_status_site.py
 
+:: live tier (needs the game folder Total War Rome II\): lifted.dll and live.exe,
+:: then a run to the main menu that ends 15 s after the game's first-frame line
+py -3.15 scripts/lift/build_live.py
+py -3.15 scripts/lift/build_live.py --run --run-only --max-rounds 1 -- --max-insns 0 --max-seconds 480 --stop-after "log:TIME TO FIRST FRAME+15"
+
+:: the live tier's checks: --quick needs no game (what CI runs); the full gate
+:: builds, compares start-up and entry_point with the original, and replays the battle run
+py -3.15 scripts/lift/gate.py --quick
+py -3.15 scripts/lift/gate.py
+
 :: Ghidra headless analysis
 scripts\analyze_dll.bat
 scripts\run_headless.bat workspace TW2 -process empire.retail.dll ^
@@ -201,6 +249,16 @@ frozen analysis reports, and its corpus identity pins must be reviewed after a
 new export. Public CI does not claim those local proofs. See
 [continuous integration](docs/continuous_integration.md) for the public
 workflows and SonarQube Cloud setup.
+
+At most one `live.exe` or `orig32.exe` runs on the machine at a time: every
+launcher (`build_live.py --run`, `gate.py`, `compare_orig.py`,
+`profile_live.py`, `battle_ticks.py run`) takes the live-run slot, and
+`python scripts/lift/live_lock.py` shows who holds it and who waits.
+`build_live.py` lifts again by itself when `core/.lift_stamp` says the lifted
+sources were written by other tools (`--relift` forces it), and refuses to
+link functions the verified ledger does not hold. Runs leave tracked files
+alone unless given `--record`. Several checkouts at once:
+[docs/parallel_lanes.md](docs/parallel_lanes.md).
 
 ## Pipeline
 
@@ -214,32 +272,43 @@ workflows and SonarQube Cloud setup.
    `src_out/empire.retail.dll/function_index.txt`). Done: 81,280 canonical
    functions.
 4. Type recovery: guest32 layouts, contracts and bounded C17 reconstructions in
-   `port/recovered_types/`. In progress: 1,588 functions through Layer 72
-   (Partition 9 in progress), closing the `entry_point` startup spine and
-   6 of the 9 remaining direct jump targets; see the type-recovery layers in
+   `port/recovered_types/`: 2,210 functions through Layer 86 (Partition 13),
+   frozen by `CLAUDE.md` since; see the type-recovery layers in
    [progress.md](progress.md).
 5. Symbolic renaming: exports, `steam_api` thunks, D3D vtables, string-xref
    names. FuncID pass complete: all 81,280 canonical functions named with
    tiered `[H]`/`[M]`/`[L]` confidence; `[L]` names remain open to refinement.
-6. 64-bit port: pointer-width fixes, calling-convention normalization
-   (`__thiscall` → x64 `RCX`), and relinking against 64-bit dependencies
-   (`steam_api64`, D3D9/D3D11, OpenSSL x64). Started with test-only startup
-   slices in `port/x64_*`.
+6. 64-bit port. The lifted tier (`scripts/lift/`, `port/lifted_runtime/`,
+   ledgers in `port/lifted/`) translates every function into C verified
+   against the original bytes; the live runner (`port/lifted_live/`) links
+   it into one x64 process with its imports shimmed to x64 Win32, Direct3D 11
+   and DirectSound 8. That code keeps 32-bit guest pointers. Native width
+   (pointer-width fixes, calling-convention normalization from `__thiscall`
+   to x64 `RCX`, and relinking against 64-bit dependencies such as
+   `steam_api64` and OpenSSL x64) has two stand-ins in `port/native/`; the
+   handwritten test-only startup slices are in `port/x64_*`.
 
 ## Repository layout
 
 ```
 X:/decompilation/
 ├── scripts/        # automation: Ghidra postScripts, batch files, Python tools and gates
+│   └── lift/              # lifter, ledger driver, live build, gate, run and comparison tools
 ├── port/
+│   ├── lifted/            # lifted-tier ledgers and manifest (the generated C is not committed)
+│   ├── lifted_runtime/    # runtime and runner the lifted C is verified with
+│   ├── lifted_live/       # live runner: live.exe, import shims, bridges, milestone ladder
+│   ├── native/            # native stand-ins for lifted functions (off unless LIVE_NATIVE=1)
 │   ├── recovered_types/   # guest32 layouts, contracts.json, C17 reconstructions + tests
 │   ├── x64_*/             # x64 bootstrap, exports, probe, headless, ported slices, runtime
 │   └── startup_audit*/    # startup initializer audit outputs and locks
 ├── src/            # generated compile-island headers and decompiled-source manifest
 ├── tests/          # public native CTest and terminal runtime tests
+│   └── lift_ref/          # reference debugger: the original bytes' side of the lifted trials
 ├── docs/           # design notes, specs, and recovery records (see below)
 ├── site/           # status page template
 ├── work/           # FuncID tables, analysis reports, worklists
+│   └── module_map/        # every canonical function's module (generated by build_module_map.py)
 ├── pe_meta/        # PE exports/imports/strings dumps
 ├── src_out/        # raw decompiled C per binary (generated, gitignored)
 ├── generated/      # canonical export (generated, gitignored)
@@ -260,7 +329,13 @@ X:/decompilation/
   `docs/x64_reproducible_build_v2.md`, `docs/startup_audit_spec.md`, the
   `docs/x64_startup_*.md` and `docs/x64_battle_*.md` milestone records, and
   `docs/x64_next_milestone_candidates.md`.
-- **Process:** `docs/continuous_integration.md`, `docs/pi_swarm_evaluation.md`.
+- **Lifted tier and live runner:** `docs/lifted_tier.md` (the lifter, the
+  ledger, the live build, the original's records and gameplay identity),
+  `docs/lua_binding_audit.md` and `docs/libcurl_binding_audit.md` (where
+  upstream x64 libraries can replace the image's own).
+- **Process:** `docs/continuous_integration.md`, `docs/parallel_lanes.md`
+  (several checkouts building and running at once),
+  `docs/pi_swarm_evaluation.md`.
 
 ## License
 
