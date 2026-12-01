@@ -16,38 +16,40 @@
       "run": [],
       "status": "REACHED",
       "evidence": [
-        "Opening database: Done Recruitable unit fixups (9ms delta, 84848ms REACHED: guest address 11056dba, first at 200.166 s, thread 3908 (main)",
-        "***  TIME TO FIRST FRAME: 201seconds"
+        "Opening database: Done Recruitable unit fixups (9ms delta, 80611ms total, 0MREACHED: guest address 11056dba, first at 137.592 s, thread 21812 (main)",
+        "***  TIME TO FIRST FRAME: 139seconds"
       ],
-      "archive": "20261201-034239-11c8c69134",
-      "log_sha256": "ed9ef8e1d655833cbe6aa88893cff45d2f76c6f5cb79ba559835f2e75ce7e930",
-      "log": "generated/lifted/battle_ticks/m_fe_tick/run.txt",
+      "archive": "20261201-165832-716c6b1847",
+      "log_sha256": "03e06d50dfef5105f203baeb43ce21897aaee732465e1a6bf5317ddcb772692a",
+      "log": "generated/lifted/battle_ticks/m_fe_sess/run.txt",
       "build": {
         "live_exe_sha256": "c60f55492abcb298bbeb723cf596e49d181fb538c803a1c23ebd2b8f7b68abe3",
         "lifted_dll_sha256": "6a1cb2989b1194602183407f5138f15ff466d4b82fcf93a486a68b4272e1493c",
-        "source_commit": "11c8c691341fadbd1af17cf0cb6002b1a1c7d053",
+        "source_commit": "716c6b18476442c59bf2e5eac02aa418e735d1c4",
         "source_changed": false,
         "mode": "front_end",
-        "switches": [],
+        "switches": [
+          "DUMP_TICKLOGS 8000"
+        ],
         "arguments": [
           "--image",
           "generated\\lifted\\live\\image.bin",
           "--game-dir",
           "Total War Rome II",
           "--profile",
-          "generated\\lifted\\battle_ticks\\m_fe_tick\\profile",
+          "generated\\lifted\\battle_ticks\\m_fe_sess\\profile",
           "--max-insns",
           "0",
           "--max-frames",
           "0",
           "--max-seconds",
-          "900",
+          "1800",
           "--stop-file",
-          "generated\\lifted\\battle_ticks\\m_fe_tick\\stop.request",
+          "generated\\lifted\\battle_ticks\\m_fe_sess\\stop.request",
           "--input",
-          "on:TIME TO FIRST FRAME;250:click:32,2115@3840x2160;370:click:1882,1177@3840x2160;1400:close",
+          "on:TIME TO FIRST FRAME;250:move:35,985@3840x2160;290:move:150,964@3840x2160;310:click:220,964@3840x2160;450:click:2034,1182@3840x2160;600:click:1793,1363@3840x2160;on:Imposter quality;300:click:1920,147@3840x2160;350:click:1920,147@3840x2160;440:key:ESCAPE;500:click:22,20@3840x2160;570:click:1920,853@3840x2160;640:click:1882,1036@3840x2160;730:click:1920,1106@3840x2160;1000:click:1920,1456@3840x2160;1100:click:1920,1456@3840x2160;1500:click:32,2115@3840x2160;1600:click:1882,1177@3840x2160;2000:click:32,2115@3840x2160;2100:click:1882,1177@3840x2160;2700:click:32,2115@3840x2160;2800:click:1882,1177@3840x2160;3600:click:32,2115@3840x2160;3700:click:1882,1177@3840x2160;5000:click:32,2115@3840x2160;5100:click:1882,1177@3840x2160",
           "--screenshots",
-          "340:generated\\lifted\\battle_ticks\\m_fe_tick\\shots\\frame_340.bmp;420:generated\\lifted\\battle_ticks\\m_fe_tick\\shots\\frame_420.bmp;600:generated\\lifted\\battle_ticks\\m_fe_tick\\shots\\frame_600.bmp"
+          "2100:generated\\lifted\\battle_ticks\\m_fe_sess\\shots\\frame_2100.bmp;2560:generated\\lifted\\battle_ticks\\m_fe_sess\\shots\\frame_2560.bmp;2800:generated\\lifted\\battle_ticks\\m_fe_sess\\shots\\frame_2800.bmp;3000:generated\\lifted\\battle_ticks\\m_fe_sess\\shots\\frame_3000.bmp;3400:generated\\lifted\\battle_ticks\\m_fe_sess\\shots\\frame_3400.bmp"
         ]
       },
       "recorded": "2026-12-01"
@@ -68,24 +70,22 @@
       "run": [],
       "status": "REACHED",
       "evidence": [
-        "[quit] PostQuitMessage(0) called from 100ed7d4 on thread 23212 at frame 839",
+        "[quit] PostQuitMessage(0) called from 100ed7d4 on thread 21812 at frame 3459",
         "REACHED: entry_point returned 0",
         "REACHED: DLL entry returned 1 for DLL_PROCESS_DETACH (process exit, lpReserved 1)",
         "REACHED: process exit, code 0"
       ],
-      "archive": "20261201-070009-debb76efba",
-      "log_sha256": "5ab5fa4fa5b17a0f46fa17b45cab98f2e79ed6c5ce6681e1adaa3ff89dde9ba9",
-      "log": "generated/lifted/battle_ticks/m_sess2/run.txt",
+      "archive": "20261201-165832-716c6b1847",
+      "log_sha256": "03e06d50dfef5105f203baeb43ce21897aaee732465e1a6bf5317ddcb772692a",
+      "log": "generated/lifted/battle_ticks/m_fe_sess/run.txt",
       "build": {
         "live_exe_sha256": "c60f55492abcb298bbeb723cf596e49d181fb538c803a1c23ebd2b8f7b68abe3",
         "lifted_dll_sha256": "6a1cb2989b1194602183407f5138f15ff466d4b82fcf93a486a68b4272e1493c",
-        "source_commit": "debb76efba067488e000399799b8633239aa081c",
+        "source_commit": "716c6b18476442c59bf2e5eac02aa418e735d1c4",
         "source_changed": false,
-        "mode": "battle",
+        "mode": "front_end",
         "switches": [
-          "constant_random_seed true",
-          "DUMP_TICKLOGS 8000",
-          "game_startup_mode battle script\\py_pydna\\py_battle.xml"
+          "DUMP_TICKLOGS 8000"
         ],
         "arguments": [
           "--image",
@@ -93,19 +93,19 @@
           "--game-dir",
           "Total War Rome II",
           "--profile",
-          "generated\\lifted\\battle_ticks\\m_sess2\\profile",
+          "generated\\lifted\\battle_ticks\\m_fe_sess\\profile",
           "--max-insns",
           "0",
           "--max-frames",
           "0",
           "--max-seconds",
-          "1200",
+          "1800",
           "--stop-file",
-          "generated\\lifted\\battle_ticks\\m_sess2\\stop.request",
+          "generated\\lifted\\battle_ticks\\m_fe_sess\\stop.request",
           "--input",
-          "400:click:1920,147@3840x2160;450:click:1920,147@3840x2160;540:key:ESCAPE;600:click:22,20@3840x2160;670:click:1920,853@3840x2160;740:click:1882,1036@3840x2160;830:click:1920,1106@3840x2160",
+          "on:TIME TO FIRST FRAME;250:move:35,985@3840x2160;290:move:150,964@3840x2160;310:click:220,964@3840x2160;450:click:2034,1182@3840x2160;600:click:1793,1363@3840x2160;on:Imposter quality;300:click:1920,147@3840x2160;350:click:1920,147@3840x2160;440:key:ESCAPE;500:click:22,20@3840x2160;570:click:1920,853@3840x2160;640:click:1882,1036@3840x2160;730:click:1920,1106@3840x2160;1000:click:1920,1456@3840x2160;1100:click:1920,1456@3840x2160;1500:click:32,2115@3840x2160;1600:click:1882,1177@3840x2160;2000:click:32,2115@3840x2160;2100:click:1882,1177@3840x2160;2700:click:32,2115@3840x2160;2800:click:1882,1177@3840x2160;3600:click:32,2115@3840x2160;3700:click:1882,1177@3840x2160;5000:click:32,2115@3840x2160;5100:click:1882,1177@3840x2160",
           "--screenshots",
-          "380:generated\\lifted\\battle_ticks\\m_sess2\\shots\\frame_380.bmp;470:generated\\lifted\\battle_ticks\\m_sess2\\shots\\frame_470.bmp;630:generated\\lifted\\battle_ticks\\m_sess2\\shots\\frame_630.bmp;700:generated\\lifted\\battle_ticks\\m_sess2\\shots\\frame_700.bmp;800:generated\\lifted\\battle_ticks\\m_sess2\\shots\\frame_800.bmp"
+          "2100:generated\\lifted\\battle_ticks\\m_fe_sess\\shots\\frame_2100.bmp;2560:generated\\lifted\\battle_ticks\\m_fe_sess\\shots\\frame_2560.bmp;2800:generated\\lifted\\battle_ticks\\m_fe_sess\\shots\\frame_2800.bmp;3000:generated\\lifted\\battle_ticks\\m_fe_sess\\shots\\frame_3000.bmp;3400:generated\\lifted\\battle_ticks\\m_fe_sess\\shots\\frame_3400.bmp"
         ]
       },
       "recorded": "2026-12-01"
@@ -129,41 +129,43 @@
       "run": [],
       "status": "REACHED",
       "evidence": [
-        "REACHED: guest address 11049c35, first at 203.408 s, thread 3908 (main)",
-        "[quit] PostQuitMessage(0) called from 100ed7d4 on thread 3908 at frame 407",
+        "REACHED: guest address 11049c35, first at 514.990 s, thread 21812 (main)",
+        "[quit] PostQuitMessage(0) called from 100ed7d4 on thread 21812 at frame 3459",
         "REACHED: entry_point returned 0",
         "REACHED: DLL entry returned 1 for DLL_PROCESS_DETACH (process exit, lpReserved 1)",
         "REACHED: process exit, code 0"
       ],
-      "archive": "20261201-034239-11c8c69134",
-      "log_sha256": "ed9ef8e1d655833cbe6aa88893cff45d2f76c6f5cb79ba559835f2e75ce7e930",
-      "log": "generated/lifted/battle_ticks/m_fe_tick/run.txt",
+      "archive": "20261201-165832-716c6b1847",
+      "log_sha256": "03e06d50dfef5105f203baeb43ce21897aaee732465e1a6bf5317ddcb772692a",
+      "log": "generated/lifted/battle_ticks/m_fe_sess/run.txt",
       "build": {
         "live_exe_sha256": "c60f55492abcb298bbeb723cf596e49d181fb538c803a1c23ebd2b8f7b68abe3",
         "lifted_dll_sha256": "6a1cb2989b1194602183407f5138f15ff466d4b82fcf93a486a68b4272e1493c",
-        "source_commit": "11c8c691341fadbd1af17cf0cb6002b1a1c7d053",
+        "source_commit": "716c6b18476442c59bf2e5eac02aa418e735d1c4",
         "source_changed": false,
         "mode": "front_end",
-        "switches": [],
+        "switches": [
+          "DUMP_TICKLOGS 8000"
+        ],
         "arguments": [
           "--image",
           "generated\\lifted\\live\\image.bin",
           "--game-dir",
           "Total War Rome II",
           "--profile",
-          "generated\\lifted\\battle_ticks\\m_fe_tick\\profile",
+          "generated\\lifted\\battle_ticks\\m_fe_sess\\profile",
           "--max-insns",
           "0",
           "--max-frames",
           "0",
           "--max-seconds",
-          "900",
+          "1800",
           "--stop-file",
-          "generated\\lifted\\battle_ticks\\m_fe_tick\\stop.request",
+          "generated\\lifted\\battle_ticks\\m_fe_sess\\stop.request",
           "--input",
-          "on:TIME TO FIRST FRAME;250:click:32,2115@3840x2160;370:click:1882,1177@3840x2160;1400:close",
+          "on:TIME TO FIRST FRAME;250:move:35,985@3840x2160;290:move:150,964@3840x2160;310:click:220,964@3840x2160;450:click:2034,1182@3840x2160;600:click:1793,1363@3840x2160;on:Imposter quality;300:click:1920,147@3840x2160;350:click:1920,147@3840x2160;440:key:ESCAPE;500:click:22,20@3840x2160;570:click:1920,853@3840x2160;640:click:1882,1036@3840x2160;730:click:1920,1106@3840x2160;1000:click:1920,1456@3840x2160;1100:click:1920,1456@3840x2160;1500:click:32,2115@3840x2160;1600:click:1882,1177@3840x2160;2000:click:32,2115@3840x2160;2100:click:1882,1177@3840x2160;2700:click:32,2115@3840x2160;2800:click:1882,1177@3840x2160;3600:click:32,2115@3840x2160;3700:click:1882,1177@3840x2160;5000:click:32,2115@3840x2160;5100:click:1882,1177@3840x2160",
           "--screenshots",
-          "340:generated\\lifted\\battle_ticks\\m_fe_tick\\shots\\frame_340.bmp;420:generated\\lifted\\battle_ticks\\m_fe_tick\\shots\\frame_420.bmp;600:generated\\lifted\\battle_ticks\\m_fe_tick\\shots\\frame_600.bmp"
+          "2100:generated\\lifted\\battle_ticks\\m_fe_sess\\shots\\frame_2100.bmp;2560:generated\\lifted\\battle_ticks\\m_fe_sess\\shots\\frame_2560.bmp;2800:generated\\lifted\\battle_ticks\\m_fe_sess\\shots\\frame_2800.bmp;3000:generated\\lifted\\battle_ticks\\m_fe_sess\\shots\\frame_3000.bmp;3400:generated\\lifted\\battle_ticks\\m_fe_sess\\shots\\frame_3400.bmp"
         ]
       },
       "recorded": "2026-12-01"
@@ -179,21 +181,19 @@
       "run": [],
       "status": "REACHED",
       "evidence": [
-        "REACHED: guest address 1018583f, first at 289.455 s, thread 24004"
+        "REACHED: guest address 1018583f, first at 377.954 s, thread 10600"
       ],
-      "archive": "20261201-070009-debb76efba",
-      "log_sha256": "5ab5fa4fa5b17a0f46fa17b45cab98f2e79ed6c5ce6681e1adaa3ff89dde9ba9",
-      "log": "generated/lifted/battle_ticks/m_sess2/run.txt",
+      "archive": "20261201-165832-716c6b1847",
+      "log_sha256": "03e06d50dfef5105f203baeb43ce21897aaee732465e1a6bf5317ddcb772692a",
+      "log": "generated/lifted/battle_ticks/m_fe_sess/run.txt",
       "build": {
         "live_exe_sha256": "c60f55492abcb298bbeb723cf596e49d181fb538c803a1c23ebd2b8f7b68abe3",
         "lifted_dll_sha256": "6a1cb2989b1194602183407f5138f15ff466d4b82fcf93a486a68b4272e1493c",
-        "source_commit": "debb76efba067488e000399799b8633239aa081c",
+        "source_commit": "716c6b18476442c59bf2e5eac02aa418e735d1c4",
         "source_changed": false,
-        "mode": "battle",
+        "mode": "front_end",
         "switches": [
-          "constant_random_seed true",
-          "DUMP_TICKLOGS 8000",
-          "game_startup_mode battle script\\py_pydna\\py_battle.xml"
+          "DUMP_TICKLOGS 8000"
         ],
         "arguments": [
           "--image",
@@ -201,19 +201,19 @@
           "--game-dir",
           "Total War Rome II",
           "--profile",
-          "generated\\lifted\\battle_ticks\\m_sess2\\profile",
+          "generated\\lifted\\battle_ticks\\m_fe_sess\\profile",
           "--max-insns",
           "0",
           "--max-frames",
           "0",
           "--max-seconds",
-          "1200",
+          "1800",
           "--stop-file",
-          "generated\\lifted\\battle_ticks\\m_sess2\\stop.request",
+          "generated\\lifted\\battle_ticks\\m_fe_sess\\stop.request",
           "--input",
-          "400:click:1920,147@3840x2160;450:click:1920,147@3840x2160;540:key:ESCAPE;600:click:22,20@3840x2160;670:click:1920,853@3840x2160;740:click:1882,1036@3840x2160;830:click:1920,1106@3840x2160",
+          "on:TIME TO FIRST FRAME;250:move:35,985@3840x2160;290:move:150,964@3840x2160;310:click:220,964@3840x2160;450:click:2034,1182@3840x2160;600:click:1793,1363@3840x2160;on:Imposter quality;300:click:1920,147@3840x2160;350:click:1920,147@3840x2160;440:key:ESCAPE;500:click:22,20@3840x2160;570:click:1920,853@3840x2160;640:click:1882,1036@3840x2160;730:click:1920,1106@3840x2160;1000:click:1920,1456@3840x2160;1100:click:1920,1456@3840x2160;1500:click:32,2115@3840x2160;1600:click:1882,1177@3840x2160;2000:click:32,2115@3840x2160;2100:click:1882,1177@3840x2160;2700:click:32,2115@3840x2160;2800:click:1882,1177@3840x2160;3600:click:32,2115@3840x2160;3700:click:1882,1177@3840x2160;5000:click:32,2115@3840x2160;5100:click:1882,1177@3840x2160",
           "--screenshots",
-          "380:generated\\lifted\\battle_ticks\\m_sess2\\shots\\frame_380.bmp;470:generated\\lifted\\battle_ticks\\m_sess2\\shots\\frame_470.bmp;630:generated\\lifted\\battle_ticks\\m_sess2\\shots\\frame_630.bmp;700:generated\\lifted\\battle_ticks\\m_sess2\\shots\\frame_700.bmp;800:generated\\lifted\\battle_ticks\\m_sess2\\shots\\frame_800.bmp"
+          "2100:generated\\lifted\\battle_ticks\\m_fe_sess\\shots\\frame_2100.bmp;2560:generated\\lifted\\battle_ticks\\m_fe_sess\\shots\\frame_2560.bmp;2800:generated\\lifted\\battle_ticks\\m_fe_sess\\shots\\frame_2800.bmp;3000:generated\\lifted\\battle_ticks\\m_fe_sess\\shots\\frame_3000.bmp;3400:generated\\lifted\\battle_ticks\\m_fe_sess\\shots\\frame_3400.bmp"
         ]
       },
       "recorded": "2026-12-01"
@@ -229,21 +229,19 @@
       "run": [],
       "status": "REACHED",
       "evidence": [
-        "REACHED: guest address 102224d8, first at 362.358 s, thread 23212 (main)"
+        "REACHED: guest address 102224d8, first at 445.702 s, thread 21812 (main)"
       ],
-      "archive": "20261201-070009-debb76efba",
-      "log_sha256": "5ab5fa4fa5b17a0f46fa17b45cab98f2e79ed6c5ce6681e1adaa3ff89dde9ba9",
-      "log": "generated/lifted/battle_ticks/m_sess2/run.txt",
+      "archive": "20261201-165832-716c6b1847",
+      "log_sha256": "03e06d50dfef5105f203baeb43ce21897aaee732465e1a6bf5317ddcb772692a",
+      "log": "generated/lifted/battle_ticks/m_fe_sess/run.txt",
       "build": {
         "live_exe_sha256": "c60f55492abcb298bbeb723cf596e49d181fb538c803a1c23ebd2b8f7b68abe3",
         "lifted_dll_sha256": "6a1cb2989b1194602183407f5138f15ff466d4b82fcf93a486a68b4272e1493c",
-        "source_commit": "debb76efba067488e000399799b8633239aa081c",
+        "source_commit": "716c6b18476442c59bf2e5eac02aa418e735d1c4",
         "source_changed": false,
-        "mode": "battle",
+        "mode": "front_end",
         "switches": [
-          "constant_random_seed true",
-          "DUMP_TICKLOGS 8000",
-          "game_startup_mode battle script\\py_pydna\\py_battle.xml"
+          "DUMP_TICKLOGS 8000"
         ],
         "arguments": [
           "--image",
@@ -251,19 +249,19 @@
           "--game-dir",
           "Total War Rome II",
           "--profile",
-          "generated\\lifted\\battle_ticks\\m_sess2\\profile",
+          "generated\\lifted\\battle_ticks\\m_fe_sess\\profile",
           "--max-insns",
           "0",
           "--max-frames",
           "0",
           "--max-seconds",
-          "1200",
+          "1800",
           "--stop-file",
-          "generated\\lifted\\battle_ticks\\m_sess2\\stop.request",
+          "generated\\lifted\\battle_ticks\\m_fe_sess\\stop.request",
           "--input",
-          "400:click:1920,147@3840x2160;450:click:1920,147@3840x2160;540:key:ESCAPE;600:click:22,20@3840x2160;670:click:1920,853@3840x2160;740:click:1882,1036@3840x2160;830:click:1920,1106@3840x2160",
+          "on:TIME TO FIRST FRAME;250:move:35,985@3840x2160;290:move:150,964@3840x2160;310:click:220,964@3840x2160;450:click:2034,1182@3840x2160;600:click:1793,1363@3840x2160;on:Imposter quality;300:click:1920,147@3840x2160;350:click:1920,147@3840x2160;440:key:ESCAPE;500:click:22,20@3840x2160;570:click:1920,853@3840x2160;640:click:1882,1036@3840x2160;730:click:1920,1106@3840x2160;1000:click:1920,1456@3840x2160;1100:click:1920,1456@3840x2160;1500:click:32,2115@3840x2160;1600:click:1882,1177@3840x2160;2000:click:32,2115@3840x2160;2100:click:1882,1177@3840x2160;2700:click:32,2115@3840x2160;2800:click:1882,1177@3840x2160;3600:click:32,2115@3840x2160;3700:click:1882,1177@3840x2160;5000:click:32,2115@3840x2160;5100:click:1882,1177@3840x2160",
           "--screenshots",
-          "380:generated\\lifted\\battle_ticks\\m_sess2\\shots\\frame_380.bmp;470:generated\\lifted\\battle_ticks\\m_sess2\\shots\\frame_470.bmp;630:generated\\lifted\\battle_ticks\\m_sess2\\shots\\frame_630.bmp;700:generated\\lifted\\battle_ticks\\m_sess2\\shots\\frame_700.bmp;800:generated\\lifted\\battle_ticks\\m_sess2\\shots\\frame_800.bmp"
+          "2100:generated\\lifted\\battle_ticks\\m_fe_sess\\shots\\frame_2100.bmp;2560:generated\\lifted\\battle_ticks\\m_fe_sess\\shots\\frame_2560.bmp;2800:generated\\lifted\\battle_ticks\\m_fe_sess\\shots\\frame_2800.bmp;3000:generated\\lifted\\battle_ticks\\m_fe_sess\\shots\\frame_3000.bmp;3400:generated\\lifted\\battle_ticks\\m_fe_sess\\shots\\frame_3400.bmp"
         ]
       },
       "recorded": "2026-12-01"

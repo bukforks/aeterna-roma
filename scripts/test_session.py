@@ -176,6 +176,27 @@ class KeptRunTests(unittest.TestCase):
         self.assertEqual([name for name, line in found if line is None], [])
         self.assertEqual(problems, [])
 
+    @kept("m_fe_battle")
+    def test_m_fe_battle_ends_on_the_results_screen(self) -> None:
+        """m_fe_battle (2026-12-01, e19ebcb): front end into the Pydna battle and through it; Continue not clicked, the
+        results screen up until the stop file at 1075 s."""
+        text, run = session.read_run(RUNS / "m_fe_battle")
+        found, problems = session.check(text, run, session.ROUTES["frontend_pydna"])
+        self.assertEqual([name for name, line in found if line is None][:1], ["results dismissed"])
+        self.assertEqual([name for name, line in found if line is not None], ["front end", "conflict", "quit dialog", "battle over"])
+        self.assertEqual(problems, [])
+
+    @kept("m_fe_sess")
+    def test_m_fe_sess_is_the_whole_session(self) -> None:
+        """m_fe_sess (2026-12-01, 716c6b1, session.py run --route frontend_pydna): front end, battle, results, front
+        end, quit; the front end's Quit at 515.0 s, DestroyWindow at frame 3459."""
+        text, run = session.read_run(RUNS / "m_fe_sess")
+        found, problems = session.check(text, run, session.ROUTES["frontend_pydna"])
+        self.assertEqual([name for name, line in found if line is None], [])
+        self.assertEqual(problems, [])
+        self.assertEqual((run["mode"], run["source_commit"][:7], run["source_changed"]), ("front_end", "716c6b1", False))
+        self.assertEqual(found[5], ("front end again: its Quit", "REACHED: guest address 11049c35, first at 514.990 s, thread 21812 (main)"))
+
     @kept("m_concede5")
     def test_m_concede5_ends_at_the_defeat_panel(self) -> None:
         """m_concede5 (2026-12-01, aea18d0): no End Battle click; stopped at --max-frames 2000 with the panel up."""

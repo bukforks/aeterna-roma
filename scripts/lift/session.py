@@ -23,9 +23,13 @@ frontend_pydna (the default): the whole session. The front end comes up (Fronten
 Battles > Historical Battle > Pydna > Start Battle; the battle as in pydna_concede, its frames counted from the
 game's "Imposter quality" line, which the battle's loading logs and the front end does not (m_fe_battle; m_fe_hist and
 m_fe_tick have none); End Battle on the defeat panel brings up the results screen, whose Continue goes back to the
-front end; its exit icon and the tick of its quit dialog end the game. The front end's Quit taken after the battle
-(probe 0x11049c35: 0x11049b70 goes on to build the front end's quit dialog; the battle's concede dialog is built by
-0x11211180, m_sess2: 11049c35=0) is the marker of the front end again.
+front end; its exit icon and the tick of its quit dialog end the game. Continue taken on the results screen is the
+LoadingScreenDismissed event (probe 0x110c986c, at the click in m_fe_sess; no other run on disk has it, m_fe_battle
+not clicking Continue), and the front end's Quit taken after the battle (probe 0x11049c35: 0x11049b70 goes on to build
+the front end's quit dialog; the battle's concede dialog is built by 0x11211180, m_sess2: 11049c35=0) is the marker of
+the front end again. m_fe_sess (716c6b1): session: whole in 522 s, the front end at 137.6 s, the battle's loading line
+at frame 1854, conflict 378.0 s, Complete 445.7 s (phases 7, C, D at ticks 279, 649, 740), Continue at frame 2858,
+the Historical Battles screen again by frame 3000, the front end's Quit at 515.0 s, DestroyWindow at frame 3459.
 
 pydna_concede (battle start-up mode, no front end): the Pydna battle, Start Battle, the opening cinematic skipped, the
 Game Menu from the HUD, Concede Defeat and its tick (phases C then D, Complete, in the sync log), End Battle on the
@@ -141,18 +145,21 @@ ROUTES: dict[str, Route] = {
             *CONCEDE,
             Step("continue", (f"1000:click:1920,1456{CLIENT}", f"1100:click:1920,1456{CLIENT}"),
                  "Continue on the results screen that End Battle brings up (m_fe_battle frame_3500; up from about 120 "
-                 "frames after End Battle, which leaves it up when not clicked); twice against a lost click"),
+                 "frames after End Battle, which leaves it up when not clicked); twice against a lost click (m_fe_sess "
+                 "took the first, at frame 2858, and showed the Historical Battles screen at frame_3000)"),
             Step("front end's quit", tuple(e for f in (1500, 2000, 2700, 3600, 5000) for e in (
                 f"{f}:click:32,2115{CLIENT}", f"{f + 100}:click:1882,1177{CLIENT}")),
                  "the front end's exit icon at the bottom left and its quit dialog's tick (m_fe_exit, m_fe_tick: the "
-                 "game quits); in pairs at several frames, since how long the front end takes to come back is not "
-                 "established; the icon does nothing on the results screen (m_fe_battle)"),
+                 "game quits; m_fe_sess frame_3400: the dialog over the Historical Battles screen); in pairs at several "
+                 "frames, since how long the front end takes to come back may vary (m_fe_sess: the first pair, frames "
+                 "3358 and 3458, ended the game); the icon does nothing on the results screen (m_fe_battle)"),
         ),
         markers=(
             Marker("front end", probe(0x11056DBA)),
             Marker("conflict", probe(0x1018583F)),
             Marker("quit dialog", probe(0x11211180)),
             Marker("battle over", probe(0x102224D8, 0x10222516)),
+            Marker("results dismissed", probe(0x110C986C)),
             Marker("front end again: its Quit", probe(0x11049C35)),
             DESTROY,
             *QUIT_MARKERS,
