@@ -9,8 +9,11 @@
     python scripts/lift/watch_game.py selftest     the whole flow on a stand-in program
 
     --exe live.exe      any verb: another program than Rome2.exe (live.exe is the lifted runner)
+    --out DIR           any verb: the folder of traces and records instead of generated/lifted/d3d_watch/ (a canonical
+                        records folder that every checkout's comparisons can name with --records)
 
-All of it needs an elevated prompt. Standard library only.
+All of it needs an elevated prompt. Standard library only. The monitor also writes <role>_provenance.json beside the
+records: which image, of which build, it saw run (scripts/lift/provenance.py).
 
 WHAT IT DOES TO THE WATCHED PROGRAM. It watches from outside: dxgi.dll and d3d11.dll report what they are
 asked to do to Windows' own event tracing whenever a trace session asks, and `arm` opens such a session, scoped by
@@ -135,6 +138,7 @@ import traceback
 from pathlib import Path
 
 import etw_scope as etw
+import provenance
 import toolchain
 import watch_d3d
 
@@ -151,17 +155,18 @@ LOG: Path | None = None  # the monitor's log
 class Watch:
     """The names that go with one watched executable."""
 
-    def __init__(self, exe: str, selftest: bool = False):
+    def __init__(self, exe: str, selftest: bool = False, out: Path | None = None):
         stem = exe[:-4].lower()
         self.exe = exe
         self.role = ROLES.get(exe.lower(), stem)
-        self.out = watch_d3d.OUT.with_name("d3d_watch_selftest") if selftest else watch_d3d.OUT
+        self.out = watch_d3d.OUT.with_name("d3d_watch_selftest") if selftest else (out or watch_d3d.OUT)
         self.prefix = "aeterna_selftest_" if selftest else "aeterna_watch_"
         self.session = self.prefix + stem
         self.files_session = self.session + "_files"
         self.monitor = f"Global\\{self.session}_monitor"  # a mutex: one monitor for each watched name
         self.task = "aeterna_game_watch" + ("_selftest" if selftest else "")
-        self.options = (["--exe", exe] if exe.lower() != "rome2.exe" else []) + (["--selftest"] if selftest else [])
+        self.options = ((["--exe", exe] if exe.lower() != "rome2.exe" else []) + (["--selftest"] if selftest else [])
+                        + (["--out", str(out)] if out and not selftest else []))
 
     def command(self, verb: str) -> str:
         return " ".join(["python scripts/lift/watch_game.py", verb, *self.options])
@@ -447,11 +452,20 @@ def write_files(w: Watch, raw: Path, folders: dict[int, str]) -> None:
         "the raw trace and its decoded form are deleted")
 
 
-def watch_run(w: Watch, files_seconds: int) -> tuple[dict[int, int], dict[int, str], Path | None]:
+def write_provenance(w: Watch, seen: dict) -> None:
+    """<role>_provenance.json (scripts/lift/provenance.py) for the Direct3D record and the list of files just written:
+    the images of the processes the monitor saw alive, with their hashes. A run it did not see names none."""
+    paths = provenance.write(w.out, w.role, "provenance", provenance.processes_of({pid: s for pid, s in seen.items() if s}), ["d3d", "files"],
+                             watcher="scripts/lift/watch_game.py wait")
+    say(f"{paths[0]}: the build of the {len(seen)} process(es) seen; the copy that stays: {paths[1].name}")
+
+
+def watch_run(w: Watch, files_seconds: int, seen: dict | None = None) -> tuple[dict[int, int], dict[int, str], Path | None]:
     """One run of the program: waits for a process named w.exe, then until every such process has ended and none has
     appeared for QUIET seconds. Returns the processes' bitness and folders by process id, and the raw trace of file
     opens when one was recorded. While it waits for the first process it arms again if the session is gone, and takes
-    events in the trace for a run it did not see: one over between two looks, or made before this monitor waited."""
+    events in the trace for a run it did not see: one over between two looks, or made before this monitor waited.
+    seen: filled with pid -> (image path with its drive letter, bitness, start time) for the provenance."""
     handles: dict[int, int] = {}
     ended: list[int] = []  # the handles of processes that have ended, kept while file opens are recorded
     bits: dict[int, int] = {}
@@ -465,6 +479,9 @@ def watch_run(w: Watch, files_seconds: int) -> tuple[dict[int, int], dict[int, s
                 if handle:
                     handles[pid], bits[pid], folders[pid] = handle, etw.process_bits(handle), os.path.dirname(etw.image_path(handle))
                     say(f"pid {pid} of {w.exe} is running, {bits[pid]}-bit")
+                    if seen is not None:
+                        seen[pid] = guarded(lambda h: (provenance.dos_path(etw.image_path(h), etw.drive_devices()), bits[pid],
+                                                       time.time() - etw.process_age(h)), handle)
                     if files_seconds and raw is None:
                         raw = guarded(start_files, w, handle, pid)
                         files_end = time.monotonic() + files_seconds if raw else 0.0
@@ -514,12 +531,14 @@ def monitor(w: Watch, files_seconds: int) -> int:
                 # What a monitor that was ended, or the run before this one when it failed, has left of every program's file opens.
                 # Guarded: a decoded form that a tracerpt without its monitor was still writing could not be deleted, which ended the next monitor.
                 guarded(drop_files, w)
-                bits, folders, raw = watch_run(w, files_seconds)
+                seen: dict = {}
+                bits, folders, raw = watch_run(w, files_seconds, seen)
                 try:
                     collect(w, known=bits)
                 finally:  # also when the Direct3D record fails: the raw trace of file opens must not stay
                     if raw:
                         guarded(write_files, w, raw, folders)
+                    guarded(write_provenance, w, seen)
             except (Exception, SystemExit):
                 say("this run was not collected; carrying on:\n" + traceback.format_exc())
                 time.sleep(QUIET)  # a failure that repeats must not spin
@@ -781,12 +800,13 @@ def main(argv=None) -> int:
     ap.add_argument("--no-rearm", action="store_true", help="collect: leave the session closed afterwards")
     ap.add_argument("--files-seconds", type=int, default=600, help="wait, install: how long a run's file opens are recorded (0: not at all)")
     ap.add_argument("--selftest", action="store_true", help="the selftest's session names, folder and task name instead of the real ones")
+    ap.add_argument("--out", type=Path, help="the folder of the traces and records (default generated/lifted/d3d_watch of this checkout)")
     args = ap.parse_args(argv)
     if args.verb == "selftest":
         return selftest()
     if not re.fullmatch(r'[^\\/:*?"<>|;]+\.exe', args.exe, re.I):
         ap.error("--exe is a file name ending in .exe, with no folder and no wildcard: Windows accepts a name that matches nothing and records nothing")
-    w = Watch(args.exe, args.selftest)
+    w = Watch(args.exe, args.selftest, args.out.resolve() if args.out else None)
     verbs = {"arm": lambda: arm_verb(w), "status": lambda: status(w), "collect": lambda: collect(w, args.pid, not args.no_rearm),
              "disarm": lambda: disarm(w), "wait": lambda: monitor(w, args.files_seconds), "install": lambda: install(w, args.files_seconds),
              "uninstall": lambda: uninstall(w)}

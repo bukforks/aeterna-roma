@@ -3,15 +3,23 @@ windows, the messages it sends to OutputDebugString (where empire.retail.dll wri
 copy of the mods.log.txt the game writes.
 
     python scripts/lift/watch_rungs.py watch --windows --log    start this first, then the game: it records until the game has ended
-    python scripts/lift/watch_rungs.py vfs-log                  after the game has run: copies the mods.log.txt it wrote
+    python scripts/lift/watch_rungs.py vfs-log                  after the game has run: copies the mods.log.txt and gfx.log.txt it wrote
     python scripts/lift/watch_rungs.py selftest                 the whole flow on a stand-in program
 
     --exe live.exe   another program than Rome2.exe (live.exe is the lifted runner)
     --windows        record the program's top-level windows
     --log            record its OutputDebugString messages (at least one of the two)
     --seconds N      stop after N seconds, the program running or not (default: when it has ended)
+    --records DIR    the folder the records go to (default generated/lifted/d3d_watch/)
     --profile DIR    vfs-log: the folder that stands for the application data (default %APPDATA%; for live.exe
                      generated/lifted/live/profile, the --profile build_live.py runs it with)
+    --game-folder N  vfs-log: the game's folder under The Creative Assembly (default Rome2; Rome2_autotest for a run
+                     with -sptest, scripts/lift/run_original.py)
+    --image EXE      vfs-log: the program that wrote the files, named with its hashes in the provenance
+
+Beside the records each verb writes a provenance (scripts/lift/provenance.py): <role>_rungs_provenance.json (watch:
+the images of the processes it saw) and <role>_profile_provenance.json (vfs-log: the folder, the files' times and
+--image). A record of the original without one, or of another build than the pinned 2023 one, is not compared.
 
 No elevated prompt is needed. Standard library only. This is run by hand, for one launch, and ends with it:
 scripts/lift/watch_game.py's monitor does not start it and is not changed by it. The files the program opens, which
@@ -32,6 +40,8 @@ which no later run overwrites. <role> is "original" for Rome2.exe and "lifted" f
                       Assembly\\Rome2\\logs\\ while its VFS looks at the packs (compare_rungs.py says where in the DLL),
                       read after the run and nothing else done: the file is the game's own, in the user's folder, not
                       in the game's.
+  <role>_gfx.log.txt  (vfs-log) a copy of the gfx.log.txt the game writes to the same folder: its own account of the
+                      adapter it found and the settings it chose (compare_rungs.py, gfx).
 
 WHERE THE GAME'S LOG GOES. In empire.retail.dll each line of the game's log (the "PRE_DB_APP_INIT: Done Finished VFS
 load_release" and "TIME TO FIRST FRAME" lines among them) goes through 0x10103450, which makes a wide copy
@@ -98,6 +108,7 @@ from pathlib import Path
 
 import compare_rungs
 import etw_scope as etw
+import provenance
 import watch_d3d
 
 ROLES = {"rome2.exe": "original", "live.exe": "lifted"}  # as in watch_game.py
@@ -260,6 +271,7 @@ class Program:
         self.exe, self.pids = exe, pids
         self.handles: dict[int, int] = {}
         self.ended: set[int] = set()
+        self.images: dict[int, tuple[str, int | None, float | None]] = {}  # for the provenance: path, bitness, start
         self.lock = threading.Lock()
 
     def has(self, pid: int) -> bool:
@@ -273,6 +285,11 @@ class Program:
                       else etw.kernel32.OpenProcess(etw.SYNCHRONIZE | etw.PROCESS_QUERY_LIMITED_INFORMATION, False, pid))
             if handle:
                 self.handles[pid] = handle
+                try:
+                    self.images[pid] = (provenance.dos_path(etw.image_path(handle), etw.drive_devices()), etw.process_bits(handle),
+                                        time.time() - etw.process_age(handle))
+                except OSError:
+                    self.images[pid] = (provenance.dos_path(etw.image_path(handle), etw.drive_devices()), None, None)
             return bool(handle)
 
     def poll(self) -> None:
@@ -339,16 +356,20 @@ class Windows:
                 self.last[hwnd] = (number, state)
 
 
-def watch(program: Program, windows: bool, log: bool, seconds: float = 0.0, quiet: float = QUIET) -> tuple[list[str], list[str], int]:
+def watch(program: Program, windows: bool, log: bool, seconds: float = 0.0, quiet: float = QUIET, on_message=None,
+          stop: threading.Event | None = None) -> tuple[list[str], list[str], int]:
     """Records until the program has run and ended and none of it has been there for `quiet` seconds, or `seconds`
-    have passed (0: no limit), or Ctrl+C. Returns the window lines, the messages (each a line of the log record) and
-    how many messages of other programs were dropped."""
+    have passed (0: no limit), or `stop` is set, or Ctrl+C. Returns the window lines, the messages (each a line of the
+    log record) and how many messages of other programs were dropped. on_message(text) is called on the listener's
+    thread for each of the program's messages (scripts/lift/run_original.py waits for the menu line so)."""
     messages: list[str] = []
     dropped = [0]
 
     def keep(pid: int, text: str) -> None:
         if program.has(pid):
             messages.append(compare_rungs.escape(text))
+            if on_message:
+                on_message(text)
         else:
             dropped[0] += 1
 
@@ -372,7 +393,7 @@ def watch(program: Program, windows: bool, log: bool, seconds: float = 0.0, quie
                 last_alive, seen = now, True
             if windows and (alive or record.last):
                 record.look(alive)
-            if (seen and not alive and now - last_alive >= quiet) or (seconds and now - start >= seconds):
+            if (seen and not alive and now - last_alive >= quiet) or (seconds and now - start >= seconds) or (stop and stop.is_set()):
                 break
             time.sleep(WINDOW_POLL if windows and alive else POLL)
     except KeyboardInterrupt:
@@ -399,6 +420,15 @@ def write(folder: Path, role: str, kinds: dict[str, list[str]]) -> list[Path]:
     return written
 
 
+def write_watched(folder: Path, exe: str, program: Program, kinds: dict[str, list[str]]) -> list[Path]:
+    """The records of a watch and their provenance (<role>_rungs_provenance.json): the images of the processes seen."""
+    role = ROLES.get(exe.lower(), exe[:-4].lower())
+    written = write(folder, role, kinds)
+    written += provenance.write(folder, role, "rungs_provenance", provenance.processes_of(program.images), list(kinds),
+                                watcher="scripts/lift/watch_rungs.py watch")[:1]
+    return written
+
+
 def watch_verb(exe: str, windows: bool, log: bool, seconds: float, folder: Path = watch_d3d.OUT) -> int:
     program = Program(exe)
     try:
@@ -415,30 +445,47 @@ def watch_verb(exe: str, windows: bool, log: bool, seconds: float, folder: Path 
         say(f"no process named {exe} was seen: nothing written")
         return 1
     kinds = {kind: got for kind, got, on in (("windows", lines, windows), ("log", messages, log)) if on}
-    for path in write(folder, ROLES.get(exe.lower(), exe[:-4].lower()), kinds):
-        say(f"{path}: {len(kinds[path.stem.rsplit('_', 1)[1]]):,} lines")
+    for path in write_watched(folder, exe, program, kinds):
+        say(f"{path}: " + (f"{len(kinds[path.stem.rsplit('_', 1)[1]]):,} lines" if path.suffix == ".txt" else "the build of the processes seen"))
     say(f"pid {', '.join(map(str, seen))}" + (f"; OutputDebugString messages of other programs dropped: {dropped:,}" if log else ""))
     return 0
 
 
-def vfs_log(exe: str, profile: Path | None, folder: Path = watch_d3d.OUT) -> int:
-    """Copies the mods.log.txt the game wrote last (scripts/lift/compare_rungs.py, vfs) to <role>_mods.log.txt."""
+PROFILE_LOGS = ("mods.log", "gfx.log")  # the game's own logs vfs-log copies: <profile>\The Creative Assembly\<folder>\logs\<kind>.txt
+
+
+def vfs_log(exe: str, profile: Path | None, folder: Path = watch_d3d.OUT, game_folder: str = "Rome2", image: Path | None = None) -> int:
+    """Copies the mods.log.txt and gfx.log.txt the game wrote last (scripts/lift/compare_rungs.py, vfs and gfx) to
+    <role>_mods.log.txt and <role>_gfx.log.txt, and writes <role>_profile_provenance.json: the folder, each file's time,
+    and the image named by `image` (this tool cannot see which program wrote the files; without it the provenance names
+    none, and the original's copies are not compared)."""
     base = profile or (Path(os.environ["APPDATA"]) if exe.lower() == "rome2.exe" else LIVE_PROFILE)
-    source = base / "The Creative Assembly" / "Rome2" / "logs" / "mods.log.txt"
+    logs = base / "The Creative Assembly" / game_folder / "logs"
     running = etw.find_processes(exe)
     if running and exe.lower() == "rome2.exe":
-        say(f"{exe} is running (pid {', '.join(map(str, running))}): its mods.log.txt may not be whole yet; copy it once the program has ended")
+        say(f"{exe} is running (pid {', '.join(map(str, running))}): its logs may not be whole yet; copy them once the program has ended")
         return 1
     if running:  # live.exe runs are many at a time here, each with its own --profile
         say(f"warning: {exe} is running (pid {', '.join(map(str, running))}): if one of them writes to {base}, the copy may not be whole")
-    if not source.is_file():
-        say(f"{source}: no such file")
+    kinds, times = {}, {}
+    for kind in PROFILE_LOGS:
+        source = logs / f"{kind}.txt"
+        if not source.is_file():
+            say(f"{source}: no such file")
+            continue
+        kinds[kind] = source.read_text(encoding="utf-8", errors="replace").splitlines()
+        times[kind] = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(source.stat().st_mtime))
+    if not kinds:
         return 1
-    lines = source.read_text(encoding="utf-8", errors="replace").splitlines()
-    written = write(folder, ROLES.get(exe.lower(), exe[:-4].lower()), {"mods.log": lines})
-    say(f"{source}, written {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(source.stat().st_mtime))}: {len(lines):,} lines to {written[0]}\n"
-        "It is the file of the last run of a program that writes it there: the game rewrites it at every start.")
-    return 0
+    role = ROLES.get(exe.lower(), exe[:-4].lower())
+    written = write(folder, role, kinds)
+    for path, kind in zip(written, kinds):
+        say(f"{logs / (kind + '.txt')}, written {times[kind]}: {len(kinds[kind]):,} lines to {path}")
+    processes = [provenance.describe_image(image)] if image else []
+    say(f"{provenance.write(folder, role, 'profile_provenance', processes, list(kinds), watcher='scripts/lift/watch_rungs.py vfs-log', profile=str(logs), file_times=times)[0]}"
+        + (f": the files' writer named as {image}" if image else ": no --image, so no writer is named"))
+    say("They are the files of the last run of a program that writes them there: the game rewrites them at every start.")
+    return 0 if len(kinds) == len(PROFILE_LOGS) else 1
 
 
 # The stand-in: commands on stdin, one per line. "burst <tag> <n>": n OutputDebugStringW calls, then a line on stdout with
@@ -583,14 +630,18 @@ def main(argv=None) -> int:
     ap.add_argument("--seconds", type=float, default=0.0, help="stop after this many seconds (default: when the program has ended)")
     ap.add_argument("--profile", type=Path, help="vfs-log: the folder standing for the application data (default: %%APPDATA%% for Rome2.exe, "
                                                  "generated/lifted/live/profile for live.exe)")
+    ap.add_argument("--game-folder", default="Rome2", help="vfs-log: the game's folder under The Creative Assembly (Rome2_autotest for a run "
+                                                           "with -sptest)")
+    ap.add_argument("--image", type=Path, help="vfs-log: the program that wrote the files, named in the provenance (its hashes)")
+    ap.add_argument("--records", type=Path, default=watch_d3d.OUT, help="the folder the records go to (default generated/lifted/d3d_watch)")
     args = ap.parse_args(argv)
     if args.verb == "selftest":
         return selftest()
     if args.verb == "vfs-log":
-        return vfs_log(args.exe, args.profile)
+        return vfs_log(args.exe, args.profile, args.records, args.game_folder, args.image)
     if not (args.windows or args.log):
         ap.error("watch needs --windows, --log or both")
-    return watch_verb(args.exe, args.windows, args.log, args.seconds)
+    return watch_verb(args.exe, args.windows, args.log, args.seconds, args.records)
 
 
 if __name__ == "__main__":

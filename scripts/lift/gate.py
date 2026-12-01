@@ -3,6 +3,8 @@
     python scripts/lift/gate.py            every step
     python scripts/lift/gate.py --quick    the steps that need neither the game nor the built tier (what CI runs)
     python scripts/lift/gate.py --record   also write the ladder the run gives (port/lifted_live/milestones.json, README)
+    python scripts/lift/gate.py --records <dir>   compare the run's rungs by the watched records in <dir>
+                                           (default generated/lifted/d3d_watch; docs/lifted_tier.md names the shared folder)
 
 Steps, cheapest first; a failed step does not keep the later ones from running, and the exit code is 1 when any
 failed:
@@ -147,16 +149,16 @@ def step_startup() -> tuple[bool, str]:
     return ok, text + note
 
 
-def step_run(record: bool) -> tuple[bool, str]:
+def step_run(record: bool, records: Path = milestones.RECORDS) -> tuple[bool, str]:
     with live_lock.acquire("gate.py run"):
         _, text = command(str(LIFT / "build_live.py"), "--run")  # ends at a STOP: see the module text
     before = json.loads(milestones.LADDER.read_text(encoding="utf-8"))
-    after = milestones.build(ROOT)
+    after = milestones.build(ROOT, records)
     lost = [f"{b['title']} ({'compared' if b['compared'] and not a['compared'] else 'reached'} before)"
             for b, a in zip(before["rungs"], after["rungs"]) if (b["reached"] and not a["reached"]) or (b["compared"] and not a["compared"])]
     gained = [a["title"] for b, a in zip(before["rungs"], after["rungs"]) if a["reached"] and not b["reached"]]
     if record and not lost:
-        milestones.main([])
+        milestones.main(["--records", str(records)])
     report = [f"stopped at: {after['run']['stopped_at']}", f"reached: {', '.join(r['title'] for r in after['rungs'] if r['reached']) or 'nothing'}"]
     report += [f"new: {', '.join(gained)}" + ("" if record else " (not recorded: run with --record)")] if gained else []
     report += [f"LOST: {', '.join(lost)}"] if lost else []
@@ -167,6 +169,8 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--quick", action="store_true", help="only the steps that need neither the game nor the built tier")
     ap.add_argument("--record", action="store_true", help="write the milestone ladder the run gives")
+    ap.add_argument("--records", type=Path, default=milestones.RECORDS,
+                    help="folder of the watched records the run's rungs are compared by (milestones.py --records)")
     args = ap.parse_args(argv)
     built = IMAGE_PATH.exists() and (GENERATED / "live" / "core").exists()
     why = "--quick" if args.quick else "" if built else "no game image or no built tier in this checkout"
@@ -175,7 +179,7 @@ def main(argv=None) -> int:
              ("fast-rt", step_fast_rt, no_header), ("native", lambda: step_native(bool(why)), ""), ("sync", step_sync, ""),
              ("audio", step_audio, ""),
              ("openssl", step_openssl, "--quick" if args.quick else "" if IMAGE_PATH.exists() else "no game image in this checkout"),
-             ("start-up", step_startup, why), ("run", lambda: step_run(args.record), why)]
+             ("start-up", step_startup, why), ("run", lambda: step_run(args.record, args.records.resolve()), why)]
     failed = []
     for name, fn, skip in steps:
         if skip:

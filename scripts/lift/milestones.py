@@ -22,6 +22,12 @@ seen (<role>_windows.txt of watch_rungs.py) and the game's log through its first
 watch_rungs.py, against the lifted run's own log). entry_point is checked from inside by compare_orig.py --entry's
 record of both runs to the call of the game's main function (port/lifted_live/verify_entry.json).
 
+The adapter enumeration and device rungs also need the game's own gfx.log.txt (<role>_gfx.log.txt, copied by
+watch_rungs.py vfs-log) to be the same on both sides: the adapter the game found and the settings it chose
+(compare_rungs.gfx_check). Every watched record is compared only when its provenance says it is of the pinned 2023
+build (the original's) or of <checkout>/generated/lifted/live's live.exe and lifted.dll (the lifted run's):
+scripts/lift/provenance.py.
+
 The ladder is port/lifted_live/milestones.json and one row of the README status table. It is an axis of its
 own: nothing it says moves another row. scripts/test_live_milestones.py holds the row to the file.
 
@@ -56,6 +62,7 @@ from pathlib import Path
 import compare_d3d
 import compare_rungs
 import live_probes
+import provenance
 
 ROOT = Path(__file__).resolve().parents[2]
 BATTLE_CONFLICT = 0x1018583F  # the battle rung's probe (module text); port/lifted_live/probes.tsv lists it
@@ -161,14 +168,18 @@ def part(lines: list[str], marker: str, through: bool) -> list[str] | None:
     return None
 
 
-def d3d_check(records: Path, marker: str, through: bool) -> tuple[bool, str]:
+def d3d_check(records: Path, marker: str, through: bool, live: Path | None = None) -> tuple[bool, str]:
     """A Direct3D rung's comparison: its part of the lifted run's watched record against the same part of the original's.
     The part is cut in the order of the file and compared thread by thread, so a line another thread writes before the
-    marker in one run and after it in the other counts as a difference."""
+    marker in one run and after it in the other counts as a difference. live: the build the lifted record must be of
+    (provenance.py); None does not check the lifted side's."""
     paths = [(records / f"{name}.txt", f"{who} ({name}.txt)") for name, who in WATCHED]
     missing = [whose for path, whose in paths if not path.is_file()]
     if missing:
         return False, f"not compared: no watched record of {' or of '.join(missing)}; to record one: {WATCH}"
+    refused = provenance.refusal(records, "d3d", live)
+    if refused:
+        return False, refused
     parts = [part(path.read_text(encoding="utf-8", errors="replace").splitlines(), marker, through) for path, _ in paths]
     unmarked = [whose for (_, whose), lines in zip(paths, parts) if lines is None]
     if unmarked:
@@ -181,16 +192,18 @@ def d3d_check(records: Path, marker: str, through: bool) -> tuple[bool, str]:
     text = (f"compare_d3d.py on the watched records {'through' if through else 'before'} the first \"{marker}\" line: "
             f"{len(lifted):,} lines of the lifted run against the original's {len(original):,}, ")
     different = compare_d3d.differences(compare_d3d.by_thread(original), compare_d3d.by_thread(lifted))
+    note = provenance.layer_note(records, "d3d")
     if not different:
-        return True, text + "every thread's the same"
+        return True, text + "every thread's the same" + note
     thread, at, x, y = different[0]
     call = lambda calls: calls[at] if at < len(calls) else "(no more calls)"  # noqa: E731
     return False, text + (f"threads that differ: {len(different)}; thread {thread} is the same for {at:,} calls, "
-                          f"then original: {call(x)} | lifted: {call(y)}")
+                          f"then original: {call(x)} | lifted: {call(y)}") + note
 
 
 def build(root: Path, records: Path = RECORDS) -> dict:
-    log_path = root / "generated" / "lifted" / "live" / "last_run.txt"
+    live = root / "generated" / "lifted" / "live"  # the build the lifted records must be of
+    log_path = live / "last_run.txt"
     log = log_path.read_text(encoding="utf-8", errors="replace")
     calls: dict[str, int] = {}
     for listing in re.findall(r"^imports called: (.*)$", log, re.M):
@@ -209,9 +222,12 @@ def build(root: Path, records: Path = RECORDS) -> dict:
         elif check == "entry_point":
             passed, comparison = entry_check(root)
         elif check in compare_rungs.CHECKS:
-            passed, comparison = compare_rungs.CHECKS[check](records, log)
+            passed, comparison = compare_rungs.CHECKS[check](records, log, live)
         elif check:
-            passed, comparison = d3d_check(records, *check)
+            passed, comparison = d3d_check(records, *check, live)
+            if passed and check in (BEFORE_DEVICE, THROUGH_DEVICE):  # the game's own account of the adapter it found
+                passed, said = compare_rungs.gfx_check(records, log, live)
+                comparison += f"; {said}"
         if passed and not reached:
             comparison += "; not counted: the last run does not reach this rung"
         rungs.append({"id": key, "title": title, "means": meaning,

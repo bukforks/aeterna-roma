@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT / "scripts" / "lift"))
 import compare_rungs  # noqa: E402
 import live_probes  # noqa: E402
 import milestones  # noqa: E402
+import provenance  # noqa: E402
 
 # A run log that shows every rung with a rule. The runner's lines are cut short; the game's lines (VFS, the first-frame
 # banner, whose text begins with newlines, and a checksum heading) are copied from a real generated/lifted/live/last_run.txt.
@@ -50,6 +51,20 @@ BUFFER_2, BUFFER_3 = (
 ADAPTER = "1 create Adapter(pIDXGIAdapter=* pIDXGIFactory=* KMTAdapterHandle=h ThunkDLLHandle=* SharedResources=true)"
 TO_DEVICE = [FACTORY, ADAPTER, DEVICE, CONTEXT]
 D3D_RUNGS = ("adapters", "device", "present")
+# Lines of the gfx.log.txt the pinned 2023 build wrote in a -sptest run on 2026-11-30 (scripts/lift/run_original.py).
+GFX = ['device_description = "NVIDIA GeForce RTX 4090"', "vendor_id = 0x10de", "final_quality = 0", "sixty_four_bit_OS = tRUE"]
+
+
+def vouched(records: Path, live: Path, original: dict | None = None) -> None:
+    """Provenances that vouch for every record now in the folder: the original's as of the pinned 2023 build (or the
+    image `original` names), the lifted run's as of live's live.exe and lifted.dll."""
+    pinned = {"path": r"X:\decompilation\Total War Rome II\Rome2.exe", "sha256": provenance.PINNED_EXE_SHA256}
+    for role, image, dll in (("original", original or pinned, provenance.PINNED_DLL_SHA256),
+                             ("lifted", {"path": str(live / "live.exe"), "sha256": provenance.sha256(live / "live.exe")},
+                              provenance.sha256(live / "lifted.dll"))):
+        process = {"pid": 1, "image": image, "dll": {"sha256": dll}, "layer": ""}
+        for kinds in (["d3d", "files"], ["windows", "log"], ["mods.log", "gfx.log"]):
+            provenance.write(records, role, provenance.SIDECARS[kinds[0]], [process], kinds, stamp="test")
 
 
 class LadderTests(unittest.TestCase):
@@ -96,15 +111,21 @@ class LadderTests(unittest.TestCase):
 class BuildTests(unittest.TestCase):
     """The ladder milestones.build gives for a run log and two watched records."""
 
-    def ladder(self, log: str = LOG, original: list[str] | None = None, lifted: list[str] | None = None,
+    def ladder(self, log: str = LOG, original: list[str] | None = None, lifted: list[str] | None = None, image: dict | None = None,
                **others: list[str]) -> dict[str, dict]:
-        """others: more records of the folder, by name (original_log for original_log.txt)."""
+        """others: more records of the folder, by name (original_log for original_log.txt); both sides' gfx.log.txt are
+        GFX unless others names them. image: the original's image as its provenance names it (default the pinned one)."""
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        (root / "generated" / "lifted" / "live").mkdir(parents=True)
-        (root / "generated" / "lifted" / "live" / "last_run.txt").write_text(log, encoding="utf-8", newline="\n")
+        live = root / "generated" / "lifted" / "live"
+        live.mkdir(parents=True)
+        (live / "last_run.txt").write_text(log, encoding="utf-8", newline="\n")
+        (live / "live.exe").write_bytes(b"a live.exe")
+        (live / "lifted.dll").write_bytes(b"a lifted.dll")
+        others = {"original_gfx.log": GFX, "lifted_gfx.log": GFX, **others}
         for name, lines in (("original", original), ("lifted", lifted), *others.items()):
             if lines is not None:
                 (root / f"{name}.txt").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+        vouched(root, live, image)
         return {r["id"]: r for r in milestones.build(root, root)["rungs"]}
 
     def test_menu_rule(self) -> None:
@@ -141,6 +162,28 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(rungs["entry_point"]["comparison"], "not compared: no result of compare_orig.py --entry (port/lifted_live/verify_entry.json)")
         self.assertTrue(rungs["vfs"]["comparison"].startswith("not compared: no copy of the mods.log.txt of the original game"))
         self.assertTrue(rungs["menu"]["comparison"].startswith("not compared: no record of the original game's log (original_log.txt)"))
+
+    def test_the_adapter_and_device_rungs_need_the_same_gfx_log(self) -> None:
+        records = {"original": TO_DEVICE + [PRESENT], "lifted": TO_DEVICE + [PRESENT]}
+        rungs = self.ladder(**records)
+        self.assertIn("; the game's gfx.log.txt: 4 lines of the lifted run against the original's 4, the same", rungs["device"]["comparison"])
+        self.assertEqual([rungs[key]["compared"] for key in D3D_RUNGS], [True, True, True])
+        rungs = self.ladder(**records, **{"lifted_gfx.log": [GFX[0], "vendor_id = 0x1002", *GFX[2:]]})
+        self.assertEqual([rungs[key]["compared"] for key in D3D_RUNGS], [False, False, True], "the present rung does not read it")
+        self.assertTrue(rungs["adapters"]["comparison"].endswith("the same for 1, then original: vendor_id = 0x10de | lifted: vendor_id = 0x1002"))
+        rungs = self.ladder(**records, **{"lifted_gfx.log": None})
+        self.assertFalse(rungs["device"]["compared"])
+        self.assertIn("not compared: no copy of the gfx.log.txt of the lifted run (lifted_gfx.log.txt)", rungs["device"]["comparison"])
+
+    def test_only_the_pinned_original_is_compared(self) -> None:
+        records = {"original": TO_DEVICE + [PRESENT], "lifted": TO_DEVICE + [PRESENT]}
+        steam = {"path": r"C:\Program Files (x86)\Steam\steamapps\common\Total War Rome II\Rome2.exe", "sha256": provenance.PINNED_EXE_SHA256}
+        for image, why in ((steam, "the Steam install, not the pinned 2023 build"), ({"path": "Rome2.exe", "sha256": "0" * 64}, "not the pinned 2023 build")):
+            rungs = self.ladder(**records, image=image)
+            for key in D3D_RUNGS:
+                self.assertFalse(rungs[key]["compared"], key)
+                self.assertTrue(rungs[key]["comparison"].startswith("not compared: the original record is of "), rungs[key]["comparison"])
+                self.assertTrue(rungs[key]["comparison"].endswith(why), rungs[key]["comparison"])
 
     def test_records_that_differ_before_the_marker(self) -> None:
         rungs = self.ladder(original=TO_DEVICE + [ASSOCIATION, PRESENT], lifted=TO_DEVICE + [FULLSCREEN, FULLSCREEN, PRESENT])

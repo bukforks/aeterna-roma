@@ -1084,6 +1084,61 @@ and the page-validity rule, and the runner's dispatch between functions.
     python scripts/lift/live_verify.py coverage
     python scripts/lift/live_verify.py coverage --samples generated/lifted/live_profile/samples.tsv --write-profile --note "run: ..."
 
+### The original's records (the baseline)
+
+The rungs from VFS to the menu are compared by records of the original 32-bit
+game watched from outside (`milestones.py`, `compare_rungs.py`). The original
+is one build only: the 2023 build the port is made from, in
+`X:\decompilation\Total War Rome II`: `Rome2.exe` (TimeDateStamp `0x6480e753`)
+SHA-256 `332de1aac9303ce71dbee82fe2f8fcb9d2f82766ebd2e6943db6fe9dac30519d`
+with `empire.retail.dll` (`0x6480e696`) SHA-256
+`d0d9805f41b69f2e5e9a54fbe07c327f18e311e76116e219512ad328bde43528`.
+The Steam install (`C:\Program Files (x86)\Steam\steamapps\common\Total War
+Rome II`) is another build under the same file names and is never started or
+compared.
+
+Every watcher writes a provenance beside its records (`scripts/lift/provenance.py`):
+the images it saw alive, their SHA-256, PE TimeDateStamps, the DLL beside
+them, bitness, start time and compatibility layer, and the SHA-256 of each
+record it vouches for. A comparison says "not compared:" for an original record
+with no provenance, one whose provenance names no program, one of any other
+build or under the Steam folder, a lifted record whose `live.exe` or
+`lifted.dll` is not the checkout's `generated/lifted/live` one, and any record
+changed since its provenance was written. Different compatibility layers on the
+two sides are said after the result. `port/lifted_live/verify_rungs.schema.json`
+is the form of a future `verify_rungs.json` holding these results; no tool
+writes it yet.
+
+`scripts/lift/run_original.py menu` makes the original's records. It refuses any
+build but the pinned one, takes the live-run slot, exports
+`HKCU\Software\The Creative Assembly` before and after, lists the owner's
+profile and the game folder before and after, arms `watch_game.py wait --out`
+and `watch_rungs.py`'s window and OutputDebugString recorders, starts
+`Rome2.exe -sptest` from its folder (profile folder `Rome2_autotest`, which must
+not exist before the run and is moved to the run's folder after it), closes it
+with WM_CLOSE 30 s after the first-frame banner (taskkill /T after that, and
+for a dialog, which is never answered), and copies `mods.log.txt` and
+`gfx.log.txt`. Any registry change to a key the Steam install shares, any change
+to the owner's profile, or a second `Rome2.exe` writes `run_original.blocked`,
+and no later launch starts until a person removes it. `--check` prints the
+checks and starts nothing.
+
+The records are kept in one folder outside the repository that every checkout
+reads, `X:\Sandbox\aeterna-k\records` (each run's own folder under `runs\`):
+
+    python scripts/lift/run_original.py menu --records X:\Sandbox\aeterna-k\records --reg-backup X:\Sandbox\aeterna-k\reg_backup
+    python scripts/lift/compare_rungs.py --records X:\Sandbox\aeterna-k\records
+    python scripts/lift/gate.py --records X:\Sandbox\aeterna-k\records
+
+The run conditions are part of the baseline and are not yet the same on both
+sides: the original runs with `-sptest` on an empty `Rome2_autotest` profile
+(the game's default preferences, no mod packs), while `live.exe` gives the
+game the command line `"<game folder>\Rome2.exe"` (`live_main.c`), so the lifted
+run reads the owner's `Rome2` profile, its preferences and its
+`user.script.txt`. Records of the two are like for like only once both run on
+the same profile contents; until then a difference in `mods.log.txt`,
+`gfx.log.txt`, the windows or the log may come from the profile.
+
 ## Mutation audit
 
 `scripts/lift/mutation_audit.py` measures what these tests would notice by

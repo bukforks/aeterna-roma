@@ -33,6 +33,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts" / "lift"))
 import compare_rungs  # noqa: E402
+import provenance  # noqa: E402
 
 STAT = "ms delta, {}ms total, 0MB allocated total, 0 bytes delta allocated, total UniStrings:0)"
 RUN_LOG = (
@@ -187,34 +188,58 @@ class WindowTests(unittest.TestCase):
         self.assertNotEqual(compare_rungs.first_windows([PROBE_WINDOWS[0].replace("dpiawareness=2", "dpiawareness=0")]), [PROBE_FIRST])
 
 
+PINNED = {"path": r"X:\decompilation\Total War Rome II\Rome2.exe", "sha256": provenance.PINNED_EXE_SHA256}
+# Lines of the gfx.log.txt the pinned 2023 build wrote in a -sptest run on 2026-11-30 (scripts/lift/run_original.py).
+GFX = ['device_description = "NVIDIA GeForce RTX 4090"', "vendor_id = 0x10de", "final_quality = 0", "sixty_four_bit_OS = tRUE"]
+
+
 class CheckTests(unittest.TestCase):
-    """Each rung's comparison on records in a temporary folder."""
+    """Each rung's comparison on records in a temporary folder, with provenances that vouch for them (vouch)."""
 
     def setUp(self) -> None:
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.records = Path(folder.name)
+        self.live = self.records / "live"  # stands for a checkout's generated/lifted/live
+        self.live.mkdir()
+        (self.live / "live.exe").write_bytes(b"a live.exe")
+        (self.live / "lifted.dll").write_bytes(b"a lifted.dll")
+
+    def vouch(self, original: dict = PINNED, dll: str = provenance.PINNED_DLL_SHA256, lifted_dll: str | None = None,
+              layers: tuple[str, str] = ("", "")) -> None:
+        """Provenances for every record now in the folder: the original's as of `original` and `dll`, the lifted run's as
+        of self.live's live.exe and lifted.dll (or lifted_dll)."""
+        lifted = {"path": str(self.live / "live.exe"), "sha256": provenance.sha256(self.live / "live.exe")}
+        for role, image, companion, layer in (("original", original, dll, layers[0]),
+                                              ("lifted", lifted, lifted_dll or provenance.sha256(self.live / "lifted.dll"), layers[1])):
+            process = {"pid": 1, "image": image, "dll": {"sha256": companion}, "layer": layer}
+            for kinds in (["d3d", "files"], ["windows", "log"], ["mods.log", "gfx.log"]):
+                provenance.write(self.records, role, provenance.SIDECARS[kinds[0]], [process], kinds, stamp="test")
+
+    def check(self, name: str, *args) -> tuple[bool, str]:
+        self.vouch()
+        return getattr(compare_rungs, name)(self.records, *args)
 
     def test_menu(self) -> None:
-        ok, text = compare_rungs.log_check(self.records, RUN_LOG)
+        ok, text = self.check("log_check", RUN_LOG)
         self.assertFalse(ok)
         self.assertEqual(text, "not compared: no record of the original game's log (original_log.txt); to record one: "
                                "python scripts/lift/watch_rungs.py watch --log")
         messages = [compare_rungs.escape(m) for m in compare_rungs.guest_messages(RUN_LOG)]
         written(self.records, "original_log.txt", messages)  # an "original" made from the lifted run's messages
-        self.assertEqual(compare_rungs.log_check(self.records, RUN_LOG),
+        self.assertEqual(self.check("log_check", RUN_LOG),
                          (True, "the game's log through the first \"***  TIME TO FIRST FRAME:\" line: 12 lines of the lifted run against the original's 12, "
                                 "the same"))
         written(self.records, "original_log.txt", [m.replace("Done VFS started", "Done VFS begun") for m in messages])
-        ok, text = compare_rungs.log_check(self.records, RUN_LOG)
+        ok, text = self.check("log_check", RUN_LOG)
         self.assertFalse(ok)
         self.assertIn(f"the same for 3 lines, then original: PRE_DB_APP_INIT: Done VFS begun {MASKED} | lifted: PRE_DB_APP_INIT: Done VFS started", text)
         written(self.records, "original_log.txt", messages[:6])
-        self.assertEqual(compare_rungs.log_check(self.records, RUN_LOG),
+        self.assertEqual(self.check("log_check", RUN_LOG),
                          (False, "not compared: no \"***  TIME TO FIRST FRAME:\" line in the log of the original game (original_log.txt)"))
 
     def test_vfs(self) -> None:
-        ok, text = compare_rungs.vfs_check(self.records)
+        ok, text = self.check("vfs_check", "", self.live)
         self.assertFalse(ok)
         self.assertEqual(text, "not compared: no copy of the mods.log.txt of the original game (original_mods.log.txt); to make one, after a run: "
                                "python scripts/lift/watch_rungs.py vfs-log; no copy of the mods.log.txt of the lifted run (lifted_mods.log.txt); to "
@@ -224,39 +249,93 @@ class CheckTests(unittest.TestCase):
         for name, lines in (("original_mods.log.txt", MODS_LIFTED), ("lifted_mods.log.txt", MODS_LIFTED), ("lifted_files.txt", FILES_LIFTED),
                             ("original_files.txt", FILES_ORIGINAL)):
             written(self.records, name, lines)  # the original's records made from the lifted run's
-        self.assertEqual(compare_rungs.vfs_check(self.records),
+        self.assertEqual(self.check("vfs_check", "", self.live),
                          (True, "the game's mods.log.txt: 6 lines of the lifted run against the original's 6, the same; "
                                 "the first opens of the data folder's .pack files: 3 files of the lifted run against the original's 3, the same"))
         written(self.records, "original_mods.log.txt", MODS_ORIGINAL)
         written(self.records, "original_files.txt", FILES_ORIGINAL[7:9] + FILES_ORIGINAL[2:3])  # blood_rome2.pack opened before boot.pack
-        ok, text = compare_rungs.vfs_check(self.records)
+        ok, text = self.check("vfs_check", "", self.live)
         self.assertFalse(ok)
         self.assertEqual(text, "the game's mods.log.txt: 6 lines of the lifted run against the original's 3, the same for 0, then original: "
                                "@minion_dei_wonders.pack | lifted: blood_rome2.pack; the first opens of the data folder's .pack files: 3 files of the "
                                "lifted run against the original's 2, the same for 0, then original: data\\blood_rome2.pack | lifted: data\\boot.pack")
         written(self.records, "original_files.txt", FILES_ORIGINAL[:3])
-        self.assertTrue(compare_rungs.vfs_check(self.records)[1].endswith(
+        self.assertTrue(self.check("vfs_check", "", self.live)[1].endswith(
             "3 files of the lifted run against the original's 1, the same for 1, then original: (no more) | lifted: data\\blood_rome2.pack; "
             "the shorter is the beginning of the other"))
         written(self.records, "lifted_files.txt", FILES_LIFTED[:2])
-        self.assertEqual(compare_rungs.vfs_check(self.records),
+        self.assertEqual(self.check("vfs_check", "", self.live),
                          (False, "not compared: nothing in the record of the files opened by the lifted run (lifted_files.txt)"))
 
     def test_window(self) -> None:
-        ok, text = compare_rungs.window_check(self.records)
+        ok, text = self.check("window_check", "", self.live)
         self.assertEqual((ok, text), (False, "not compared: no record of the windows of the original game (original_windows.txt) or of the lifted run "
                                              "(lifted_windows.txt); to record one: python scripts/lift/watch_rungs.py watch --windows"))
         written(self.records, "original_windows.txt", PROBE_WINDOWS)
         written(self.records, "lifted_windows.txt", PROBE_WINDOWS[1:2])
-        self.assertEqual(compare_rungs.window_check(self.records),
+        self.assertEqual(self.check("window_check", "", self.live),
                          (False, "not compared: no window of the program in the record of the lifted run (lifted_windows.txt)"))
         written(self.records, "lifted_windows.txt", PROBE_WINDOWS)
-        self.assertEqual(compare_rungs.window_check(self.records), (True, "the program's windows as first seen: 1 in the lifted run against the original's 1, the same"))
+        self.assertEqual(self.check("window_check", "", self.live), (True, "the program's windows as first seen: 1 in the lifted run against the original's 1, the same"))
         written(self.records, "lifted_windows.txt", [PROBE_WINDOWS[0].replace("title=probe window", "title=")])
-        ok, text = compare_rungs.window_check(self.records)
+        ok, text = self.check("window_check", "", self.live)
         self.assertFalse(ok)
         self.assertEqual(text, f"the program's windows as first seen: 1 in the lifted run against the original's 1, the same for 0, then original: {PROBE_FIRST} | "
                                f"lifted: {PROBE_FIRST.replace('title=probe window', 'title=')}")
+
+    def test_gfx(self) -> None:
+        self.assertEqual(self.check("gfx_check", "", self.live),
+                         (False, "not compared: no copy of the gfx.log.txt of the original game (original_gfx.log.txt); to make one, after a "
+                                 "run: python scripts/lift/watch_rungs.py vfs-log; no copy of the gfx.log.txt of the lifted run (lifted_gfx.log.txt); "
+                                 "to make one, after a run: python scripts/lift/watch_rungs.py vfs-log --exe live.exe"))
+        written(self.records, "original_gfx.log.txt", GFX)
+        written(self.records, "lifted_gfx.log.txt", GFX)
+        self.assertEqual(self.check("gfx_check", "", self.live), (True, "the game's gfx.log.txt: 4 lines of the lifted run against the original's 4, the same"))
+        written(self.records, "lifted_gfx.log.txt", GFX[:3] + ["sixty_four_bit_OS = FaLSe"])
+        self.assertEqual(self.check("gfx_check", "", self.live)[1], "the game's gfx.log.txt: 4 lines of the lifted run against the original's 4, the same "
+                                                                    "for 3, then original: sixty_four_bit_OS = tRUE | lifted: sixty_four_bit_OS = FaLSe")
+
+    def test_a_record_of_another_build_is_not_compared(self) -> None:
+        written(self.records, "original_windows.txt", PROBE_WINDOWS)
+        written(self.records, "lifted_windows.txt", PROBE_WINDOWS)
+        window = lambda: compare_rungs.window_check(self.records, "", self.live)  # noqa: E731
+        self.assertEqual(window(), (False, "not compared: the original game's record does not say which build it is of (no "
+                                           "original_rungs_provenance.json); record it with scripts/lift/run_original.py"))
+        steam = {"path": r"C:\Program Files (x86)\Steam\steamapps\common\Total War Rome II\Rome2.exe", "sha256": provenance.PINNED_EXE_SHA256}
+        self.vouch(original=steam)
+        self.assertEqual(window()[1], f"not compared: the original record is of {steam['path']}, DLL {provenance.PINNED_DLL_SHA256[:16]}, the "
+                                      "Steam install, not the pinned 2023 build")
+        self.vouch(dll="0" * 64)
+        self.assertEqual(window()[1], f"not compared: the original record is of {PINNED['path']}, DLL {'0' * 16}, not the pinned 2023 build")
+        self.vouch(lifted_dll="1" * 64)
+        self.assertTrue(window()[1].startswith(f"not compared: the lifted record is of live.exe {provenance.sha256(self.live / 'live.exe')[:16]}, "
+                                               f"lifted.dll {'1' * 16}, not this checkout's build"), window()[1])
+        self.vouch()
+        self.assertTrue(window()[0])
+        written(self.records, "original_windows.txt", PROBE_WINDOWS[:1])  # rewritten after the provenance: another run's, or by hand
+        self.assertEqual(window(), (False, "not compared: original_windows.txt has changed since original_rungs_provenance.json was written for it"))
+        provenance.write(self.records, "original", "rungs_provenance", [], ["windows", "log"], stamp="test")
+        self.assertEqual(window()[1], "not compared: original_rungs_provenance.json names no program (the watcher did not see it alive), so the "
+                                      "record is not known to be of the pinned 2023 build")
+
+    def test_different_compatibility_layers_are_said(self) -> None:
+        written(self.records, "original_windows.txt", PROBE_WINDOWS)
+        written(self.records, "lifted_windows.txt", PROBE_WINDOWS)
+        self.vouch(layers=("", "HIGHDPIAWARE"))
+        self.assertEqual(compare_rungs.window_check(self.records, "", self.live),
+                         (True, "the program's windows as first seen: 1 in the lifted run against the original's 1, the same; the two ran under "
+                                "different compatibility layers (original: none; lifted: HIGHDPIAWARE)"))
+
+
+class SchemaTests(unittest.TestCase):
+    def test_verify_rungs_schema(self) -> None:
+        import json
+        schema = json.loads((ROOT / "port" / "lifted_live" / "verify_rungs.schema.json").read_text(encoding="utf-8"))
+        pinned = schema["properties"]["original"]["properties"]
+        self.assertEqual((pinned["sha256"]["const"], pinned["timestamp"]["const"], pinned["dll_sha256"]["const"], pinned["dll_timestamp"]["const"]),
+                         (provenance.PINNED_EXE_SHA256, provenance.PINNED_EXE_TIMESTAMP, provenance.PINNED_DLL_SHA256, provenance.PINNED_DLL_TIMESTAMP))
+        self.assertEqual(set(schema["properties"]["rungs"]["propertyNames"]["enum"]), set(compare_rungs.CHECKS) | {"adapters", "device", "present"})
+        self.assertEqual(set(schema["properties"]["conditions"]["propertyNames"]["enum"]), set(compare_rungs.CONDITIONS))
 
 
 if __name__ == "__main__":
