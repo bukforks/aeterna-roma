@@ -156,11 +156,16 @@ class LiveLedgerTests(unittest.TestCase):
         self.assertEqual(len({entry for entry, _ in rows}), len(rows))
 
     def test_battle_profile_is_well_formed(self) -> None:
-        """port/lifted_live/battle_profile.tsv (scripts/lift/profile_live.py --write-window): a header naming the run
-        and the build, at least 1,000 look rounds in its window, and tables that add up: a thread's kinds to its
-        cycles, the threads to the categories, the lifted functions to the categories of lifted code, helpers and
-        lift_leave's transfers, heaviest function first."""
-        lines = (LIVE / "battle_profile.tsv").read_text(encoding="ascii").splitlines()
+        """port/lifted_live/battle_profile.tsv and battle_profile_hot.tsv (scripts/lift/profile_live.py
+        --write-window): a header naming the run and the build, at least 1,000 look rounds in its window, and tables
+        that add up: a thread's kinds to its cycles, the threads to the categories, the lifted functions to the
+        categories of lifted code, helpers and lift_leave's transfers, heaviest function first."""
+        for name in ("battle_profile.tsv", "battle_profile_hot.tsv"):
+            with self.subTest(name):
+                self.check_window_profile(LIVE / name)
+
+    def check_window_profile(self, path: Path) -> None:
+        lines = path.read_text(encoding="ascii").splitlines()
         head = "\n".join(line for line in lines if line.startswith("#"))
         self.assertRegex(head, r"(?m)^# run: live_profile\.exe started live\.exe at \d{4}-\d\d-\d\d \d\d:\d\d:\d\d")
         self.assertRegex(head, r"(?m)^# build: live\.exe sha256 [0-9a-f]{64} .*, lifted\.dll sha256 [0-9a-f]{64} ")

@@ -976,7 +976,7 @@ than that into `lifted.dll`:
 | --- | ---: | --- |
 | inventory, cold (`core/batch*.c`) | 80,418 | nothing: the same lifter and flags; `live_rt.c` replaces `lift_leave`, `lift_stub_insn` and the page-validity rule of `lift_rt.c` |
 | inventory with atomic forms (`core/atomic.tsv`), cold | 464 | lifted again under `live_ops.atomic()`: LOCK-prefixed instructions and XCHG with memory call `live_lock_*`, VEX and x87-environment instructions `live_v*`/`live_x87_*` (all in `live_rt.c`), and calls to the four `live_ops.INLINE_LEAFS` are replaced by C |
-| hot (`hot_functions.tsv`) | 544 (542 inventory, 17 of them in `atomic.tsv` and 2 the native stand-ins' fallbacks; 2 extra); 144 of them the battle-phase rows `scripts/lift/hot_list.py` chose from `battle_profile.tsv` | lifted under `atomic()` and `fast_sse()` (common SSE forms as `live_sse.h` intrinsics instead of thunks) and compiled `/O2` against `port/lifted_live/fast_inc/lift_rt.h` |
+| hot (`hot_functions.tsv`) | 757 (748 inventory, 31 of them in `atomic.tsv` and 2 the native stand-ins' fallbacks; 9 extra, 1 of them in `atomic.tsv`); 357 of them the battle-phase rows `scripts/lift/hot_list.py` chose, 144 from `battle_profile.tsv` and 213 from `battle_profile_hot.tsv` | lifted under `atomic()` and `fast_sse()` (common SSE forms as `live_sse.h` intrinsics instead of thunks) and compiled `/O2` against `port/lifted_live/fast_inc/lift_rt.h` |
 | extra (`extra_functions.tsv`) | 11,827 | not in the inventory, so not in the ledger; lifted under `atomic()` |
 | native stand-ins (`live_ops.NATIVE`) | 2 | hand-written C, checked by `check_native.py` against the original bytes |
 
@@ -1051,6 +1051,23 @@ least 0.1% of the main thread's or all threads' lifted cycles in ticks 276-387 o
   16; 188,743 in all, not 189,005), 3 of them also with other further trials (3 lines of `live_extra_trials.tsv`).
   The table did not change, so the committed extra ledger and the `extra` part of `live_manifest.json` are kept
   from the run above.
+
+Results of 2026-12-01, with the 213 second-round rows (`hot_list.py --profile
+port/lifted_live/battle_profile_hot.tsv --share 0.0005 --extra`: the same window of the profiled replay on the build
+with the first 144 rows; 206 inventory and 7 extra functions, holding 16.9% of the main thread's lifted cycles there):
+
+- `hot`: all 757 verified in their `/O2` form, none mismatching: 11,792 comparable first trials, all matching;
+  126,163 of 160,006 instructions reached, 410 functions in full; 688 exact, 69 without their atomic forms. The new
+  rows: 3,307 trials, 31,630 of 36,119 instructions, 126 in full, 195 exact and 18 without atomic forms. 756 reach
+  what their `/Od` row reaches (not `0x1158e490`). Four earlier rows came out with other trial counts, all still
+  verified: `0x112ce6b0` 8 comparable trials by fast comparison where the run above had 16 by single-stepping,
+  `0x1147c6a0` 12 (11), `0x1153b5a0` and `0x115f28a0` 16 (15). The batches are cut by address, 25 functions each,
+  so with more rows a function shares its batch with other functions; whether that is why its count of comparable
+  trials moved is not established.
+- The 7 extra functions are now `hot` in `live_extra_ledger.tsv` (`10464a90`, `10471be0`, `104eb320`, `104eec50`,
+  `11464630`, `11596c20` were `same`, `114c90b0` `atomic`); every other column of that ledger and of
+  `live_extra_trials.tsv` is kept from the 2026-11-28 run, for the reason above (`ledger` took the extra batches
+  of the first-round run again).
 
 ### What a profiled run executes
 
