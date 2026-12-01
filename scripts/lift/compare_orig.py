@@ -60,6 +60,10 @@ at a write outside the profile folder, and also at a registry write, a window,
 a thread or a process (orig32.c). The result goes to
 generated/lifted/live/verify_entry.json, and with --record to
 port/lifted_live/verify_entry.json.
+
+Either way orig32.exe and live.exe run one after the other in one live-run
+slot (scripts/lift/live_lock.py), and the launcher prints the compatibility
+layer of each first (run_log.launcher_line).
 """
 from __future__ import annotations
 
@@ -441,22 +445,23 @@ def run_entry(orig32: Path, game_dir: Path, stop: int, live_args: list[str], rec
     for folder in (profile, kept):
         shutil.rmtree(folder, ignore_errors=True)
     profile.mkdir()
-    started = time.perf_counter()
-    ref = subprocess.run([str(orig32), str(game_dir), str(OUT / "orig_entry"), f"{stop:x}", str(profile)],
-                         capture_output=True, text=True, errors="replace", timeout=600)
-    print((ref.stdout + ref.stderr).strip())
-    if ref.returncode not in (0, 4, 5) or not (OUT / "orig_entry.mem").exists():
-        print(f"orig32 failed (exit {ref.returncode})", file=sys.stderr)
-        return 1
-    profile.rename(kept)
-    profile.mkdir()
-    run = subprocess.run([str(OUT / "live.exe"), "--image", str(OUT / "image.bin"), "--game-dir", str(game_dir),
-                          "--record", str(OUT / "lifted_entry"), "--record-stop", f"{stop:x}", "--mirror", str(OUT / "orig_entry.env"),
-                          "--place", str(OUT / "orig_entry.valloc"), "--profile", str(profile), *live_args],
-                         capture_output=True, text=True, errors="replace", timeout=1800)
-    window = time.perf_counter() - started
-    (OUT / "last_compare_entry_run.txt").write_text(run.stdout + run.stderr, encoding="utf-8", newline="\n")
-    print("\n".join(line for line in (run.stdout + run.stderr).splitlines()
+    with live_lock.acquire("orig32.exe, then live.exe (compare_orig.py --entry)"):  # both runs in one slot
+        print(run_log.launcher_line(orig32) + "\n" + run_log.launcher_line(OUT / "live.exe"), flush=True)
+        started = time.perf_counter()
+        ref = subprocess.run([str(orig32), str(game_dir), str(OUT / "orig_entry"), f"{stop:x}", str(profile)],
+                             capture_output=True, text=True, errors="replace", timeout=600)
+        print((ref.stdout + ref.stderr).strip())
+        if ref.returncode not in (0, 4, 5) or not (OUT / "orig_entry.mem").exists():
+            print(f"orig32 failed (exit {ref.returncode})", file=sys.stderr)
+            return 1
+        profile.rename(kept)
+        profile.mkdir()
+        _, out, err = run_log.run([OUT / "live.exe", "--image", OUT / "image.bin", "--game-dir", game_dir,
+                                   "--record", OUT / "lifted_entry", "--record-stop", f"{stop:x}", "--mirror", OUT / "orig_entry.env",
+                                   "--place", OUT / "orig_entry.valloc", "--profile", profile, *live_args],
+                                  OUT / "last_compare_entry_run.txt", timeout=1800)
+        window = time.perf_counter() - started
+    print("\n".join(line for line in (out + err).splitlines()
                     if line.startswith(("REACHED: --record-stop", "STOP", "  eip", "instructions exec"))))
     if not (OUT / "lifted_entry.mem").exists():
         print("live.exe wrote no record", file=sys.stderr)

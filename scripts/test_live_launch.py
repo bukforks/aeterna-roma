@@ -9,6 +9,7 @@ run.
 """
 from __future__ import annotations
 
+import ast
 import contextlib
 import gzip
 import hashlib
@@ -16,6 +17,7 @@ import io
 import json
 import os
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -243,6 +245,113 @@ class CompatLayerTest(unittest.TestCase):
             os.environ["__COMPAT_LAYER"] = "HighDpiAware"
             self.assertIn("inherited __COMPAT_LAYER=HighDpiAware", run_log.launcher_line(Path(r"X:\without\live.exe")))
         self.assertEqual(set(opened), {run_log.LAYERS})
+
+
+class FakeSlot:
+    def __init__(self, events: list):
+        self.events = events
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.release()
+
+    def release(self):
+        self.events.append("release")
+
+
+class CompareOrigLockTest(unittest.TestCase):
+    """compare_orig.py --entry with the compiler, orig32.exe and live.exe replaced: both runs happen in a live-run slot."""
+
+    def setUp(self):
+        try:
+            import compare_orig
+        except ImportError as error:  # the lifter's packages (capstone) are not installed
+            self.skipTest(f"compare_orig does not import: {error}")
+        self.compare_orig = compare_orig
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.events: list = []
+
+    def acquire(self, what, *args, **kw):
+        self.events.append(f"acquire {what}")
+        return FakeSlot(self.events)
+
+    def subprocess_run(self, command, **kw):
+        name = Path(command[0]).name
+        self.events.append(f"start {name}")
+        if name == "orig32.exe":  # its record: <prefix>.mem, the prefix its second argument
+            Path(f"{command[2]}.mem").write_bytes(b"")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    def run_log_run(self, command, log, **kw):
+        self.events.append(f"start {Path(command[0]).name}")
+        return 0, "", ""
+
+    def main(self, *argv: str) -> int:
+        co = self.compare_orig
+        with mock.patch.object(co, "OUT", self.tmp), mock.patch.object(co.toolchain, "run_tool", lambda *a, **kw: ""), \
+                mock.patch.object(co.subprocess, "run", self.subprocess_run), mock.patch.object(co.run_log, "run", self.run_log_run), \
+                mock.patch.object(co.live_lock, "acquire", self.acquire), \
+                mock.patch.object(co.live_lock, "checkout_lock", lambda *a, **kw: mock.MagicMock()), \
+                mock.patch.object(sys, "argv", ["compare_orig.py", *argv]), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            return co.main()
+
+    def test_entry_runs_inside_the_slot(self):
+        self.assertEqual(self.main("--entry"), 1)  # live.exe "wrote no record"
+        self.assertEqual(self.events, ["acquire orig32.exe, then live.exe (compare_orig.py --entry)", "start orig32.exe",
+                                       "start live.exe", "release"])
+
+    def test_the_dll_entry_comparison_runs_inside_the_slot(self):
+        self.main()
+        self.assertEqual(self.events[:3], ["acquire orig32.exe, then live.exe (compare_orig.py)", "start orig32.exe", "start live.exe"])
+
+
+class LockCoverageTest(unittest.TestCase):
+    """Every function in scripts/lift/*.py that starts live.exe, orig32.exe or live_profile.exe (it names one and starts
+    a process with subprocess or run_log) takes the live-run slot itself (live_lock.acquire), or is listed here with
+    the reason it need not."""
+
+    LAUNCH = {("subprocess", name) for name in ("run", "Popen", "call", "check_call", "check_output")} | {("run_log", "run")}
+    RUNNERS = ("live.exe", "orig32.exe", "live_profile.exe")
+    ALLOWED: dict[str, str] = {}
+
+    def units(self, tree: ast.Module):
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                yield node.name, node
+            elif isinstance(node, ast.ClassDef):
+                for sub in node.body:
+                    if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        yield f"{node.name}.{sub.name}", sub
+
+    @staticmethod
+    def call_of(node, pairs) -> bool:
+        return (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name)
+                and (node.func.value.id, node.func.attr) in pairs)
+
+    def launchers(self) -> dict[str, bool]:
+        """file:function -> whether it calls live_lock.acquire, for each function that starts a runner."""
+        found = {}
+        for path in sorted(LIFT.glob("*.py")):
+            for name, fn in self.units(ast.parse(path.read_text(encoding="utf-8"))):
+                nodes = list(ast.walk(fn))
+                names = any(isinstance(n, ast.Constant) and isinstance(n.value, str)  # a path whose file is a runner
+                            and re.split(r"[\\/ ]", n.value)[-1].lower() in self.RUNNERS for n in nodes)
+                names = names or any(isinstance(n, ast.arg) and "orig32" in n.arg for n in nodes)
+                if names and any(self.call_of(n, self.LAUNCH) for n in nodes):
+                    found[f"{path.name}:{name}"] = any(self.call_of(n, {("live_lock", "acquire")}) for n in nodes)
+        return found
+
+    def test_every_launcher_takes_the_slot(self):
+        found = self.launchers()
+        self.assertEqual(sorted(k for k, takes in found.items() if not takes and k not in self.ALLOWED), [])
+        self.assertEqual(sorted(k for k in self.ALLOWED if k not in found), [])  # no stale entries
+        for known in ("build_live.py:run_live", "compare_orig.py:run_entry", "compare_orig.py:main", "profile_live.py:main",
+                      "battle_ticks.py:run"):
+            self.assertIn(known, found)  # the scan sees the launchers there are
 
 
 class LockWaitOptionTest(unittest.TestCase):
