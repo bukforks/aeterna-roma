@@ -70,7 +70,8 @@ WHAT A LAUNCH DOES, in order (menu):
      %APPDATA%\The Creative Assembly\Rome2 and of the game's folder. The owner's files of at most 1 MiB (preferences,
      logs; not the saves) are copied to runs/<stamp>/owner_profile_before/, so that a change can be undone by hand.
   4. The watchers: scripts/lift/watch_game.py wait --out <records> (Direct3D record and file opens; elevated), and,
-     in this process, watch_rungs.py's window and OutputDebugString recorders.
+     in this process, watch_rungs.py's window and OutputDebugString recorders. (battle and replay: --out
+     <records>/runs/<stamp>/records, below.)
   5. Rome2.exe -sptest, its folder as the working directory, this process's environment unchanged, its standard
      handles on NUL; the right to take the foreground passed on (run_log.allow_foreground).
   6. Waits for the game's "***  TIME TO FIRST FRAME" line, then --menu-seconds more, then posts WM_CLOSE to its
@@ -78,7 +79,9 @@ WHAT A LAUNCH DOES, in order (menu):
      after --max-seconds without the line, or at once when the game shows a dialog (window class #32770 or
      mod_question_dlg). A Rome2.exe that appears within 15 s after (the restart above) is ended the same way.
   7. The records: windows and log (watch_rungs), the monitor's (it is ended once it has written them, and its re-armed
-     empty session stopped and its trace deleted), the game's mods.log.txt and gfx.log.txt (watch_rungs vfs-log).
+     empty session stopped and its trace deleted), the game's mods.log.txt and gfx.log.txt (watch_rungs vfs-log). Each
+     provenance the watchers wrote for the run then gets the launch: its stamp, mode, arguments, switches and replay
+     (provenance.LAUNCH), and the comparisons refuse an original record of any launch but one to the menu.
   8. reg export again and its differences; the lists again and theirs. A difference in a key the Steam install uses
      (...\Rome2, ...\"Rome2", ...\Launcher), any change in the owner's profile, a dialog or a second Rome2.exe is a
      BLOCKER. The blockers so far go into the note (still NOT COMPLETE) and into runs/<stamp>/launch.json before
@@ -105,9 +108,12 @@ known, so the game is ended there) and --after-ticks-seconds more, or for the ga
 taskkill skips Rome2.exe's write of last_game_version (see above): the export after the run shows it, and it is a
 BLOCKER. Before Rome2_autotest moves, its tick logs and any replay_desync.txt are copied to runs/<stamp>/ticks with
 ticks_provenance.json (the image, its DLL, the switches; battle_ticks.write_tick_provenance), the original side of
-`battle_ticks.py compare <runs/<stamp>/ticks> <lifted ticks>`. Each run's records of the watchers (original.txt,
-original_files.txt, ..., with their provenance) are also copied to runs/<stamp>/records, so two runs can be compared
-with each other (scripts/lift/rung_noise.py).
+`battle_ticks.py compare <runs/<stamp>/ticks> <lifted ticks>`. The watchers of a battle or replay launch write their
+records (original.txt, original_files.txt, ..., their provenance, the monitor's trace and monitor.log) to
+runs/<stamp>/records only: the records folder's top level holds the records of the last run to the menu, the reference
+the rungs compare (compare_rungs.py, gate.py and milestones.py --records), and a battle or replay launch leaves them as
+they were. A run to the menu's records are also copied to runs/<stamp>/records, so two runs can be compared with each
+other (scripts/lift/rung_noise.py, which refuses two runs whose launches differ).
 """
 from __future__ import annotations
 
@@ -574,11 +580,15 @@ class Launch:
         self.game_end = 0.0  # time.monotonic() when the game had ended
         self.stamp = time.strftime("%Y%m%d_%H%M%S")
         self.run = records / "runs" / self.stamp
+        # The folder the watchers write this run's records to: the records folder's top level is the menu reference the
+        # rungs compare (compare_rungs.py, gate.py, milestones.py --records), so only a run to the menu writes there; a
+        # battle or replay launch writes to its own runs/<stamp>/records.
+        self.out = records if mode == "menu" else self.run / "records"
         self.t0 = self.wall0 = 0.0
         self.events: list[tuple[float, str]] = []
         self.report: dict = {"stamp": self.stamp, "exe": str(exe), "arguments": list(ARGS), "cwd": str(exe.parent), "mode": mode,
                              "switches": self.lines, "replay": str(replay) if replay else None,
-                             "replay_sha256": file_sha256(replay) if replay else None}
+                             "replay_sha256": file_sha256(replay) if replay else None, "records_folder": str(self.out)}
         self.menu = threading.Event()
         self.tail = ""
         self.blockers: list[str] = []
@@ -648,6 +658,34 @@ class Launch:
             if visible and name in DIALOG_CLASSES:
                 return f"a dialog: class={name} title={text!r} text={child_texts(hwnd)!r}"
         return None
+
+    def monitor_command(self, *verb: str) -> list[str]:
+        """watch_game.py with this run's records folder (self.out): its traces, records and monitor.log go there."""
+        return [sys.executable, str(LIFT / "watch_game.py"), *verb, "--out", str(self.out)]
+
+    def launch_block(self) -> dict:
+        """What each provenance of this run says of the launch (provenance.LAUNCH)."""
+        return {"by": "scripts/lift/run_original.py", "run": self.stamp, "mode": self.mode, "arguments": list(ARGS),
+                "switches": self.lines, "replay_sha256": self.report.get("replay_sha256")}
+
+    def stamp_launch(self) -> list[str]:
+        """Adds the launch block to each provenance the watchers wrote in self.out for this run (written since its
+        start), the dated copies too, so that a record of a battle or replay launch is refused as the menu reference
+        wherever it is put (provenance.original_refusal)."""
+        stamped = []
+        for path in sorted(self.out.glob("original*provenance.json")) if self.wall0 else []:
+            if path.stat().st_mtime < self.wall0 - 5:
+                continue
+            try:
+                body = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as error:
+                self.say(f"{path}: not read ({error}), so it does not say the launch")
+                continue
+            body[provenance.LAUNCH] = self.launch_block()
+            path.write_text(json.dumps(body, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+            stamped.append(path.name)
+        self.say(f"the launch ({self.mode}, run {self.stamp}) written into {', '.join(stamped) or 'no provenance'} in {self.out}")
+        return stamped
 
     def go(self) -> int:
         import live_lock
@@ -736,11 +774,12 @@ class Launch:
                  f"the game's folder: {len(game_before)}")
         self.say(f"the owner's files of at most {SMALL_FILE:,} bytes: {copied} ({size:,} bytes) copied to {self.run / 'owner_profile_before'}"
                  + (f"; NOT copied: {failed}" if failed else ""))
-        monitor_log = self.records / "monitor.log"
+        self.out.mkdir(parents=True, exist_ok=True)
+        monitor_log = self.out / "monitor.log"
         log_start = monitor_log.stat().st_size if monitor_log.exists() else 0
         monitor_out = open(self.run / "monitor_stdout.txt", "w", encoding="utf-8", newline="\n")
-        monitor = subprocess.Popen([sys.executable, str(LIFT / "watch_game.py"), "wait", "--out", str(self.records)],
-                                   stdout=monitor_out, stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW)
+        monitor = subprocess.Popen(self.monitor_command("wait"), stdout=monitor_out, stderr=subprocess.STDOUT,
+                                   creationflags=subprocess.CREATE_NO_WINDOW)
         program = watch_rungs.Program("Rome2.exe")
         stop = threading.Event()
         held: dict = {}
@@ -774,7 +813,7 @@ class Launch:
                 self.say(f"REFUSED: the OutputDebugString listener did not start ({held.get('error')}); nothing was started")
                 self.take_note_away("the game was not started")
                 return 2
-            self.say(f"watchers armed: {SESSION} with its monitor (records in {self.records}), the window and OutputDebugString recorders")
+            self.say(f"watchers armed: {SESSION} with its monitor (records in {self.out}), the window and OutputDebugString recorders")
             self.report["build"] = {"exe_sha256": file_sha256(self.exe), "dll_sha256": file_sha256(self.exe.with_name("empire.retail.dll"))}
             if self.mode != "menu":
                 seed_profile(PROFILE_ROOT / RUN_PROFILE, self.lines, self.replay)
@@ -902,8 +941,7 @@ class Launch:
             monitor.wait(30)
         out.close()
         for verb in (["disarm"], ["collect", "--no-rearm"]):
-            done = subprocess.run([sys.executable, str(LIFT / "watch_game.py"), *verb, "--out", str(self.records)],
-                                  capture_output=True, text=True, errors="replace")
+            done = subprocess.run(self.monitor_command(*verb), capture_output=True, text=True, errors="replace")
             self.say(f"watch_game.py {' '.join(verb)}: " + " | ".join((done.stdout + done.stderr).strip().splitlines()[-3:]))
         (self.run / "monitor_lines.txt").write_text(log.read_text(encoding="utf-8", errors="replace")[start:] if log.exists() else "",
                                                     encoding="utf-8", newline="\n")
@@ -916,12 +954,13 @@ class Launch:
             self.collect_ticks(ended)
         if "result" in held:
             lines, messages, dropped = held["result"]
-            for path in watch_rungs.write_watched(self.records, "Rome2.exe", program, {"windows": lines, "log": messages}):
+            for path in watch_rungs.write_watched(self.out, "Rome2.exe", program, {"windows": lines, "log": messages}):
                 self.say(f"written {path}")
             self.report["dropped_debug_messages_of_other_programs"] = dropped
         else:
             self.say(f"the window and log recorders failed: {held.get('error')}")
-        self.say(f"watch_rungs.py vfs-log: exit code {watch_rungs.vfs_log('Rome2.exe', None, self.records, RUN_PROFILE, self.exe)}")
+        self.say(f"watch_rungs.py vfs-log: exit code {watch_rungs.vfs_log('Rome2.exe', None, self.out, RUN_PROFILE, self.exe)}")
+        self.report["provenances_with_the_launch"] = self.stamp_launch()
         self.copy_records()
         reg_after = self.reg_export("reg_after.reg")
         diff = reg_diff(reg_before, reg_after)
@@ -989,8 +1028,16 @@ class Launch:
         self.say(f"{n} tick logs copied to {ticks}" + (", with the engine's REPLAY DESYNC report" if self.report["ticks"]["desync"] else ""))
 
     def copy_records(self) -> None:
-        """This run's records of the watchers (written since the start) to runs/<stamp>/records, under their names."""
+        """This run's records of the watchers (written since the start) in runs/<stamp>/records, under their names: a
+        run to the menu wrote them in the records folder and they are copied; a battle or replay launch wrote them there
+        in the first place, and the records folder's own (a run to the menu's) are left as they were."""
         to = self.run / "records"
+        if self.out != self.records:
+            kept = [name for name in ROLE_RECORDS if (self.out / name).is_file()]
+            self.report["records_copied"] = []
+            self.say(f"this {self.mode} launch's records are only in {self.out}: {', '.join(kept) or 'none'}; the records "
+                     f"folder's own are not touched")
+            return
         copied = []
         for name in ROLE_RECORDS:
             path = self.records / name
@@ -1002,11 +1049,12 @@ class Launch:
         self.say(f"this run's records copied to {to}: {', '.join(copied) or 'none'}")
 
     def write_report(self, complete: bool) -> None:
-        """runs/<stamp>/launch.json as things stand; complete is False until the second look is done."""
+        """runs/<stamp>/launch.json as things stand; complete is False until the second look is done. records_written:
+        the files of the watchers' folder (self.out) written since the start, by their path in the records folder."""
         records = {}
-        for path in sorted(self.records.iterdir()):
+        for path in sorted(self.out.iterdir()) if self.out.is_dir() else []:
             if path.is_file() and self.wall0 and path.stat().st_mtime >= self.wall0 - 5:
-                records[path.name] = path.stat().st_size
+                records[path.relative_to(self.records).as_posix()] = path.stat().st_size
         self.report["records_written"] = records
         self.report["blockers"] = self.blockers
         self.report["complete"] = complete

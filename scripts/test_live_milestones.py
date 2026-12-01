@@ -89,16 +89,18 @@ def battle_record(live: Path, original: dict | None = None, lifted: dict | None 
     return record
 
 
-def vouched(records: Path, live: Path, original: dict | None = None) -> None:
+def vouched(records: Path, live: Path, original: dict | None = None, launch: dict | None = None) -> None:
     """Provenances that vouch for every record now in the folder: the original's as of the pinned 2023 build (or the
-    image `original` names), the lifted run's as of live's live.exe and lifted.dll."""
+    image `original` names, and the launch run_original.py writes into them when given), the lifted run's as of live's
+    live.exe and lifted.dll."""
     pinned = {"path": r"X:\decompilation\Total War Rome II\Rome2.exe", "sha256": provenance.PINNED_EXE_SHA256}
     for role, image, dll in (("original", original or pinned, provenance.PINNED_DLL_SHA256),
                              ("lifted", {"path": str(live / "live.exe"), "sha256": provenance.sha256(live / "live.exe")},
                               provenance.sha256(live / "lifted.dll"))):
         process = {"pid": 1, "image": image, "dll": {"sha256": dll}, "layer": ""}
+        extra = {provenance.LAUNCH: launch} if launch is not None and role == "original" else {}
         for kinds in (["d3d", "files"], ["windows", "log"], ["mods.log", "gfx.log"]):
-            provenance.write(records, role, provenance.SIDECARS[kinds[0]], [process], kinds, stamp="test")
+            provenance.write(records, role, provenance.SIDECARS[kinds[0]], [process], kinds, stamp="test", **extra)
 
 
 class LadderTests(unittest.TestCase):
@@ -146,10 +148,11 @@ class BuildTests(unittest.TestCase):
     """The ladder milestones.build gives for a run log and two watched records."""
 
     def ladder(self, log: str = LOG, original: list[str] | None = None, lifted: list[str] | None = None, image: dict | None = None,
-               battle=None, **others: list[str]) -> dict[str, dict]:
+               battle=None, launch: dict | None = None, **others: list[str]) -> dict[str, dict]:
         """others: more records of the folder, by name (original_log for original_log.txt); both sides' gfx.log.txt are
         GFX unless others names them. image: the original's image as its provenance names it (default the pinned one).
-        battle: a function of the live folder giving port/lifted_live/verify_battle.json's content."""
+        battle: a function of the live folder giving port/lifted_live/verify_battle.json's content. launch: the launch
+        block run_original.py writes into the original's provenances (none by default)."""
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         live = root / "generated" / "lifted" / "live"
         live.mkdir(parents=True)
@@ -163,7 +166,7 @@ class BuildTests(unittest.TestCase):
         for name, lines in (("original", original), ("lifted", lifted), *others.items()):
             if lines is not None:
                 (root / f"{name}.txt").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
-        vouched(root, live, image)
+        vouched(root, live, image, launch)
         return {r["id"]: r for r in milestones.build(root, root)["rungs"]}
 
     def test_menu_rule(self) -> None:
@@ -222,6 +225,21 @@ class BuildTests(unittest.TestCase):
                 self.assertFalse(rungs[key]["compared"], key)
                 self.assertTrue(rungs[key]["comparison"].startswith("not compared: the original record is of "), rungs[key]["comparison"])
                 self.assertTrue(rungs[key]["comparison"].endswith(why), rungs[key]["comparison"])
+
+    def test_only_a_launch_to_the_menu_is_compared(self) -> None:
+        """An original record whose provenance says it is of a battle or replay launch is never the reference of the
+        Direct3D rungs, however alike the records are."""
+        records = {"original": TO_DEVICE + [PRESENT], "lifted": TO_DEVICE + [PRESENT]}
+        battle = {"by": "scripts/lift/run_original.py", "run": "20261201_100000", "mode": "battle", "arguments": ["-sptest"],
+                  "switches": ["constant_random_seed true;", "DUMP_TICKLOGS 200;"], "replay_sha256": None}
+        rungs = self.ladder(**records, launch=battle)
+        for key in D3D_RUNGS:
+            self.assertFalse(rungs[key]["compared"], key)
+            self.assertEqual(rungs[key]["comparison"], "not compared: original_provenance.json says the original record is of a battle launch "
+                                                       "(run 20261201_100000; arguments -sptest; switches constant_random_seed true;; DUMP_TICKLOGS 200;), "
+                                                       "not of a launch to the main menu, which the rungs compare")
+        rungs = self.ladder(**records, launch={**battle, "mode": "menu", "switches": []})
+        self.assertEqual([rungs[key]["compared"] for key in D3D_RUNGS], [True, True, True])
 
     def test_records_that_differ_before_the_marker(self) -> None:
         rungs = self.ladder(original=TO_DEVICE + [ASSOCIATION, PRESENT], lifted=TO_DEVICE + [FULLSCREEN, FULLSCREEN, PRESENT])

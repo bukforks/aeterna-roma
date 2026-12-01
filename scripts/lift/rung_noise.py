@@ -16,7 +16,13 @@ lifting. Each kind is classed by what the two reduced records show, nothing else
   repeat count      equal once each run of one line repeated is taken as one line (a loop that ran more or fewer times)
   content           lines one run has and the other has not (counted, and the first few of each)
 
-Exit 0 when every record that both folders hold is the same, 1 otherwise, 2 when a folder holds none.
+Noise is measured between two runs launched alike. The launch each run_original.py run writes into its provenances
+(provenance.LAUNCH: mode, arguments, switches, replay) is compared first, without the run's stamp: two runs whose
+launches differ (a run to the menu and a replay, say), or a folder whose provenances name different launches, are not
+compared. A folder whose provenances name no launch is compared, and its launch is said to be not recorded.
+
+Exit 0 when every record that both folders hold is the same, 1 otherwise, 2 when a folder holds none or the launches
+differ.
 """
 from __future__ import annotations
 
@@ -29,8 +35,42 @@ from pathlib import Path
 import compare_d3d
 import compare_rungs
 import milestones
+import provenance
 
 SAMPLES = 3  # lines of each side shown for a content difference
+LAUNCH_KEYS = ("mode", "arguments", "switches", "replay_sha256")  # what two runs' launches must share (not the stamp)
+
+
+def launches(folder: Path, role: str) -> list[dict]:
+    """The launches the folder's provenances name, each once, without the run's stamp; [] when none names one."""
+    seen: list[dict] = []
+    for name in sorted(set(provenance.SIDECARS.values())):
+        try:
+            block = json.loads((folder / f"{role}_{name}.json").read_text(encoding="utf-8")).get(provenance.LAUNCH)
+        except (OSError, ValueError, AttributeError):
+            continue
+        said = {key: block.get(key) for key in LAUNCH_KEYS} if isinstance(block, dict) else {"unread": block}
+        if block is not None and said not in seen:
+            seen.append(said)
+    return seen
+
+
+def described(launch: list[dict]) -> str:
+    if not launch:
+        return "not recorded"
+    value = lambda v: (" ".join(map(str, v)) if isinstance(v, list) else "" if v is None else str(v)) or "none"  # noqa: E731
+    return " AND ".join(", ".join(f"{key} {value(v)}" for key, v in one.items()) for one in launch)
+
+
+def launch_refusal(a: Path, b: Path, role: str) -> str | None:
+    """Why the two runs are not compared for their launches; None when they may be."""
+    la, lb = launches(a, role), launches(b, role)
+    mixed = [str(f) for f, launch in ((a, la), (b, lb)) if len(launch) > 1]
+    if mixed:
+        return f"not compared: the provenances in {' and in '.join(mixed)} name different launches"
+    if la and lb and la != lb:
+        return f"not compared: the two runs were launched differently: A {described(la)} | B {described(lb)}"
+    return None
 
 
 def collapse(lines: list[str]) -> list[str]:
@@ -135,6 +175,11 @@ def main(argv=None) -> int:
     ap.add_argument("--role", default="original", help="the records' role prefix (original or lifted)")
     ap.add_argument("--json", type=Path, help="also write the result here")
     args = ap.parse_args(argv)
+    refused = launch_refusal(args.a, args.b, args.role)
+    if refused:
+        print(refused)
+        return 2
+    print(f"launch: A {described(launches(args.a, args.role))} | B {described(launches(args.b, args.role))}")
     result = noise(args.a, args.b, args.role)
     if all(r["class"] == "not compared" for r in result.values()):
         print(f"no {args.role} record in both {args.a} and {args.b}")
@@ -142,7 +187,8 @@ def main(argv=None) -> int:
     for kind, r in result.items():
         print(describe(kind, r))
     if args.json:
-        args.json.write_text(json.dumps({"a": str(args.a), "b": str(args.b), "role": args.role, "kinds": result}, indent=1,
+        args.json.write_text(json.dumps({"a": str(args.a), "b": str(args.b), "role": args.role, "kinds": result,
+                                         "launch": {"a": launches(args.a, args.role), "b": launches(args.b, args.role)}}, indent=1,
                                         ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
     return 0 if all(r["class"] in ("same", "not compared") for r in result.values()) else 1
 

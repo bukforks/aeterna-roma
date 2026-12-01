@@ -22,6 +22,13 @@ record without a provenance, one whose provenance names no process (the watcher 
 any image or DLL but these, and names a path under the Steam folder as such. lifted_refusal() gives it for a lifted
 record whose live.exe or lifted.dll is not the checkout's generated/lifted/live one: a record of another build or an
 older run. layer_note() says, without refusing, when the two sides ran under different layers.
+
+THE LAUNCH. scripts/lift/run_original.py adds to each provenance its watchers wrote for a run a "launch" block: the
+run's stamp, its mode (menu, battle or replay), the game's arguments, the user.script.txt switches and the replay's
+SHA-256. The rungs compare start-up to the main menu, so original_refusal() refuses a record whose provenance names a
+launch of any mode but menu (a battle or replay launch starts with other switches and never shows the menu). A
+provenance with no launch block (the watchers run by hand, or the run_original.py run 20261130_210657, a launch to the
+menu made before the block existed) says nothing of the launch and is compared as before.
 """
 from __future__ import annotations
 
@@ -44,6 +51,8 @@ SIDECARS = {"d3d": "provenance", "files": "provenance", "windows": "rungs_proven
 RECORD = {"d3d": "{role}.txt", "files": "{role}_files.txt", "windows": "{role}_windows.txt", "log": "{role}_log.txt",
           "mods.log": "{role}_mods.log.txt", "gfx.log": "{role}_gfx.log.txt"}  # the record of each kind a provenance vouches for
 LAYERS = r"Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers"
+LAUNCH = "launch"  # the block run_original.py adds to a provenance of its run: stamp, mode, arguments, switches, replay
+REFERENCE_MODE = "menu"  # the launch the rungs compare: start-up to the main menu
 
 
 @lru_cache(maxsize=16)
@@ -179,7 +188,22 @@ def original_refusal(records: Path, kind: str) -> str | None:
             return f"not compared: the original record is of {_named(p)}, the Steam install, not the pinned 2023 build"
         if image.get("sha256") != PINNED_EXE_SHA256 or dll.get("sha256") != PINNED_DLL_SHA256:
             return f"not compared: the original record is of {_named(p)}, not the pinned 2023 build"
-    return _unvouched(records, "original", kind, found)
+    return launch_refusal(found, sidecar("original", kind)) or _unvouched(records, "original", kind, found)
+
+
+def launch_refusal(found: dict, name: str) -> str | None:
+    """Why an original record is not of a launch to the main menu, as its provenance's launch block says; None when it
+    is, or when the provenance names no launch."""
+    launch = found.get(LAUNCH)
+    if launch is None:
+        return None
+    if not isinstance(launch, dict) or launch.get("mode") != REFERENCE_MODE:
+        said = launch if not isinstance(launch, dict) else (
+            (f"a {launch['mode']} launch" if launch.get("mode") else "a launch of no mode") + f" (run {launch.get('run') or '?'}; arguments "
+            f"{' '.join(launch.get('arguments') or []) or 'none'}; switches {'; '.join(launch.get('switches') or []) or 'none'})")
+        return (f"not compared: {name} says the original record is of {said}, not of a launch to the main menu, "
+                "which the rungs compare")
+    return None
 
 
 def lifted_refusal(records: Path, kind: str, live: Path) -> str | None:

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import sys
 import tempfile
 import unittest
@@ -79,6 +80,37 @@ class FolderTests(unittest.TestCase):
             self.assertEqual(rung_noise.main([str(a), str(b)]), 1)
         self.assertIn("d3d (whole record): repeat count, 5 lines against 4 on 1 and 1 threads; first difference at thread 1 call 4: "
                       f"A {PRESENT} | B (no more)", out.getvalue())
+
+    def test_runs_launched_differently_are_not_compared(self) -> None:
+        """Noise is between two runs launched alike: a run to the menu against a replay is refused, whatever the records."""
+        log = ["\n***  TIME TO FIRST FRAME: 9seconds\n"]
+        a, b = self.folder([f"1 {FACTORY}"], log), self.folder([f"1 {FACTORY}"], log)
+        menu = {"by": "scripts/lift/run_original.py", "run": "20261201_090000", "mode": "menu", "arguments": ["-sptest"], "switches": [],
+                "replay_sha256": None}
+        replay = {**menu, "run": "20261201_100000", "mode": "replay", "switches": ["DUMP_TICKLOGS 388;", "game_startup_mode replay det_input;"],
+                  "replay_sha256": "ab" * 32}
+        for folder, launch in ((a, menu), (b, replay)):
+            for name in ("provenance", "rungs_provenance"):
+                (folder / f"original_{name}.json").write_text(json.dumps({"processes": [], "launch": launch}), encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(rung_noise.main([str(a), str(b)]), 2)
+        self.assertEqual(out.getvalue(), "not compared: the two runs were launched differently: A mode menu, arguments -sptest, switches none, "
+                                         "replay_sha256 none | B mode replay, arguments -sptest, switches DUMP_TICKLOGS 388; game_startup_mode "
+                                         f"replay det_input;, replay_sha256 {'ab' * 32}\n")
+        (b / "original_rungs_provenance.json").write_text(json.dumps({"processes": [], "launch": {**menu, "run": "20261201_093000"}}), encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(rung_noise.main([str(a), str(b)]), 2)
+        self.assertEqual(out.getvalue(), f"not compared: the provenances in {b} name different launches\n")
+        (b / "original_provenance.json").write_text(json.dumps({"processes": [], "launch": {**menu, "run": "20261201_093000"}}), encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(rung_noise.main([str(a), str(b)]), 0, "two runs to the menu: another stamp is no other launch")
+        self.assertTrue(out.getvalue().startswith("launch: A mode menu, arguments -sptest, switches none, replay_sha256 none | B mode menu,"),
+                        out.getvalue())
+        for name in ("provenance", "rungs_provenance"):
+            (b / f"original_{name}.json").unlink()
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(rung_noise.main([str(a), str(b)]), 0)
+        self.assertIn("| B not recorded\n", out.getvalue())
 
     def test_no_records(self) -> None:
         empty = Path(self.enterContext(tempfile.TemporaryDirectory()))

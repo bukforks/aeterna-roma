@@ -8,7 +8,10 @@ writes after the run (Launch.after() on stand-ins: no game, no registry): the no
 and holds the first look's blockers before the list after the run becomes the last look, so a launcher ended in the
 settle wait leaves a stop. For replay and battle: the new profile holds only the switches battle_ticks.py gives a
 lifted run and the replay, the game is ended after the last tick log, the tick logs are collected with their
-provenance, each run's records are copied to its folder, and the records manifest names each file's run and build.
+provenance, the watchers' records of a battle or replay launch are written to its own folder only (the menu run's
+records at the records folder's top level, the rungs' reference, are left as they were), a run to the menu's records
+are copied to its folder, each provenance of a run names its launch and a replay's is refused as the menu reference,
+and the records manifest names each file's run and build.
 
 The registry lines below are in reg.exe's export format; the value names last_game_version and
 show_new_options_notification and the data 0x20004 are the ones Rome2.exe (0x402564) and empire.retail.dll
@@ -425,6 +428,87 @@ class NoteOrderTests(StandInProfile):
         self.assertIn("changed after the first look after the run", note)
         self.assertEqual(self.report()["complete"], True)
 
+    PINNED = {"pid": 1, "image": {"path": r"X:\decompilation\Total War Rome II\Rome2.exe", "sha256": provenance.PINNED_EXE_SHA256},
+              "dll": {"sha256": provenance.PINNED_DLL_SHA256}, "layer": ""}
+
+    def watched(self, launch: run_original.Launch, tag: str) -> int:
+        """Launch.after() with stand-in watchers that write their records and provenances where they are told, as
+        watch_rungs.write_watched and vfs_log do; the monitor's records are written into launch.out first, as
+        collect_monitor leaves them."""
+        def write_watched(folder, exe, program, kinds):
+            for kind, lines in kinds.items():
+                (folder / f"original_{kind}.txt").write_text("".join(f"{line}\n" for line in lines), encoding="utf-8", newline="\n")
+            return provenance.write(folder, "original", "rungs_provenance", [self.PINNED], list(kinds), stamp="t")[:1]
+
+        def vfs_log(exe, profile, folder, game_folder, image):
+            for kind in ("mods.log", "gfx.log"):
+                (folder / f"original_{kind}.txt").write_text(f"{tag} {kind}\n", encoding="utf-8", newline="\n")
+            provenance.write(folder, "original", "profile_provenance", [self.PINNED], ["mods.log", "gfx.log"], stamp="t")
+            return 0
+
+        watchers = mock.Mock(write_watched=write_watched, vfs_log=vfs_log)
+        launch.reg_export = lambda name: self.reg_now
+        launch.wall0, launch.game_end = time.time(), time.monotonic() - run_original.SETTLE_SECONDS - 1
+        launch.out.mkdir(parents=True, exist_ok=True)
+        (launch.out / "original.txt").write_text(f"1 {tag} Direct3D\n", encoding="utf-8", newline="\n")
+        (launch.out / "original_files.txt").write_text(f"1 data\\{tag}.pack\n", encoding="utf-8", newline="\n")
+        provenance.write(launch.out, "original", "provenance", [self.PINNED], ["d3d", "files"], stamp="t")
+        (run_original.PROFILE_ROOT / run_original.RUN_PROFILE / "logs").mkdir(parents=True, exist_ok=True)  # the game's -sptest profile
+        own_before, game_before = run_original.snapshot(self.own), run_original.snapshot(self.exe.parent)
+        launch.write_note("the launch began")
+        return launch.after(mock.Mock(returncode=0), "ended after WM_CLOSE", {"result": ([f"1 {tag} window"], [f"{tag} message"], 0)}, None,
+                            self.reg_before, own_before, game_before, watchers)
+
+    def test_a_replay_launch_leaves_the_menu_reference_as_it_was(self) -> None:
+        """The reviewer's case: menu runs, then a battle or replay launch; the records folder's top level must still be
+        the menu run's afterwards, and the replay's records must say what launch they are of."""
+        self.assertEqual(self.watched(self.launch, "menu"), 0)
+        top = {p.name: p.read_bytes() for p in self.records.iterdir() if p.is_file() and p.name.startswith("original")}
+        self.assertIn("original_log.txt", top)
+        self.assertIsNone(provenance.original_refusal(self.records, "log"))
+        time.sleep(1.1)  # another stamp, so another run folder
+        lines = run_original.battle_ticks.switches(3, True)
+        replay_file = self.records.parent / "pydna_I.replay"
+        replay_file.write_bytes(b"a stand-in replay")
+        replay = run_original.Launch(self.exe, self.records, None, 600, 30, 90, 900, mode="replay", lines=lines, replay=replay_file, ticks=3)
+        replay.run.mkdir(parents=True)
+        self.assertEqual(self.watched(replay, "replay"), 0)
+        self.assertEqual({p.name: p.read_bytes() for p in self.records.iterdir() if p.is_file() and p.name.startswith("original")}, top,
+                         "a replay launch writes nothing into the records folder's top level")
+        self.assertIsNone(provenance.original_refusal(self.records, "log"), "the menu reference is still compared")
+        out = replay.run / "records"
+        self.assertEqual((out / "original_log.txt").read_text(encoding="utf-8"), "replay message\n")
+        for kind in provenance.RECORD:
+            self.assertTrue((out / provenance.RECORD[kind].format(role="original")).is_file(), kind)
+            self.assertEqual(provenance.original_refusal(out, kind),
+                             f"not compared: {provenance.sidecar('original', kind)} says the original record is of a replay launch (run "
+                             f"{replay.stamp}; arguments -sptest; switches {'; '.join(lines)}), not of a launch to the main menu, which the "
+                             "rungs compare", kind)
+        stamped = sorted(p.name for p in out.glob("original*provenance.json"))
+        self.assertEqual(len(stamped), 6, "each provenance and its dated copy")
+        for name in stamped:
+            block = json.loads((out / name).read_text(encoding="utf-8"))[provenance.LAUNCH]
+            self.assertEqual((block["mode"], block["run"], block["switches"], block["replay_sha256"]),
+                             ("replay", replay.stamp, lines, run_original.file_sha256(replay_file)), name)
+        report = json.loads((replay.run / "launch.json").read_text(encoding="utf-8"))
+        self.assertTrue(report["records_written"] and all(k.startswith(f"runs/{replay.stamp}/records/") for k in report["records_written"]),
+                        report["records_written"])
+        self.assertEqual(report["provenances_with_the_launch"], stamped)
+
+    def test_a_menu_run_s_provenances_say_the_launch(self) -> None:
+        earlier = self.records / "original_20261130_210753_provenance.json"
+        earlier.write_text('{"processes": []}\n', encoding="utf-8")
+        os.utime(earlier, (time.time() - 600, time.time() - 600))
+        self.assertEqual(self.watched(self.launch, "menu"), 0)
+        self.assertEqual(earlier.read_text(encoding="utf-8"), '{"processes": []}\n', "an earlier run's provenance is not this run's")
+        for folder in (self.records, self.launch.run / "records"):
+            for name in ("original_provenance.json", "original_rungs_provenance.json", "original_profile_provenance.json"):
+                block = json.loads((folder / name).read_text(encoding="utf-8"))[provenance.LAUNCH]
+                self.assertEqual((block["mode"], block["run"], block["arguments"], block["switches"], block["replay_sha256"]),
+                                 ("menu", self.launch.stamp, ["-sptest"], [], None), folder / name)
+        for kind in provenance.RECORD:
+            self.assertIsNone(provenance.original_refusal(self.records, kind), kind)
+
     def test_a_note_another_hand_changed_stays(self) -> None:
         self.launch.write_note("the launch began")
         with open(run_original.STATE / run_original.BLOCKED, "a", encoding="utf-8", newline="\n") as note:
@@ -515,8 +599,19 @@ class BattleModeTests(StandInProfile):
         self.assertTrue(launch.report["ticks"]["desync"] and launch.report["ticks"]["last_written"])
         self.assertIsNone(run_original.battle_ticks.unvouched(ticks, found))
 
-    def test_this_run_s_records_are_copied(self) -> None:
-        launch = self.launch()
+    def test_the_watchers_folder(self) -> None:
+        """The records folder's top level for a run to the menu only; a battle or replay launch's own folder."""
+        menu = run_original.Launch(self.exe, self.records, None, 600, 30, 90, 900)
+        replay = self.launch()
+        self.assertEqual(menu.out, self.records)
+        self.assertEqual(replay.out, replay.run / "records")
+        self.assertEqual(menu.monitor_command("wait")[-3:], ["wait", "--out", str(self.records)])
+        self.assertEqual(replay.monitor_command("collect", "--no-rearm")[-4:], ["collect", "--no-rearm", "--out", str(replay.run / "records")])
+        self.assertEqual(replay.report["records_folder"], str(replay.run / "records"))
+
+    def test_a_menu_run_s_records_are_copied(self) -> None:
+        launch = run_original.Launch(self.exe, self.records, None, 600, 30, 90, 900)
+        launch.run.mkdir(parents=True, exist_ok=True)
         launch.wall0 = time.time()
         for name in ("original.txt", "original_log.txt", "original_rungs_provenance.json", "lifted.txt"):
             (self.records / name).write_text(name, encoding="utf-8")
@@ -526,19 +621,37 @@ class BattleModeTests(StandInProfile):
         launch.copy_records()
         self.assertEqual(sorted(p.name for p in (launch.run / "records").iterdir()), ["original.txt", "original_log.txt", "original_rungs_provenance.json"])
 
+    def test_a_replay_launch_copies_nothing_from_the_records_folder(self) -> None:
+        launch = self.launch()
+        launch.wall0 = time.time()
+        (self.records / "original_log.txt").write_text("written in the replay's time by another hand", encoding="utf-8")
+        launch.out.mkdir()
+        (launch.out / "original_log.txt").write_text("the replay's", encoding="utf-8")
+        launch.copy_records()
+        self.assertEqual(sorted(p.name for p in launch.out.iterdir()), ["original_log.txt"])
+        self.assertEqual((launch.out / "original_log.txt").read_text(encoding="utf-8"), "the replay's")
+        self.assertEqual(launch.report["records_copied"], [])
+
     def test_the_manifest(self) -> None:
-        run = self.records / "runs" / "20261201_090000"
-        run.mkdir()
-        (run / "launch.json").write_text(json.dumps({"mode": "replay", "arguments": ["-sptest"], "switches": ["DUMP_TICKLOGS 3"], "replay_sha256": "ab" * 32,
-                                                     "build": {"exe_sha256": "1" * 64, "dll_sha256": "2" * 64},
-                                                     "records_written": {"original_log.txt": 5}}), encoding="utf-8")
+        build = {"exe_sha256": "1" * 64, "dll_sha256": "2" * 64}
+        menu, replay = self.records / "runs" / "20261201_090000", self.records / "runs" / "20261201_091000"
+        (replay / "records").mkdir(parents=True)
+        menu.mkdir()
+        (menu / "launch.json").write_text(json.dumps({"mode": "menu", "arguments": ["-sptest"], "switches": [], "replay_sha256": None, "build": build,
+                                                      "records_written": {"original_log.txt": 5}}), encoding="utf-8")
+        (replay / "launch.json").write_text(json.dumps({"mode": "replay", "arguments": ["-sptest"], "switches": ["DUMP_TICKLOGS 3"], "replay_sha256": "ab" * 32,
+                                                        "build": build, "records_written": {"runs/20261201_091000/records/original_log.txt": 3}}),
+                                            encoding="utf-8")
         (self.records / "original_log.txt").write_bytes(b"12345")
+        (replay / "records" / "original_log.txt").write_bytes(b"123")
         (self.records / "loose.txt").write_bytes(b"x")
         path = run_original.write_manifest(self.records)
         rows = {r.split("\t")[0]: r.split("\t") for r in path.read_text(encoding="utf-8").splitlines()[1:]}
         self.assertEqual(rows["original_log.txt"][1:4], ["5", "5994471abb01112afcc18159f6cc74b4f511b99806da59b3caf5a9c173cacfc5", "20261201_090000"])
-        self.assertEqual(rows["original_log.txt"][4:], ["Rome2.exe 1111111111111111, empire.retail.dll 2222222222222222",
-                                                        f"replay, arguments -sptest, switches DUMP_TICKLOGS 3, replay sha256 {'ab' * 32}"])
+        self.assertEqual(rows["original_log.txt"][4:], ["Rome2.exe 1111111111111111, empire.retail.dll 2222222222222222", "menu, arguments -sptest"])
+        self.assertEqual(rows["runs/20261201_091000/records/original_log.txt"][3:],
+                         ["20261201_091000", "Rome2.exe 1111111111111111, empire.retail.dll 2222222222222222",
+                          f"replay, arguments -sptest, switches DUMP_TICKLOGS 3, replay sha256 {'ab' * 32}"])
         self.assertEqual(rows["runs/20261201_090000/launch.json"][3], "20261201_090000")
         self.assertEqual(rows["loose.txt"][3:], ["", "", ""])
         self.assertNotIn(run_original.MANIFEST, rows)

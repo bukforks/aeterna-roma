@@ -1102,10 +1102,15 @@ the images it saw alive, their SHA-256, PE TimeDateStamps, the DLL beside
 them, bitness, start time and compatibility layer, and the SHA-256 of each
 record it vouches for. A comparison says "not compared:" for an original record
 with no provenance, one whose provenance names no program, one of any other
-build or under the Steam folder, a lifted record whose `live.exe` or
-`lifted.dll` is not the checkout's `generated/lifted/live` one, and any record
-changed since its provenance was written. Different compatibility layers on the
-two sides are said after the result. `port/lifted_live/verify_rungs.schema.json`
+build or under the Steam folder, an original record whose provenance says it is
+of a launch other than one to the main menu (the `launch` block
+`run_original.py` adds: a `battle` or `replay` launch), a lifted record whose
+`live.exe` or `lifted.dll` is not the checkout's `generated/lifted/live` one,
+and any record changed since its provenance was written. A provenance with no
+`launch` block (a watcher run by hand, or the first `run_original.py` run,
+`20261130_210657`, a run to the menu) says nothing of the launch and is
+compared as before. Different compatibility layers on the two sides are said
+after the result. `port/lifted_live/verify_rungs.schema.json`
 is the form of a future `verify_rungs.json` holding these results; no tool
 writes it yet.
 
@@ -1176,12 +1181,16 @@ like for like only once both start from the same profile contents; until then
 a difference in `mods.log.txt`, `gfx.log.txt`, the windows or the log may come
 from the profile.
 
-Each run's records are also copied to `runs\<stamp>\records`, and
+The top level of the records folder holds the records of the last run to the
+menu: the reference `compare_rungs.py`, `gate.py` and `milestones.py` compare
+with `--records`. A run to the menu's records
+are also copied to `runs\<stamp>\records`, and
 `scripts/lift/rung_noise.py <runs\A\records> <runs\B\records>` compares two runs
 of the same build as the rungs compare them, classing each difference (order
 only, thread numbering or assignment, a repeated line's count, content): the
 noise floor below which an original-against-lifted difference says nothing of
-the lifting. `run_original.py manifest` (and every launch) rewrites
+the lifting. It refuses two runs whose provenances name different launches
+(mode, arguments, switches, replay). `run_original.py manifest` (and every launch) rewrites
 `MANIFEST.tsv` in the records folder: each file's SHA-256, run, build and the
 run's conditions.
 
@@ -1190,8 +1199,13 @@ starts the original on a new `Rome2_autotest` holding only the switches
 `battle_ticks.py run` gives a lifted run (`battle_ticks.switches`) and the
 replay, ends it after the engine's `sync_logger_tick_<N-1>_replay.txt`, and
 keeps the tick logs in `runs\<stamp>\ticks` with `ticks_provenance.json` (the
-image and DLL, the switches, no preferences at the start). `battle_ticks.py run`
-writes the same provenance for the lifted side. `battle_ticks.py compare
+image and DLL, the switches, no preferences at the start). Its watchers write
+their records (the Direct3D record, the file opens, the windows, the log,
+`mods.log.txt`, `gfx.log.txt`, their provenances, the monitor's trace and log)
+to `runs\<stamp>\records` only, so a battle or replay launch leaves the menu
+reference at the top level as it was, and its provenances name the launch, so
+its records are refused as that reference wherever they are put.
+`battle_ticks.py run` writes the same tick provenance for the lifted side. `battle_ticks.py compare
 <original ticks> <lifted ticks>` names tick 0, the engine's `replay_desync.txt`,
 the conflict tick and both sides' conditions (replay SHA-256, switches, packs,
 preferences at the start); a difference voids the comparison and one not

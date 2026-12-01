@@ -206,15 +206,17 @@ class CheckTests(unittest.TestCase):
         (self.live / "lifted.dll").write_bytes(b"a lifted.dll")
 
     def vouch(self, original: dict = PINNED, dll: str = provenance.PINNED_DLL_SHA256, lifted_dll: str | None = None,
-              layers: tuple[str, str] = ("", "")) -> None:
-        """Provenances for every record now in the folder: the original's as of `original` and `dll`, the lifted run's as
-        of self.live's live.exe and lifted.dll (or lifted_dll)."""
+              layers: tuple[str, str] = ("", ""), launch: dict | None = None) -> None:
+        """Provenances for every record now in the folder: the original's as of `original` and `dll` (and the launch
+        run_original.py writes into them, when given), the lifted run's as of self.live's live.exe and lifted.dll (or
+        lifted_dll)."""
         lifted = {"path": str(self.live / "live.exe"), "sha256": provenance.sha256(self.live / "live.exe")}
         for role, image, companion, layer in (("original", original, dll, layers[0]),
                                               ("lifted", lifted, lifted_dll or provenance.sha256(self.live / "lifted.dll"), layers[1])):
             process = {"pid": 1, "image": image, "dll": {"sha256": companion}, "layer": layer}
+            extra = {provenance.LAUNCH: launch} if launch is not None and role == "original" else {}
             for kinds in (["d3d", "files"], ["windows", "log"], ["mods.log", "gfx.log"]):
-                provenance.write(self.records, role, provenance.SIDECARS[kinds[0]], [process], kinds, stamp="test")
+                provenance.write(self.records, role, provenance.SIDECARS[kinds[0]], [process], kinds, stamp="test", **extra)
 
     def check(self, name: str, *args) -> tuple[bool, str]:
         self.vouch()
@@ -317,6 +319,36 @@ class CheckTests(unittest.TestCase):
         provenance.write(self.records, "original", "rungs_provenance", [], ["windows", "log"], stamp="test")
         self.assertEqual(window()[1], "not compared: original_rungs_provenance.json names no program (the watcher did not see it alive), so the "
                                       "record is not known to be of the pinned 2023 build")
+
+    def test_only_a_launch_to_the_menu_is_the_original(self) -> None:
+        """A record whose provenance says it is of a battle or replay launch (run_original.py's launch block) is not the
+        menu reference; one of a launch to the menu, or one whose provenance names no launch, is compared."""
+        for name, lines in (("original_windows.txt", PROBE_WINDOWS), ("lifted_windows.txt", PROBE_WINDOWS), ("original_gfx.log.txt", GFX),
+                            ("lifted_gfx.log.txt", GFX), ("original_log.txt", ["a message"])):
+            written(self.records, name, lines)
+        switches = ["constant_random_seed true;", "DUMP_TICKLOGS 388;", "force_exit_after_battle true;", "game_startup_mode replay det_input;"]
+        replay = {"by": "scripts/lift/run_original.py", "run": "20261201_100000", "mode": "replay", "arguments": ["-sptest"], "switches": switches,
+                  "replay_sha256": "ab" * 32}
+        self.vouch(launch=replay)
+        said = ("says the original record is of a replay launch (run 20261201_100000; arguments -sptest; switches constant_random_seed true;; "
+                "DUMP_TICKLOGS 388;; force_exit_after_battle true;; game_startup_mode replay det_input;), not of a launch to the main menu, which "
+                "the rungs compare")
+        self.assertEqual(compare_rungs.window_check(self.records, "", self.live), (False, f"not compared: original_rungs_provenance.json {said}"))
+        self.assertEqual(compare_rungs.gfx_check(self.records, "", self.live), (False, f"not compared: original_profile_provenance.json {said}"))
+        self.assertEqual(compare_rungs.log_check(self.records, RUN_LOG), (False, f"not compared: original_rungs_provenance.json {said}"))
+        self.vouch(launch={**replay, "mode": "battle"})
+        self.assertIn("is of a battle launch", compare_rungs.window_check(self.records, "", self.live)[1])
+        self.vouch(launch={"mode": None})
+        self.assertIn("is of a launch of no mode (run ?; arguments none; switches none)",compare_rungs.window_check(self.records, "", self.live)[1])
+        self.vouch(launch="menu")
+        self.assertEqual(compare_rungs.window_check(self.records, "", self.live)[1],
+                         "not compared: original_rungs_provenance.json says the original record is of menu, not of a launch to the main menu, "
+                         "which the rungs compare", "a launch block that is not one run_original.py writes")
+        self.vouch(launch={**replay, "mode": "menu", "switches": []})
+        self.assertEqual(compare_rungs.window_check(self.records, "", self.live),
+                         (True, "the program's windows as first seen: 1 in the lifted run against the original's 1, the same"))
+        self.vouch()
+        self.assertTrue(compare_rungs.window_check(self.records, "", self.live)[0], "a provenance that names no launch")
 
     def test_different_compatibility_layers_are_said(self) -> None:
         written(self.records, "original_windows.txt", PROBE_WINDOWS)
