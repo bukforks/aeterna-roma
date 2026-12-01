@@ -259,11 +259,11 @@
       "run": [],
       "status": "REACHED",
       "evidence": [
-        "REACHED: guest address 107b34ba, first at 558.556 s, thread 7804 (main)"
+        "REACHED: guest address 107b34ba, first at 569.301 s, thread 24212 (main)"
       ],
-      "archive": "20261201-063230-2b35d78b19",
-      "log_sha256": "3ada4f9f75b3c0b16eea7e5d6978ec030a1b04680e13611b7cfbbc4f83f59d36",
-      "log": "generated/lifted/battle_ticks/t2_end_turn/run.txt",
+      "archive": "20261201-065406-b17af8dc7e",
+      "log_sha256": "328275d009885119c5b16d399a683b242d2007cbfddf046229d0471e9748c99a",
+      "log": "generated/lifted/battle_ticks/t4_next_turn/run.txt",
       "build": {
         "live_exe_sha256": "72b41117beaac9cbe8da8151275c02ee21e9b5fd74a98fb70b301abf807b9593",
         "lifted_dll_sha256": "cdf36111c43b86953b424febeb50a37bbf09b208480c2470ab19dd288e1bb04f",
@@ -281,7 +281,7 @@
           "--game-dir",
           "Total War Rome II",
           "--profile",
-          "generated\\lifted\\battle_ticks\\t2_end_turn\\profile",
+          "generated\\lifted\\battle_ticks\\t4_next_turn\\profile",
           "--max-insns",
           "0",
           "--max-frames",
@@ -289,15 +289,13 @@
           "--max-seconds",
           "2700",
           "--stop-file",
-          "generated\\lifted\\battle_ticks\\t2_end_turn\\stop.request",
+          "generated\\lifted\\battle_ticks\\t4_next_turn\\stop.request",
           "--input",
-          "on:rom_politics_rome_council;200:click:1920,1298@3840x2160;250:click:3723,2123@3840x2160;300:click:1883,1038@3840x2160",
+          "on:rom_politics_rome_council;200:click:1920,1298@3840x2160;250:click:3723,2123@3840x2160;300:click:1883,1038@3840x2160;on:rom_politics_carthage_council;on:rom_politics_rome_julia;150:move:100,100@3840x2160",
           "--screenshots",
-          "625:generated\\lifted\\battle_ticks\\t2_end_turn\\shots\\frame_625.bmp;660:generated\\lifted\\battle_ticks\\t2_end_turn\\shots\\frame_660.bmp;700:generated\\lifted\\battle_ticks\\t2_end_turn\\shots\\frame_700.bmp;800:generated\\lifted\\battle_ticks\\t2_end_turn\\shots\\frame_800.bmp;1000:generated\\lifted\\battle_ticks\\t2_end_turn\\shots\\frame_1000.bmp;1300:generated\\lifted\\battle_ticks\\t2_end_turn\\shots\\frame_1300.bmp;1700:generated\\lifted\\battle_ticks\\t2_end_turn\\shots\\frame_1700.bmp;2200:generated\\lifted\\battle_ticks\\t2_end_turn\\shots\\frame_2200.bmp;3000:generated\\lifted\\battle_ticks\\t2_end_turn\\shots\\frame_3000.bmp;4000:generated\\lifted\\battle_ticks\\t2_end_turn\\shots\\frame_4000.bmp",
+          "700:generated\\lifted\\battle_ticks\\t4_next_turn\\shots\\frame_700.bmp;1200:generated\\lifted\\battle_ticks\\t4_next_turn\\shots\\frame_1200.bmp;2000:generated\\lifted\\battle_ticks\\t4_next_turn\\shots\\frame_2000.bmp;3000:generated\\lifted\\battle_ticks\\t4_next_turn\\shots\\frame_3000.bmp;4500:generated\\lifted\\battle_ticks\\t4_next_turn\\shots\\frame_4500.bmp",
           "--last-frame",
-          "generated\\lifted\\battle_ticks\\t2_end_turn\\shots\\last_frame.bmp",
-          "--stop-after",
-          "107e6da0+120"
+          "generated\\lifted\\battle_ticks\\t4_next_turn\\shots\\last_frame.bmp"
         ]
       },
       "recorded": "2026-12-01"
