@@ -154,9 +154,7 @@ def step_run(record: bool) -> tuple[bool, str]:
         _, text = command(str(LIFT / "build_live.py"), "--run")  # ends at a STOP: see the module text
     before = json.loads(milestones.LADDER.read_text(encoding="utf-8"))
     after = milestones.build(ROOT)
-    lost = [f"{b['title']} ({'compared' if b['compared'] and not a['compared'] else 'reached'} before)"
-            for b, a in zip(before["rungs"], after["rungs"]) if (b["reached"] and not a["reached"]) or (b["compared"] and not a["compared"])]
-    gained = [a["title"] for b, a in zip(before["rungs"], after["rungs"]) if a["reached"] and not b["reached"]]
+    lost, gained = milestones.lost_and_gained(before, after)
     if record and not lost:
         milestones.main([])
     report = [f"stopped at: {after['run']['stopped_at']}", f"reached: {', '.join(r['title'] for r in after['rungs'] if r['reached']) or 'nothing'}"]

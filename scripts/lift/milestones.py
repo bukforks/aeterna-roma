@@ -4,6 +4,12 @@ is compared with the original.
     python scripts/lift/milestones.py [--root <checkout>] [--records <dir>]   rewrite the ladder from <checkout>'s last run
     python scripts/lift/milestones.py --check                                 the README row is the one the ladder gives
 
+A rewrite that would lose a rung the committed ladder has reached or compared writes nothing and exits 1, naming the
+rungs ("would lose: ...") and the log; --allow-loss writes it anyway. A rewrite keeps the log it was made from outside
+the checkout (scripts/lift/run_archive.py: %LOCALAPPDATA%\\aeterna\\runs, or --archive DIR) and puts the log's sha256,
+the archive folder's name, the binaries' sha256 and, when generated/lifted/live/status.json is the record of that same
+log, the command that made the run into the ladder's "run" block.
+
 A rung is REACHED when the last run of live.exe (build_live.py --run: generated/lifted/live/last_run.txt) shows
 what the rung's rule below names: a line the runner prints, a line the game prints, or a count in the runner's
 "imports called" list. A rung is COMPARED when it is reached and a check of the lifted run against the original
@@ -50,12 +56,14 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
 import compare_d3d
 import compare_rungs
 import live_probes
+import run_archive
 
 ROOT = Path(__file__).resolve().parents[2]
 BATTLE_CONFLICT = 0x1018583F  # the battle rung's probe (module text); port/lifted_live/probes.tsv lists it
@@ -221,6 +229,41 @@ def build(root: Path, records: Path = RECORDS) -> dict:
             "rungs": rungs}
 
 
+def lost_and_gained(before: dict, after: dict) -> tuple[list[str], list[str]]:
+    """The rungs of before that after no longer reaches or compares ('<title> (reached before)' or '(compared
+    before)'), and the titles of the rungs after reaches that before did not."""
+    old = {r["id"]: r for r in before["rungs"]}
+    new = {r["id"]: r for r in after["rungs"]}
+    none = {"reached": False, "compared": False}
+    lost = [f"{b['title']} ({'compared' if b['compared'] and not a['compared'] else 'reached'} before)"
+            for b in before["rungs"] for a in [new.get(b["id"], none)]
+            if (b["reached"] and not a["reached"]) or (b["compared"] and not a["compared"])]
+    gained = [a["title"] for a in after["rungs"] if a["reached"] and not old.get(a["id"], none)["reached"]]
+    return lost, gained
+
+
+def keep_run(root: Path, archive: Path, ladder: dict, argv: list[str]) -> Path:
+    """Keeps the log the ladder was built from (run_archive.py) and names it, with the binaries, in ladder['run'].
+    argv: this script's arguments, for the archive's command.txt."""
+    live = root / "generated" / "lifted" / "live"
+    log = live / "last_run.txt"
+    log_sha256 = run_archive.sha256(log)
+    try:  # build_live.py's record of its last run, when it is the run of this log
+        status = json.loads((live / "status.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        status = {}
+    if status.get("log_sha256") != log_sha256:
+        status = {}
+    binaries = {name: status.get(key) or run_archive.sha256(live / name)
+                for name, key in (("live.exe", "live_exe_sha256"), ("lifted.dll", "lifted_dll_sha256")) if status.get(key) or (live / name).exists()}
+    run_command = (f"run: {status['command']}\nbinaries: as the run used them (generated/lifted/live/status.json)" if status else
+                   "run: not known (generated/lifted/live/status.json is not the record of this log)\nbinaries: those in the checkout when the ladder was written")
+    folder = run_archive.keep(log, archive, root, f"{run_command}\nladder written by: milestones.py {subprocess.list2cmdline(argv)}", binaries)
+    ladder["run"].update({"log_sha256": log_sha256, "archive": folder.name, "command": status.get("command"),
+                          **{f"{name.replace('.', '_')}_sha256": digest for name, digest in binaries.items()}})
+    return folder
+
+
 def row(ladder: dict) -> str:
     rungs = ladder["rungs"]
     reached, compared = [r for r in rungs if r["reached"]], [r for r in rungs if r["compared"]]
@@ -242,6 +285,10 @@ def main(argv=None) -> int:
     ap.add_argument("--root", type=Path, default=ROOT, help="checkout whose last run and start-up comparison are read")
     ap.add_argument("--records", type=Path, default=RECORDS, help="folder of the watched records original.txt and lifted.txt")
     ap.add_argument("--check", action="store_true", help="only check that the README row is the ladder's")
+    ap.add_argument("--allow-loss", "--allow-regress", dest="allow_loss", action="store_true",
+                    help="write the ladder even when it loses a rung the committed one has reached or compared")
+    ap.add_argument("--archive", type=Path, default=run_archive.DEFAULT_ROOT,
+                    help="folder that keeps the logs ladders are written from (default: %(default)s)")
     args = ap.parse_args(argv)
     readme = README.read_text(encoding="utf-8")
     if args.check:
@@ -251,7 +298,14 @@ def main(argv=None) -> int:
             print("README.md: the 'Live x64 run milestones' row is not the one port/lifted_live/milestones.json gives", file=sys.stderr)
             return 1
         return 0
-    ladder = build(args.root.resolve(), args.records)
+    root = args.root.resolve()
+    ladder = build(root, args.records)
+    lost, _ = lost_and_gained(json.loads(LADDER.read_text(encoding="utf-8")), ladder) if LADDER.exists() else ([], [])
+    if lost and not args.allow_loss:
+        print(f"would lose: {', '.join(lost)}\nnot written: {LADDER.name} and the README row stay as they are; the run log "
+              f"{root / 'generated' / 'lifted' / 'live' / 'last_run.txt'} does not reach that far (--allow-loss writes it)", file=sys.stderr)
+        return 1
+    print(f"run log kept in {keep_run(root, args.archive, ladder, sys.argv[1:] if argv is None else list(argv))}")
     LADDER.write_text(json.dumps(ladder, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
     text = row(ladder)
     if ROW.search(readme):

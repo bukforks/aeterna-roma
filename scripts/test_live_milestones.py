@@ -3,15 +3,21 @@
 
 Needs neither the game nor a compiler: the committed ladder must be well formed, a ladder (no rung held above
 one that is not), and the README must hold exactly the row the ladder gives. The rules and the Direct3D comparison
-are run on a small log and small records written to a temporary folder.
+are run on a small log and small records written to a temporary folder, and so is a rewrite of the ladder (refused
+when it would lose a rung; the log it is made from kept in an archive folder).
 """
 from __future__ import annotations
 
+import contextlib
+import gzip
+import hashlib
+import io
 import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts" / "lift"))
@@ -243,6 +249,116 @@ class BuildTests(unittest.TestCase):
         rungs = self.ladder(LOG.replace(" IDXGISwapChain#8=232", ""), original=TO_DEVICE + [PRESENT], lifted=TO_DEVICE + [PRESENT])
         self.assertEqual([rungs[key]["compared"] for key in D3D_RUNGS], [True, True, False])
         self.assertTrue(rungs["present"]["comparison"].endswith("every thread's the same; not counted: the last run does not reach this rung"))
+
+
+class WriteTests(unittest.TestCase):
+    """milestones.main writing the ladder, in a temporary checkout with its own ladder, README and archive folder: it
+    writes nothing when a rung reached before would be lost, and keeps the log it writes a ladder from."""
+
+    def setUp(self) -> None:
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.live = self.root / "generated" / "lifted" / "live"
+        self.live.mkdir(parents=True)
+        self.archive = self.root / "runs"
+        self.readme = self.root / "README.md"
+        self.readme.write_text("| Status | x |\n| Lifted C differential tests | x |\n", encoding="utf-8", newline="\n")
+        self.enterContext(mock.patch.object(milestones, "LADDER", self.root / "milestones.json"))
+        self.enterContext(mock.patch.object(milestones, "README", self.readme))
+
+    def log(self, text: str) -> Path:
+        path = self.live / "last_run.txt"
+        path.write_text(text, encoding="utf-8", newline="\n")
+        return path
+
+    def main(self, *extra: str) -> tuple[int, str]:
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said), contextlib.redirect_stdout(io.StringIO()):
+            code = milestones.main(["--root", str(self.root), "--records", str(self.root), "--archive", str(self.archive), *extra])
+        return code, said.getvalue()
+
+    def files(self) -> tuple[bytes, bytes]:
+        return milestones.LADDER.read_bytes(), self.readme.read_bytes()
+
+    def kept(self) -> list[Path]:
+        return sorted(p for p in self.archive.iterdir() if p.is_dir()) if self.archive.exists() else []
+
+    def test_a_ladder_that_loses_a_rung_is_not_written(self) -> None:
+        self.log(LOG + CONFLICT)
+        self.assertEqual(self.main(), (0, ""))
+        written = self.files()
+        self.assertTrue(json.loads(written[0])["rungs"][-1]["reached"])
+        self.log(LOG)  # a menu run: no 1018583f line
+        code, said = self.main()
+        self.assertEqual(code, 1)
+        self.assertIn("would lose: battle (reached before)", said)
+        self.assertIn(str(self.live / "last_run.txt"), said)
+        self.assertEqual(self.files(), written)
+        self.assertEqual(len(self.kept()), 1, "nothing is kept for a ladder not written")
+        self.assertEqual(self.main("--check")[0], 0)
+
+    def test_allow_loss_writes_it(self) -> None:
+        self.log(LOG + CONFLICT)
+        self.main()
+        self.log(LOG)
+        for flag in ("--allow-loss", "--allow-regress"):
+            self.assertEqual(self.main(flag)[0], 0)
+            self.assertFalse(json.loads(milestones.LADDER.read_text(encoding="utf-8"))["rungs"][-1]["reached"])
+            self.log(LOG + CONFLICT)
+            self.main()
+            self.log(LOG)
+
+    def test_a_log_that_keeps_every_rung_is_written_and_kept(self) -> None:
+        self.log(LOG)
+        self.assertEqual(self.main()[0], 0)
+        log = self.log(LOG + CONFLICT)
+        (self.live / "live.exe").write_bytes(b"MZ live")
+        self.assertEqual(self.main()[0], 0)
+        self.assertEqual(self.main("--check")[0], 0)
+        ladder = json.loads(milestones.LADDER.read_text(encoding="utf-8"))
+        folder = self.archive / ladder["run"]["archive"]
+        self.assertIn(folder, self.kept())
+        unpacked = gzip.decompress((folder / "last_run.txt.gz").read_bytes())
+        self.assertEqual(hashlib.sha256(unpacked).hexdigest(), ladder["run"]["log_sha256"])
+        self.assertEqual(unpacked, log.read_bytes())
+        self.assertIn("stopped_at", ladder["run"])  # gate.py reads it
+        self.assertEqual(ladder["run"]["live_exe_sha256"], hashlib.sha256(b"MZ live").hexdigest())
+        self.assertIsNone(ladder["run"]["command"])
+        self.assertIn("run: not known", (folder / "command.txt").read_text(encoding="utf-8"))
+        self.assertEqual((folder / "sha256.txt").read_text(encoding="utf-8"),
+                         f"{ladder['run']['log_sha256']}  last_run.txt\n{ladder['run']['live_exe_sha256']}  live.exe\n")
+        self.assertEqual(self.main()[0], 0)  # the same log again: kept once
+        self.assertEqual(len(self.kept()), 2)
+
+    def test_the_run_s_own_status_names_its_command_and_binaries(self) -> None:
+        log = self.log(LOG + CONFLICT)
+        shot = self.root / "f120.bmp"
+        shot.write_bytes(b"BM" + bytes(64))
+        log = self.log(LOG + f"REACHED: saved screenshot {shot} (8x8 fmt=28) at frame 120\n"
+                       f"REACHED: saved screenshot {self.root / 'gone.bmp'} (8x8 fmt=28) at frame 130\n" + CONFLICT)
+        status = {"log_sha256": hashlib.sha256(log.read_bytes()).hexdigest(), "command": "build_live.py --run -- --max-frames 9",
+                  "live_exe_sha256": "e" * 64, "lifted_dll_sha256": "d" * 64}
+        (self.live / "status.json").write_text(json.dumps(status), encoding="utf-8")
+        self.assertEqual(self.main()[0], 0)
+        run = json.loads(milestones.LADDER.read_text(encoding="utf-8"))["run"]
+        self.assertEqual((run["command"], run["live_exe_sha256"], run["lifted_dll_sha256"]), (status["command"], "e" * 64, "d" * 64))
+        folder = self.archive / run["archive"]
+        self.assertEqual(gzip.decompress((folder / "f120.bmp.gz").read_bytes()), shot.read_bytes())
+        command = (folder / "command.txt").read_text(encoding="utf-8")
+        self.assertIn("run: build_live.py --run -- --max-frames 9", command)
+        self.assertIn("screenshots kept: 1 of 2", command)
+        log.write_text(LOG + CONFLICT + "one more line\n", encoding="utf-8")  # another log: the status is not its record
+        self.assertEqual(self.main()[0], 0)
+        self.assertIsNone(json.loads(milestones.LADDER.read_text(encoding="utf-8"))["run"]["command"])
+
+    def test_lost_and_gained(self) -> None:
+        def ladder(*states: tuple[bool, bool]) -> dict:
+            return {"rungs": [{"id": f"r{i}", "title": f"rung {i}", "reached": r, "compared": c} for i, (r, c) in enumerate(states)]}
+        before = ladder((True, True), (True, False), (False, False))
+        self.assertEqual(milestones.lost_and_gained(before, before), ([], []))
+        self.assertEqual(milestones.lost_and_gained(before, ladder((True, False), (True, False), (True, False))),
+                         (["rung 0 (compared before)"], ["rung 2"]))
+        self.assertEqual(milestones.lost_and_gained(before, ladder((True, True), (False, False), (False, False))),
+                         (["rung 1 (reached before)"], []))
 
 
 if __name__ == "__main__":
