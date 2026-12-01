@@ -70,6 +70,9 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(problems, ["live.exe's exit code is 1, not 0 (v)"])
         _, problems = session.check(WHOLE, None, TEST_ROUTE)
         self.assertEqual(len(problems), 1)
+        close = "[wm] WM_CLOSE for the game's window at frame 628, thread 14268; foreground window: the game's\n"
+        _, problems = session.check(close + WHOLE, {"exit_code": 0}, TEST_ROUTE)
+        self.assertEqual(problems, [f"a WM_CLOSE for the game's window: {close.strip()}"], "the quit is not the game's own")
 
     def test_the_run_record_must_be_the_log_s(self) -> None:
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -82,6 +85,36 @@ class CheckTests(unittest.TestCase):
 
 
 class RouteTests(unittest.TestCase):
+    def test_frontend_pydna(self) -> None:
+        route = session.ROUTES["frontend_pydna"]
+        self.assertEqual(next(iter(session.ROUTES)), "frontend_pydna", "the default route")
+        groups: list[list[int]] = []
+        for event in session.events_of(route).split(";"):
+            if event.startswith("on:"):
+                groups.append([])
+            else:
+                groups[-1].append(int(event.split(":", 1)[0]))
+                self.assertTrue(event.endswith(session.CLIENT) or ":key:" in event, event)
+        self.assertEqual([e for e in session.events_of(route).split(";") if e.startswith("on:")],
+                         ["on:TIME TO FIRST FRAME", "on:Imposter quality"])
+        self.assertTrue(all(g == sorted(g) for g in groups))
+        self.assertEqual(len(session.events_of(route).split(";")), 26)
+        names = [m.name for m in route.markers]
+        self.assertLess(names.index("front end"), names.index("conflict"))
+        self.assertLess(names.index("battle over"), names.index("front end again: its Quit"))
+        self.assertLess(names.index("front end again: its Quit"), names.index("PostQuitMessage(0)"))
+        self.assertEqual(route.phases, ("7", "C", "D"))
+        args = session.command("s", route)
+        self.assertEqual(args[args.index("--mode") + 1], "front_end")
+        self.assertNotIn("--mode-arg", args)
+
+    def test_the_battle_steps_are_shared(self) -> None:
+        """pydna_concede's events are frontend_pydna's battle steps 100 frames later (its frames count from the start)."""
+        concede = [s.events for s in session.ROUTES["pydna_concede"].steps]
+        self.assertEqual(concede, [s.events for s in session.shifted(session.CONCEDE, 100)])
+        self.assertEqual(concede[0], ("400:click:1920,147@3840x2160", "450:click:1920,147@3840x2160"))
+        self.assertEqual(session.shifted((session.Step("a", ("on:X", "5:key:A"), "s"),), 3)[0].events, ("on:X", "8:key:A"))
+
     def test_pydna_concede(self) -> None:
         route = session.ROUTES["pydna_concede"]
         events = session.events_of(route).split(";")

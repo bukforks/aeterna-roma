@@ -12,20 +12,31 @@ scripted input (--input): its steps, each a few events at frames counted from a 
 where each position comes from. --dry-run prints battle_ticks.py's command line and runs nothing.
 
 check: the route's markers in the run's log, each after the one before (the runner's lines: probe first hits of
-port/lifted_live/probes.tsv and the quit lines of scripts/lift/gameplay_ladder.py), no STOP line, and live.exe's exit
-code 0 (summary.json beside the log, when it is the record of that log), with the battle phases the route names among
-summary.json's (the sync logs' MANAGER::set_battle_phase entries). Exit 0 when the session is whole, 1 when not.
+port/lifted_live/probes.tsv and the quit lines of scripts/lift/gameplay_ladder.py), no STOP line, no WM_CLOSE for the
+game's window (none is scripted: the quit is the game's own), and live.exe's exit code 0 (summary.json beside the log,
+when it is the record of that log), with the battle phases the route names among summary.json's (the sync logs'
+MANAGER::set_battle_phase entries). Exit 0 when the session is whole, 1 when not. The game's own log lines are no
+markers: live.exe prints them on stderr, which the run log holds after all of stdout; an on: entry's runner line
+("[input] on:TEXT came at frame N") is printed on stdout when the line comes.
 
-pydna_ai (no input): the Pydna battle of the battle_logger start-up mode, both sides computer players; it goes into
-its conflict phase by itself and is fought to the end (phases 8 VictoryCountdown, B, C and D), and
+frontend_pydna (the default): the whole session. The front end comes up (FrontendScreenTransition, probe 0x11056dba);
+Battles > Historical Battle > Pydna > Start Battle; the battle as in pydna_concede, its frames counted from the
+game's "Imposter quality" line, which the battle's loading logs and the front end does not (m_fe_battle; m_fe_hist and
+m_fe_tick have none); End Battle on the defeat panel brings up the results screen, whose Continue goes back to the
+front end; its exit icon and the tick of its quit dialog end the game. The front end's Quit taken after the battle
+(probe 0x11049c35: 0x11049b70 goes on to build the front end's quit dialog; the battle's concede dialog is built by
+0x11211180, m_sess2: 11049c35=0) is the marker of the front end again.
+
+pydna_concede (battle start-up mode, no front end): the Pydna battle, Start Battle, the opening cinematic skipped, the
+Game Menu from the HUD, Concede Defeat and its tick (phases C then D, Complete, in the sync log), End Battle on the
+defeat panel, after which the game destroys its window and quits (PostQuitMessage(0), entry_point returns 0, process
+exit code 0). The start-up mode loads no front end (m_sess2: 11056dba=0), so it is a battle-to-exit route, not the
+front end-battle-front end session. Its frames are counted from the run's start: after its TIME TO FIRST FRAME banner
+the game logs no line in the battle (m_concede5) for an on: entry to wait for.
+
+pydna_ai (battle_logger start-up mode, no front end, no input): the Pydna battle with both sides computer players; it
+goes into its conflict phase by itself and is fought to the end (phases 8 VictoryCountdown, B, C and D), and
 force_exit_after_battle then ends the game the same way (m_logger: 1931 s).
-
-pydna_concede (the default): the Pydna battle of the battle start-up mode, Start Battle, the opening cinematic
-skipped, the Game Menu from the HUD, Concede Defeat and its tick (phases C then D, Complete, in the sync log), End
-Battle on the defeat panel, after which the game destroys its window and quits (PostQuitMessage(0), entry_point
-returns 0, process exit code 0). The start-up mode loads no front end, so the session does not pass through one; a
-route from the front end's menus into a battle is not made yet. The frames are counted from the run's start: after its
-TIME TO FIRST FRAME banner the game logs no line in the battle (m_concede5) for an on: entry to wait for.
 """
 from __future__ import annotations
 
@@ -76,36 +87,87 @@ QUIT_MARKERS = tuple(Marker(name, pattern) for name, pattern in zip(
     ("PostQuitMessage(0)", "entry_point returned 0", "DLL_PROCESS_DETACH", "process exit code 0"), gameplay_ladder.QUIT))
 
 CLIENT = "@3840x2160"  # the positions are those of a 3840x2160 client area, the screenshots' size (live.exe scales them)
+DESTROY = Marker("DestroyWindow", r"\[wm\] DestroyWindow of the game's window called from [0-9a-f]{8} ")
+# The battle's steps from Start Battle to End Battle, frames counted from the line the route waits for before them;
+# pydna_concede's frames less 100 (the run's start there, the "Imposter quality" line in frontend_pydna).
+CONCEDE = (
+    Step("start battle", (f"300:click:1920,147{CLIENT}", f"350:click:1920,147{CLIENT}"),
+         "the deployment screen's Start Battle bar (m_esc frame_380); twice, since m_esc2 and m_concede2 lost the "
+         "click at 400 (their runs had 8 and 20 frames made in the background, the others none; why is not "
+         "established), and a click in the opening cinematic leaves it playing (m_concede3 frame_470)"),
+    Step("skip the cinematic", ("440:key:ESCAPE",), "ESC skips the opening cinematic (m_esc; m_concede3 frame_580)"),
+    Step("game menu", (f"500:click:22,20{CLIENT}",),
+         "the laurel, first of the HUD's four buttons at the top left (m_concede3 frame_650), opens the Game Menu "
+         "(m_concede4 frame_630); ESC 80 frames after the skip did not (m_concede3 frame_650)"),
+    Step("concede", (f"570:click:1920,853{CLIENT}",),
+         "Concede Defeat, the Game Menu's third button (m_esc2 frame_590); the quit dialog builder 0x11211180 runs "
+         "(m_concede4)"),
+    Step("confirm", (f"640:click:1882,1036{CLIENT}",),
+         "the tick of the dialog \"You are about to quit this battle.  Are you sure?\" (m_concede4 frame_700); phase C "
+         "and probe 102224d8 follow (m_concede5)"),
+    Step("end battle", (f"730:click:1920,1106{CLIENT}",),
+         "End Battle on the Decisive Defeat panel (m_concede5 frame_1990, m_fe_battle frame_2500)"),
+)
+
+
+def shifted(steps: tuple[Step, ...], by: int) -> tuple[Step, ...]:
+    """The steps with each event's frame moved by `by` (on: entries have none)."""
+    def move(event: str) -> str:
+        frame, sep, rest = event.partition(":")
+        return f"{int(frame) + by}{sep}{rest}" if frame.isdigit() else event
+    return tuple(Step(s.name, tuple(move(e) for e in s.events), s.source) for s in steps)
+
 
 ROUTES: dict[str, Route] = {
+    "frontend_pydna": Route(
+        about="the whole session: the front end, Battles > Historical Battle > Pydna, the battle conceded and ended, the "
+              "results screen, back to the front end, and the game ended by the front end's Quit",
+        mode="front_end", mode_arg=None, force_exit=False, ticks=8000,
+        steps=(
+            Step("battles menu", ("on:TIME TO FIRST FRAME", f"250:move:35,985{CLIENT}", f"290:move:150,964{CLIENT}"),
+                 "the crossed swords, second of the front end's round buttons at the left: hovering opens its Battles "
+                 "panel (m_rec_quit frame_300); the mouse then goes into the panel (m_fe_hist)"),
+            Step("historical battle", (f"310:click:220,964{CLIENT}",),
+                 "Historical Battle, the panel's first entry (m_rec_quit frame_300); the Historical Battles map follows "
+                 "(m_fe_hist frame_360)"),
+            Step("pydna", (f"450:click:2034,1182{CLIENT}",),
+                 "Pydna's crossed swords on the map (m_fe_hist frame_850); its panel opens (m_fe_pydna2 frame_700)"),
+            Step("start", (f"600:click:1793,1363{CLIENT}",),
+                 "the panel's Start Battle, difficulty Normal (m_fe_pydna2 frame_700); the battle's slides play, then "
+                 "it loads (m_fe_battle frame_1040)"),
+            Step("battle loading", ("on:Imposter quality",),
+                 "the line the battle's loading logs (m_fe_battle: at frame 1849, the conflict probe 304 frames "
+                 "later); the steps below count from it"),
+            *CONCEDE,
+            Step("continue", (f"1000:click:1920,1456{CLIENT}", f"1100:click:1920,1456{CLIENT}"),
+                 "Continue on the results screen that End Battle brings up (m_fe_battle frame_3500; up from about 120 "
+                 "frames after End Battle, which leaves it up when not clicked); twice against a lost click"),
+            Step("front end's quit", tuple(e for f in (1500, 2000, 2700, 3600, 5000) for e in (
+                f"{f}:click:32,2115{CLIENT}", f"{f + 100}:click:1882,1177{CLIENT}")),
+                 "the front end's exit icon at the bottom left and its quit dialog's tick (m_fe_exit, m_fe_tick: the "
+                 "game quits); in pairs at several frames, since how long the front end takes to come back is not "
+                 "established; the icon does nothing on the results screen (m_fe_battle)"),
+        ),
+        markers=(
+            Marker("front end", probe(0x11056DBA)),
+            Marker("conflict", probe(0x1018583F)),
+            Marker("quit dialog", probe(0x11211180)),
+            Marker("battle over", probe(0x102224D8, 0x10222516)),
+            Marker("front end again: its Quit", probe(0x11049C35)),
+            DESTROY,
+            *QUIT_MARKERS,
+        ),
+        limit=1800, stall=600, screenshots="2100,2560,2800,3000,3400", phases=("7", "C", "D")),
     "pydna_concede": Route(
         about="the Pydna battle (battle start-up mode) started, conceded in its conflict phase, ended from the defeat panel; "
               "the game then quits by itself (no front end: the start-up mode never loaded one)",
         mode="battle", mode_arg=None, force_exit=False, ticks=8000,
-        steps=(
-            Step("start battle", (f"400:click:1920,147{CLIENT}", f"450:click:1920,147{CLIENT}"),
-                 "the deployment screen's Start Battle bar (m_esc frame_380); twice, since m_esc2 and m_concede2 lost the "
-                 "click at 400 (their runs had 8 and 20 frames made in the background, the others none; why is not "
-                 "established), and a click in the opening cinematic leaves it playing (m_concede3 frame_470)"),
-            Step("skip the cinematic", ("540:key:ESCAPE",), "ESC skips the opening cinematic (m_esc; m_concede3 frame_580)"),
-            Step("game menu", (f"600:click:22,20{CLIENT}",),
-                 "the laurel, first of the HUD's four buttons at the top left (m_concede3 frame_650), opens the Game Menu "
-                 "(m_concede4 frame_630); ESC 80 frames after the skip did not (m_concede3 frame_650)"),
-            Step("concede", (f"670:click:1920,853{CLIENT}",),
-                 "Concede Defeat, the Game Menu's third button (m_esc2 frame_590); the quit dialog builder 0x11211180 "
-                 "runs (m_concede4)"),
-            Step("confirm", (f"740:click:1882,1036{CLIENT}",),
-                 "the tick of the dialog \"You are about to quit this battle.  Are you sure?\" (m_concede4 frame_700); "
-                 "phase C and probe 102224d8 follow (m_concede5)"),
-            Step("end battle", (f"830:click:1920,1106{CLIENT}",),
-                 "End Battle on the Decisive Defeat panel (m_concede5 frame_1990); the game then destroys its window and "
-                 "quits (m_session1)"),
-        ),
+        steps=shifted(CONCEDE, 100),
         markers=(
             Marker("conflict", probe(0x1018583F)),
             Marker("quit dialog", probe(0x11211180)),
             Marker("battle over", probe(0x102224D8, 0x10222516)),
-            Marker("DestroyWindow", r"\[wm\] DestroyWindow of the game's window called from [0-9a-f]{8} "),
+            DESTROY,
             *QUIT_MARKERS,
         ),
         limit=1200, stall=600, screenshots="380,470,630,700,800", phases=("C", "D")),
@@ -118,7 +180,7 @@ ROUTES: dict[str, Route] = {
             Marker("conflict", probe(0x1018583F)),
             Marker("victory countdown", probe(0x102224C1)),
             Marker("battle over", probe(0x102224D8, 0x10222516)),
-            Marker("DestroyWindow", r"\[wm\] DestroyWindow of the game's window called from [0-9a-f]{8} "),
+            DESTROY,
             *QUIT_MARKERS,
         ),
         # m_logger: 1930.9 s, conflict from tick 10, phase 8 at tick 3422, C and D at 3525-3526
@@ -166,6 +228,10 @@ def check(text: str, run: dict | None, route: Route) -> tuple[list[tuple[str, st
     stop = re.search(gameplay_ladder.STOP + ".*", text)
     if stop:
         problems.append(f"STOP line: {stop.group(0).strip()}")
+    for pattern in gameplay_ladder.CLOSES:
+        close = re.search(pattern + ".*", text)
+        if close:
+            problems.append(f"a WM_CLOSE for the game's window: {close.group(0).strip()}")
     if run is None:
         problems.append("no summary.json beside the log that is its record (log_sha256): live.exe's exit code is not known")
         return found, problems
