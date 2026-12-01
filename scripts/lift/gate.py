@@ -31,6 +31,9 @@ failed:
     sync      scripts/lift/check_sync.py
               the runner's synchronisation shims (port/lifted_live/live_sync.c) against the Windows functions they
               stand for, many threads at once: results, last errors, stress totals, and a time limit per scenario
+    atomic    scripts/lift/check_atomic.py
+              the live build's atomic helpers (port/lifted_live/live_rt.c, live_lock_*) against the locked
+              instructions (result, memory, flags), then eight threads on shared cells: totals, no lost update
     audio     scripts/lift/check_audio_bridge.py
               the DirectSound bridge against the x86 SDK layout and the host's DirectSound 8, linked and included
               as live_main.c does (NOT CHECKED on a machine without an audio output device)
@@ -153,6 +156,11 @@ def step_native(quick: bool) -> tuple[bool, str]:
 def step_sync() -> tuple[bool, str]:
     ok, text = command(str(LIFT / "check_sync.py"))
     return ok, text.splitlines()[-1] if ok else "\n".join(line for line in text.splitlines() if not line.startswith(("same", "note", "    info")))[-3000:]
+
+
+def step_atomic() -> tuple[bool, str]:
+    ok, text = command(str(LIFT / "check_atomic.py"))
+    return ok, text.splitlines()[-1] if ok else "\n".join(line for line in text.splitlines() if not line.startswith("ok "))[-3000:]
 
 
 compat_layer = run_log.compat_layer  # moved to run_log.py: every launcher prints it (run_log.launcher_line)
@@ -325,7 +333,7 @@ def run_steps(args) -> int:
     no_header = "" if check_fast_rt.header_path(ROOT).exists() else f"no {check_fast_rt.HEADER.as_posix()} in this checkout"
     steps = [("ledger", step_ledger, ""), ("bridge", step_bridge, ""), ("input", step_input, ""),
              ("fast-rt", step_fast_rt, no_header), ("native", lambda: step_native(bool(why)), ""), ("sync", step_sync, ""),
-             ("audio", step_audio, ""),
+             ("atomic", step_atomic, ""), ("audio", step_audio, ""),
              ("openssl", step_openssl, "--quick" if args.quick else "" if IMAGE_PATH.exists() else "no game image in this checkout"),
              ("build", step_build, why), ("start-up", lambda: step_startup(args.record), why),
              ("entry", lambda: step_entry(args.record), why), ("eh", step_eh, why), ("re-entry", step_reentry, why),

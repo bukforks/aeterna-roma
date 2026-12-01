@@ -299,7 +299,8 @@ class StepsTest(GateTest):
             return inner(*args)
         printed = io.StringIO()
         quiet = {name: mock.patch.object(gate, name, lambda *a: (True, "fine")) for name in
-                 ("step_ledger", "step_bridge", "step_input", "step_fast_rt", "step_native", "step_sync", "step_audio", "step_openssl")}
+                 ("step_ledger", "step_bridge", "step_input", "step_fast_rt", "step_native", "step_sync", "step_atomic",
+                  "step_audio", "step_openssl")}
         with mock.patch.object(gate, "IMAGE_PATH", image_path), mock.patch.object(gate, "command", command), \
                 mock.patch.object(gate, "selftest", lambda name, *a: (self.events.append(f"selftest {name}"),
                                                                       EH_PASSED if name == "eh" else REENTERED)[1]), \
