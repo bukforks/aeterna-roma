@@ -886,6 +886,33 @@ errors; 50,875 found trials run on the reference, 50,854 matched, 21 excluded
 50,854 of them with overrides. Of the 6,570,415 instructions 6,570,284 are
 statically reachable (outside: 2 padding, 129 without a static path).
 
+Trials from a longer search (2026-12-01). The 1,768 inventory functions a
+battle run executed in part where no matching trial reached
+(`live_verify.py live-gaps`, below) were run again with
+`--search-rounds 64 --search-trials 16384 --search-max 1024
+--explore-seeds 32768 --extra-max 256`, batches of their own: all verified,
+none mismatching (5,102 further seeds and 4,889 directed trials run on the
+reference; 21 excluded, 15 `ref_harness` and 6 `lift_foreign`). Their
+matching trials reached 421,899 of the 651,113 instructions of those
+functions; the ledger's rows had 403,996. More rounds and proposals alone
+changed little: a pilot on the 24 largest gaps with only the first two
+options reached 22,837 instructions against the ledger's 22,466; raising the
+reference caps gave 23,362, and 32,768 explored seeds 24,225. The search
+of a function ends when a round reaches nothing new or the planner proposes
+nothing, here after at most 1,487 proposals, far from 16,384.
+`scripts/lift/merge_trials.py` appends the trials such a run used to the
+trials files (6,495 trials of 1,102 functions, and 66 of 2 functions from the
+pilot), skipping any function that run did not verify, and the ledger is then
+made as always: `driver.py run --all --replay` with the default parameters,
+which the manifest's `trial_parameters` state, and `driver.py ledger`. The
+result: 5,605,036 of 6,570,415 instructions (85.3%) reached, 67,215 functions
+in full, 0 mismatching; 117,773 trials of 36,031 functions, 50,897 with
+overrides. Five functions reach less than before (10107ca0 371 to 306,
+1011c450 313 to 169, 1012b9e0 222 to 123, 10bb6a60 230 to 105, 116cef80 276
+to 269): the old rows were in step mode, because fewer than 8 first trials
+finished within the reference's 50 ms; in this replay 8 or 9 did, so no
+step-mode round ran. Replaying them again with 8 and 4 workers gave the same.
+
 ### Static reachability
 
 `insn_total` counts every instruction of the body ranges, including padding
@@ -1120,6 +1147,17 @@ run's coverage bitmaps in the trial runner's bit order, and
 winning trials (replayed: `driver.py run --list ... --replay`,
 `live_verify.py extra --replay --list ...`, `live_verify.py hot`) by module and
 cause, into `generated/lifted/live_gaps.{tsv,json}`.
+
+The battle run of 2026-12-01 (`--stop-after 1018583f+10`) executed 1,500,698
+distinct instructions in 28,269 functions. Against the ledgers of that day,
+142,794 of them (9.5%, in 1,787 functions) were reached by no matching trial,
+725 ran in a live-only form. With the trials of the longer search (see
+"Directed search"), the VEX and x87-environment instructions in the ledger's
+form (above) and the hot functions checked again on the new trials (68,866 of their 85,224 instructions reached, 65,927 before):
+124,708 (8.3%, in 1,559 functions), no function more than before, and 711
+live-only. Of what is left, 43.9% lies behind a fault on a null or small
+pointer (30.1% such a pointer from a stack local), 23.4% behind a conditional
+branch and 18.7% behind a loop.
 
     python scripts/lift/live_verify.py extra && python scripts/lift/live_verify.py hot
     python scripts/lift/live_verify.py ledger

@@ -49,13 +49,13 @@
       "untested": 0
     },
     "verified_trials": {
-      "comparable": 6226,
-      "matched": 6226
+      "comparable": 6220,
+      "matched": 6220
     },
     "instructions": {
       "total": 85224,
-      "covered_in_verified": 65927,
-      "verified_functions_fully_covered": 204
+      "covered_in_verified": 68866,
+      "verified_functions_fully_covered": 214
     },
     "form": {
       "exact": 350,
@@ -98,7 +98,7 @@
     },
     "live_hot_ledger.tsv": {
       "rows": 400,
-      "sha256": "f03c3d4a7b0d306f30468d2db7d931a74873947b26ee5699f234cd572fae6a51"
+      "sha256": "0b9f7bf53ad744dc1281cc689df8e6100bc0df719e4f0b7b6990500c7aeb8445"
     }
   }
 }

@@ -9,38 +9,38 @@
     "untested": 0
   },
   "verified_by_mode": {
-    "fast": 80307,
-    "step": 973
+    "fast": 80290,
+    "step": 990
   },
   "verified_trials": {
-    "comparable": 1278904,
-    "matched": 1278904
+    "comparable": 1279715,
+    "matched": 1279715
   },
   "coverage_histogram_of_verified": {
     "0-9%": 55,
-    "10-19%": 278,
-    "20-29%": 432,
-    "30-39%": 441,
-    "40-49%": 550,
-    "50-59%": 699,
-    "60-69%": 1121,
-    "70-79%": 1572,
-    "80-89%": 2183,
-    "90-99%": 6828,
-    "100%": 67121
+    "10-19%": 276,
+    "20-29%": 421,
+    "30-39%": 435,
+    "40-49%": 542,
+    "50-59%": 670,
+    "60-69%": 1097,
+    "70-79%": 1547,
+    "80-89%": 2129,
+    "90-99%": 6893,
+    "100%": 67215
   },
   "instructions": {
     "total": 6570415,
-    "covered_in_verified": 5576151,
-    "verified_functions_fully_covered": 67121
+    "covered_in_verified": 5605036,
+    "verified_functions_fully_covered": 67215
   },
-  "instructions_covered_by_first_trials": 2965854,
-  "instructions_covered_without_directed_search": 4497854,
+  "instructions_covered_by_first_trials": 2966161,
+  "instructions_covered_without_directed_search": 4537415,
   "static_reachability": {
     "reachable": 6570284,
     "reachable_in_verified": 6570284,
-    "covered_in_verified": 5576145,
-    "verified_functions_fully_covered": 67122,
+    "covered_in_verified": 5605030,
+    "verified_functions_fully_covered": 67216,
     "outside": {
       "padding": 2,
       "table data": 0,
@@ -48,31 +48,31 @@
     },
     "coverage_histogram_of_verified": {
       "0-9%": 54,
-      "10-19%": 278,
-      "20-29%": 432,
-      "30-39%": 441,
-      "40-49%": 550,
-      "50-59%": 699,
-      "60-69%": 1121,
-      "70-79%": 1572,
-      "80-89%": 2183,
-      "90-99%": 6828,
-      "100%": 67122
+      "10-19%": 276,
+      "20-29%": 421,
+      "30-39%": 435,
+      "40-49%": 542,
+      "50-59%": 670,
+      "60-69%": 1097,
+      "70-79%": 1547,
+      "80-89%": 2129,
+      "90-99%": 6893,
+      "100%": 67216
     }
   },
   "extra_trials": {
-    "functions": 36034,
-    "trials": 115636,
-    "with_overrides": 50854,
-    "functions_with_overrides": 19392,
+    "functions": 36031,
+    "trials": 117773,
+    "with_overrides": 50897,
+    "functions_with_overrides": 19308,
     "files": {
       "trials_part1.tsv": {
         "rows": 17460,
-        "sha256": "c0b499ef225202be9ee2a4466990e1913b9a34b94d0288882d611a425f86845e"
+        "sha256": "0b0e37f365b9a536d800b9f7f0adb9759c2a35a24193cf4d5b53816f002becda"
       },
       "trials_part2.tsv": {
-        "rows": 18574,
-        "sha256": "9685d57f3357ba0117b3f0288ddba1b101ad3bd9e9776460ff13d914b8aa4821"
+        "rows": 18571,
+        "sha256": "232a8aac9f8b3925a06be0502ab8f0f3398b1827aa59c589801b646d298cfc1d"
       }
     }
   },
@@ -138,11 +138,11 @@
   "ledger": {
     "ledger_part1.tsv": {
       "rows": 40640,
-      "sha256": "44e8e7f86c28f57c927eea2570226249079a95a5677d50e293647602ddcc2cbc"
+      "sha256": "78f14c65919c8fca06dd2c9e8b56d0e923817b559df8eb47b6db66bbadde6d22"
     },
     "ledger_part2.tsv": {
       "rows": 40640,
-      "sha256": "a4ab755909144cc41cf75e0ac762e7bab2c21935ad9e637704772d51c01aa541"
+      "sha256": "ff075180479c76295dcb253105312840e98f74f9c31545b9f6ca48d3844b9dd4"
     }
   }
 }
