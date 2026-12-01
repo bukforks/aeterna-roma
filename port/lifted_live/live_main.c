@@ -5603,6 +5603,9 @@ static void report_frame_times(void) {
     free(d);
 }
 
+/* port/native/live_native.c: calls at each stand-in's entry while LIVE_NATIVE=1, run natively and handed back. */
+void live_native_counts(uint64_t out[4]);
+
 static void report(int stopped) {
     uint32_t i, fns = 0u, shimmed = 0u, running = 0u;
     uint64_t insns = 0u, total = g_cov_off[g_core->n_fns], ended_steps, running_steps = 0u, workers_ended;
@@ -5695,6 +5698,13 @@ static void report(int stopped) {
         printf("display mode requests:        %u answered without a change (d3d11 bridge %u, ChangeDisplaySettingsW %ld)\n",
                d3d11_bridge_display_refusals() + (uint32_t)g_display_ignored, d3d11_bridge_display_refusals(),
                (long)g_display_ignored);
+    }
+    {
+        uint64_t n[4];
+        live_native_counts(n);
+        printf("native stand-ins:             1156a650 ran %llu, handed back %llu; 1018ce70 ran %llu, handed back %llu "
+               "(calls at their entry while LIVE_NATIVE=1)\n", (unsigned long long)n[0], (unsigned long long)n[1],
+               (unsigned long long)n[2], (unsigned long long)n[3]);
     }
     printf("guest heap:                   %llu allocations, %llu bytes live\n", (unsigned long long)g_heap_allocs,
            (unsigned long long)g_heap_live);
