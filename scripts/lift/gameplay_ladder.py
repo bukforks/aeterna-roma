@@ -26,7 +26,9 @@ name, the log's SHA-256 and the build from the run record: live.exe's and lifted
 whether tracked files differed from it, the mode, the switches and live.exe's arguments, the checkout's own paths cut
 to paths from the checkout. --record writes nothing when a rung's log has no run record naming its build and source
 commit, or when the record it would write fails --check. A rung the committed record has and the logs given do not
-show stays as it is: a record never loses a rung.
+show stays as it is: a record never loses a rung. --only RUNG (repeatable) records only those rungs from the logs and
+leaves the others as the record has them: a rule can match a log that does not show what the rung says (a campaign
+start-up run logs TIME TO FIRST FRAME at the campaign map, with no front end).
 
 --check: the rungs and their rules are the module's, the counts are the rungs', each REACHED rung's evidence lines
 satisfy its rule in order (and its run conditions), it names its archive folder, log SHA-256, binaries and source
@@ -330,6 +332,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--check", action="store_true", help="check the committed record against the rules")
     ap.add_argument("--archive", type=Path, default=run_archive.DEFAULT_ROOT,
                     help="the run archive: where --record keeps the logs and --check reads them again (default: %(default)s)")
+    ap.add_argument("--only", action="append", choices=[r[0] for r in RUNGS], metavar="RUNG",
+                    help="--record only this rung from the logs (repeatable); the others stay as the record has them")
     args = ap.parse_args(argv)
     if args.check:
         problems, notes = check(json.loads(RECORD.read_text(encoding="utf-8")), args.archive)
@@ -345,6 +349,7 @@ def main(argv: list[str] | None = None) -> int:
         for line in (hit or {}).get("evidence", []):
             print(f"    {line}")
     if args.record:
+        found = {k: v for k, v in found.items() if not args.only or k in args.only}
         unbuilt = sorted({str(h["log"]) for h in found.values() if not (h["build"] or {}).get("source_commit")})
         if unbuilt:
             print(f"not written: no run record beside {', '.join(unbuilt)} names the build and its source commit")

@@ -266,6 +266,23 @@ class RecordTests(unittest.TestCase):
             self.assertEqual(gameplay_ladder.main(["--check", "--archive", str(self.archive)]), 0)
         self.assertEqual(json.loads(self.record_path.read_text(encoding="utf-8"))["reached"], 2)
 
+    def test_only_the_rungs_named(self) -> None:
+        """--only: a campaign start-up run's TIME TO FIRST FRAME (no front end) does not replace the menu rung's log."""
+        quit_log = self.run_log("a", QUIT_LOG)
+        self.record_path.parent.mkdir()
+        with unittest.mock.patch("sys.stdout"):
+            self.assertEqual(gameplay_ladder.main([str(quit_log), "--record", "--archive", str(self.archive)]), 0)
+        first = json.loads(self.record_path.read_text(encoding="utf-8"))
+        camp = self.run_log("c", START + MENU + hit(0x106BC09B) + hit(0x106C3A92), mode="campaign")
+        self.assertEqual(sorted(gameplay_ladder.assess([camp])), ["campaign", "menu"], "the menu rule matches it too")
+        with unittest.mock.patch("sys.stdout"):
+            self.assertEqual(gameplay_ladder.main([str(camp), "--record", "--only", "campaign", "--archive", str(self.archive)]), 0)
+            self.assertEqual(gameplay_ladder.main(["--check", "--archive", str(self.archive)]), 0)
+        rec = {r["id"]: r for r in json.loads(self.record_path.read_text(encoding="utf-8"))["rung"]}
+        self.assertEqual(rec["menu"], next(r for r in first["rung"] if r["id"] == "menu"))
+        self.assertEqual((rec["campaign"]["status"], rec["campaign"]["log"]), ("REACHED", "generated/c/run.txt"))
+        self.assertNotEqual(rec["campaign"]["archive"], rec["menu"]["archive"])
+
 
 class CommittedRecordTests(unittest.TestCase):
     @unittest.skipUnless(gameplay_ladder.RECORD.is_file(), "no committed record")
