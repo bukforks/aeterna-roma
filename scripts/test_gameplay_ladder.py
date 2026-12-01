@@ -8,7 +8,9 @@ QUIT_LOG's lines are copied from a real run log: build_live.py --run of 2026-12-
 [input] line of its close is in the form of the front-end run of 02:09 (line 1448 of its run.txt). GAME_END is that
 log's end without the window close: the form the rules ask of a front-end Quit, not a log any run has written. The
 probe lines are in the runner's form (live_probes.reached_line) with times made up here, and so are the run records'
-hashes and the save file's name.
+hashes and the save file's name. REPORT_HEAD and REPORT_END are lines 1643 and 1652 of c1_main_rome's run.txt
+(battle_ticks.py run --survey of 2026-12-01 04:12 in the m-campaign worktree, SHA-256 4a4fa381...), the second cut
+after its first entry.
 """
 from __future__ import annotations
 
@@ -49,6 +51,10 @@ START = "REACHED: DLL entry returned 1 for DLL_PROCESS_ATTACH (CRT start-up and 
 QUIT_LOG = START + CLOSE + GAME_END + MENU
 QUIT_EVIDENCE = ["[quit] PostQuitMessage(0) called from 100ed7d4 on thread 14268 at frame 628", "REACHED: entry_point returned 0",
                  "REACHED: DLL entry returned 1 for DLL_PROCESS_DETACH (process exit, lpReserved 1)", "REACHED: process exit, code 0"]
+REPORT_HEAD = "static imports with a shim:   379 of 615\n"
+REPORT_END = "imports called: RegOpenKeyExA=9\n"
+SURVEY_ARGS = ["--stop-after", "107b34ba+60", "--survey", "stack_bytes.tsv"]
+STALLED = "no output and no new tick for 900 s"  # battle_ticks.py's --stall kill
 
 
 def hit(addr: int) -> str:
@@ -124,10 +130,38 @@ class RuleTests(unittest.TestCase):
     def test_a_survey_that_called_an_import_without_a_shim_is_no_evidence(self) -> None:
         """live.exe --survey's report (live_main.c report) after an import without a shim returned 0: no rung."""
         text = hit(0x106BC09B) + hit(0x106C3A92)
-        surveyed = text + ("SURVEY RUN, NOT EXECUTION: 3 calls to 1 imports without a shim returned 0. In first-call order:\n"
-                           "  KERNEL32.dll!GetFileTime x3\n")
-        self.assertEqual(sorted(gameplay_ladder.assess([self.log("a.txt", text)])), ["campaign"], "a survey that called none")
+        surveyed = text + REPORT_HEAD + ("SURVEY RUN, NOT EXECUTION: 3 calls to 1 imports without a shim returned 0. In "
+                                         "first-call order:\n  KERNEL32.dll!GetFileTime x3\n") + REPORT_END
+        self.assertEqual(sorted(gameplay_ladder.assess([self.log("a.txt", text)])), ["campaign"], "no run record: read as it is")
         self.assertEqual(gameplay_ladder.assess([self.log("b.txt", surveyed)]), {})
+        log = self.log("c/run.txt", surveyed)
+        summary(log, mode="campaign", command=["live.exe", *SURVEY_ARGS])
+        self.assertEqual(gameplay_ladder.assess([log]), {}, "with its run record")
+
+    def test_a_survey_run_needs_live_exe_s_report(self) -> None:
+        """An import without a shim returns 0 without a line, and live.exe lists those only in its report: a --survey
+        run's log without the report (killed, or live.exe crashed) is evidence for no rung. The review's case: an End
+        Turn run with --survey that --stall killed after FactionTurnEnd."""
+        text = hit(0x106BC09B) + hit(0x106C3A92) + hit(0x107B34BA)
+        log = self.log("k/run.txt", text)
+        summary(log, mode="campaign", command=["live.exe", *SURVEY_ARGS], killed=STALLED, survey=[])
+        self.assertEqual(gameplay_ladder.assess([log]), {})
+        for body, why in ((text + REPORT_HEAD, "cut inside the report"), (text + REPORT_END, "no report head"),
+                          (text + REPORT_END + REPORT_HEAD, "the report's lines out of order")):
+            log.write_text(body, encoding="utf-8", newline="\n")
+            summary(log, mode="campaign", command=["live.exe", *SURVEY_ARGS])
+            self.assertEqual(gameplay_ladder.assess([log]), {}, why)
+        log.write_text(text + REPORT_HEAD + REPORT_END, encoding="utf-8", newline="\n")
+        summary(log, mode="campaign", command=["live.exe", *SURVEY_ARGS])
+        self.assertEqual(sorted(gameplay_ladder.assess([log])), ["campaign", "turn"], "the report with no SURVEY lines: none called")
+        log.write_text(text, encoding="utf-8", newline="\n")
+        summary(log, mode="campaign", killed=STALLED)
+        self.assertEqual(sorted(gameplay_ladder.assess([log])), ["campaign", "turn"],
+                         "not a --survey run: an import without a shim is a STOP, so the lines before the kill were executed")
+        (log.parent / "summary.json").unlink()
+        (log.parent / "status.json").write_text(json.dumps({"log_sha256": gameplay_ladder.sha256(log), "live_args": SURVEY_ARGS}),
+                                                encoding="utf-8")
+        self.assertEqual(gameplay_ladder.assess([log]), {}, "build_live.py's status.json, --survey given after --")
 
     def test_the_save_needs_its_file(self) -> None:
         log = self.log("s/run.txt", hit(0x107E6DA0))
@@ -282,6 +316,25 @@ class RecordTests(unittest.TestCase):
         self.assertEqual(rec["menu"], next(r for r in first["rung"] if r["id"] == "menu"))
         self.assertEqual((rec["campaign"]["status"], rec["campaign"]["log"]), ("REACHED", "generated/c/run.txt"))
         self.assertNotEqual(rec["campaign"]["archive"], rec["menu"]["archive"])
+
+    def test_a_killed_survey_run_records_no_rung(self) -> None:
+        """The review's case through the command line: --record --only turn from a --survey run that --stall killed
+        after FactionTurnEnd writes no turn rung and keeps no log; the same run with live.exe's report is recorded, and
+        --check reads it again from the archive with its run record."""
+        text = hit(0x106BC09B) + hit(0x106C3A92) + hit(0x107B34BA)
+        killed = self.run_log("k", text, mode="campaign", command=["live.exe", *SURVEY_ARGS], killed=STALLED, survey=[])
+        self.record_path.parent.mkdir()
+        with unittest.mock.patch("sys.stdout"):
+            self.assertEqual(gameplay_ladder.main([str(killed), "--record", "--only", "turn", "--archive", str(self.archive)]), 0)
+        rec = {r["id"]: r for r in json.loads(self.record_path.read_text(encoding="utf-8"))["rung"]}
+        self.assertEqual(rec["turn"]["status"], "not established")
+        self.assertFalse(self.archive.exists() and any(self.archive.iterdir()), "no log kept")
+        reported = self.run_log("r", text + REPORT_HEAD + REPORT_END, mode="campaign", command=["live.exe", *SURVEY_ARGS])
+        with unittest.mock.patch("sys.stdout"):
+            self.assertEqual(gameplay_ladder.main([str(reported), "--record", "--only", "turn", "--archive", str(self.archive)]), 0)
+            self.assertEqual(gameplay_ladder.main(["--check", "--archive", str(self.archive)]), 0)
+        rec = {r["id"]: r for r in json.loads(self.record_path.read_text(encoding="utf-8"))["rung"]}
+        self.assertEqual((rec["turn"]["status"], rec["turn"]["build"]["arguments"]), ("REACHED", SURVEY_ARGS))
 
 
 class CommittedRecordTests(unittest.TestCase):

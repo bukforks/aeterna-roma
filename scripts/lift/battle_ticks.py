@@ -42,7 +42,8 @@ the run is made to end (--stop-after, the stop file, --limit) to shots/last_fram
 live.exe's: the run ends S seconds after a probe built into lifted.dll is first executed, or after the game first logs
 a line holding log:TEXT. --survey is live.exe's with build_live.py's table: an import without a shim returns 0 and the
 run goes on; summary.json's "survey" lists them in first-call order, and such a run is never clean (what follows the
-first of them did not happen in the real program).
+first of them did not happen in the real program). live.exe lists them only in its report: for a --survey run whose
+log has not the report (killed, or live.exe crashed) "survey" is null, not known, and the run is not clean.
 The run ends as the game ends it (its own quit: live.exe reports entry_point returned, or the guest's ExitProcess),
 or cleanly from outside: once tick N-1 is logged or a line of live.exe's output matches a --stop-on-line expression,
 the driver creates the stop file live.exe was given (--stop-file), and live.exe prints its report and exits within a
@@ -507,6 +508,9 @@ def log_parts(log: Path) -> tuple[str, str]:
 RUNNER_LINE = re.compile(r"REACHED: |STOP: |\[(?:exit|launcher|module|wm|quit)\] |display mode: ")
 # live.exe --survey's report: the imports without a shim that returned 0, in first-call order ("  DLL!name xN" rows).
 SURVEY = re.compile(r"SURVEY RUN, NOT EXECUTION: [^\n]*\n((?:  \S+![^\n]* x\d+\r?\n)*)")
+# The report's lines before and after the place of that list (live_main.c report()). An import without a shim returns
+# 0 without a line, so a --survey run's log without both (the run killed, or live.exe crashed) does not say which were.
+REPORT = (re.compile(r"static imports with a shim: +\d+ of \d+"), re.compile(r"imports called:"))
 LAST_FRAME_SAVED = re.compile(rf"REACHED: saved screenshot [^\n]*?{re.escape(LAST_FRAME)}[ ]\(\d+x\d+ fmt=\d+\) at frame \d+")
 PROBE_FIRST = re.compile(r"^REACHED: guest address ([0-9a-f]{8}), first at (\d+\.\d+) s")
 PROBE_HITS = re.compile(r"probe hits:[ \t]+(.*)$", re.M)  # the report's counts: "probe hits: 1018583f=2 101857d0=0 ..."
@@ -551,8 +555,13 @@ def summarize(result: dict, run_dir: Path, *, mode: str, switch_lines: list[str]
     desync = (ticks / DESYNC).is_file()
     guest_exit = next((int(m.group(1)) for m in map(GUEST_EXIT.match, end) if m), None)
     surveyed = SURVEY.search(text)
-    survey = [row.strip() for row in surveyed.group(1).splitlines() if row.strip()] if surveyed else []
-    clean = (not stop and result["killed"] is None and not display_change and not desync and not surveyed
+    head = REPORT[0].search(text)
+    reported = head is not None and REPORT[1].search(text, head.end()) is not None
+    if surveyed:
+        survey = [row.strip() for row in surveyed.group(1).splitlines() if row.strip()]
+    else:
+        survey = None if "--survey" in [str(c) for c in command] and not reported else []
+    clean = (not stop and result["killed"] is None and not display_change and not desync and survey == []
              and result["exit_code"] in ({0} if guest_exit is None else {guest_exit}))
     hits = PROBE_HITS.search(text)
     frames = FRAMES.search(text)

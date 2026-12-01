@@ -255,11 +255,11 @@ class DriveTests(unittest.TestCase):
 
 class SummaryTests(unittest.TestCase):
     def summary(self, out: str, code: int | None = 0, killed: str | None = None, change: str = "", run_dir: Path | None = None,
-                profile_before: dict | None = None) -> dict:
+                profile_before: dict | None = None, command: tuple = ("live.exe",)) -> dict:
         result = {"verdict": "v", "stop_requested": False, "killed": killed, "exit_code": code, "out": out, "err": "", "pid": 1,
                   "seconds": 2.04}
         run_dir = run_dir or Path(self.enterContext(tempfile.TemporaryDirectory()))
-        return battle_ticks.summarize(result, run_dir, mode="front_end", switch_lines=[], command=["live.exe"], shots={},
+        return battle_ticks.summarize(result, run_dir, mode="front_end", switch_lines=[], command=list(command), shots={},
                                       display_change=change, profile_before=profile_before)
 
     def test_probes_frames_and_phases(self) -> None:
@@ -328,7 +328,8 @@ class SummaryTests(unittest.TestCase):
 
     def test_the_survey_and_the_last_frame(self) -> None:
         """live.exe --survey's report (its imports in first-call order) makes a run not clean; --last-frame's screenshot
-        line is kept. A survey run that called no import without a shim prints no report and stays clean."""
+        line is kept. A survey run that called no import without a shim prints no SURVEY lines in its report and stays
+        clean."""
         survey = ("SURVEY RUN, NOT EXECUTION: 4 calls to 2 imports without a shim returned 0. In first-call order:\n"
                   "  KERNEL32.dll!GetFileTime x3\n  WS2_32.dll!WSAIoctl x1\nimports called: Sleep=4\n")
         s = self.summary(survey)
@@ -337,6 +338,22 @@ class SummaryTests(unittest.TestCase):
         s = self.summary(shot)
         self.assertEqual((s["survey"], s["clean"], s["last_frame"]), ([], True, shot.rstrip("\n")))
         self.assertIsNone(self.summary("REACHED: saved screenshot X:\\shots\\frame_300.bmp (3840x2160 fmt=28) at frame 300\n")["last_frame"])
+
+    def test_a_survey_run_without_the_report(self) -> None:
+        """An import without a shim returns 0 without a line; live.exe lists them only in its report. The report's lines
+        are c1_main_rome's (battle_ticks.py run --survey of 2026-12-01 04:12, run.txt lines 1643 and 1652, the second cut
+        after its first entry); the probe line is in the runner's form with its time made up."""
+        hit = "REACHED: guest address 107b34ba, first at 12.345 s, thread 7\n"
+        first, last = "static imports with a shim:   379 of 615\n", "imports called: RegOpenKeyExA=9\n"
+        surveyed = ("live.exe", "--stop-after", "107b34ba+60", "--survey", "stack_bytes.tsv")
+        s = self.summary(hit + first + last, command=surveyed)
+        self.assertEqual((s["survey"], s["clean"]), ([], True), "the report, with no SURVEY lines: none was called")
+        killed = self.summary(hit, code=None, killed="no output and no new tick for 900 s", command=surveyed)
+        self.assertEqual((killed["survey"], killed["clean"]), (None, False), "the review's case: --stall killed it")
+        for out in (hit, hit + first, hit + last, hit + last + first):
+            s = self.summary(out, command=surveyed)
+            self.assertEqual((s["survey"], s["clean"]), (None, False), f"no whole report, exit code 0: {out!r}")
+        self.assertEqual(self.summary(hit)["survey"], [], "not a --survey run: an import without a shim is a STOP")
 
     def test_what_is_not_clean(self) -> None:
         self.assertFalse(self.summary("STOP: unimplemented import\n")["clean"])
