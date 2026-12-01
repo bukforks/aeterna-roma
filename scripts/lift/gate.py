@@ -8,7 +8,9 @@ Steps, cheapest first; a failed step does not keep the later ones from running, 
 failed:
 
     ledger    python -m unittest scripts/test_lift_ledger.py scripts/test_lift_live_ledger.py scripts/test_live_milestones.py
-              the committed lifted-tier ledgers and milestone ladder agree with the README and with the files they test
+              scripts/test_build_live_core.py
+              the committed lifted-tier ledgers and milestone ladder agree with the README and with the files they test,
+              and build_live.py refuses an inventory the ledger did not verify
     bridge    scripts/lift/gen_d3d11_bridge.py --test
               the Direct3D bridge against the SDK headers and, end to end, against WARP
     input     port/lifted_live/test_live_input.c, built and run
@@ -69,7 +71,7 @@ def command(*args: str) -> tuple[bool, str]:
 
 def step_ledger() -> tuple[bool, str]:
     ok, text = command("-m", "unittest", "scripts/test_lift_ledger.py", "scripts/test_lift_live_ledger.py",
-                       "scripts/test_live_milestones.py")
+                       "scripts/test_live_milestones.py", "scripts/test_build_live_core.py")
     return ok, text.splitlines()[-1] if ok else text[-3000:]
 
 

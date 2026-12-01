@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """The live runner's launch tools: run_log.py (a log that survives a kill), live_lock.py (one live run at a time on the
-machine) and live_deps.py (core objects recompiled when a header they include changes).
+machine), live_deps.py (core objects recompiled when a header they include changes) and build_live.py's lift stamp
+(core/ lifted again when the lifting tools change, recompiling only the shards whose text changed).
 
 Needs neither the game nor a compiler. The children are small Python programs; the lock tests use a mutex name and a
 record folder of their own (AETERNA_LIVE_LOCK_NAME, AETERNA_LIVE_LOCK_DIR), so they neither wait for nor block a real
@@ -10,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import queue
 import shutil
@@ -18,6 +20,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 import uuid
 from pathlib import Path
@@ -497,6 +500,128 @@ class CompileCoreTest(unittest.TestCase):
         self.assertNotIn("live_extra.h", text)
         self.assertTrue(text.endswith(one[0] + "\n" + two[0] + "\n"))
         self.assertNotIn("live_sse.h", self.build_live._shard_text([one], set()))
+
+
+class LiftStampTest(unittest.TestCase):
+    """build_live.ensure_core with the lifting tools, the image and build_batch replaced by small ones: core/ is lifted
+    again when core/.lift_stamp is missing or names other tools, and a source that comes out the same keeps its time and
+    its object, so compile_core (with the compiler of CompileCoreTest) recompiles only what changed."""
+
+    def setUp(self):
+        try:
+            import build_live
+        except ImportError as error:  # the lifter's packages (capstone) are not installed
+            self.skipTest(f"build_live does not import: {error}")
+        self.build_live = build_live
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.core, self.lift, inc = self.tmp / "core", self.tmp / "lift", self.tmp / "runtime"
+        for d in (self.lift / "ops", inc):
+            d.mkdir(parents=True)
+        for name in ("lifter.py", "meta.py", "image.py", "build_batch.py", "ops/misc.py", "ops/base.py"):
+            (self.lift / name).write_text(f"# {name}\n", encoding="utf-8", newline="\n")
+        (self.lift / "live_ops.py").write_text("# not a lifting module\n", encoding="utf-8", newline="\n")
+        (inc / "lift_rt.h").write_text("/* rt */\n", encoding="utf-8")
+        image = self.tmp / "empire.retail.dll"
+        image.write_bytes(b"MZ image")
+        self.shard1 = "void lifted_10002000(lift_ctx *c) {}\n"
+        self.lifts: list[list[int]] = []
+        self.compiled: list[str] = []
+        for patch in (mock.patch.object(build_live, "CORE", self.core), mock.patch.object(build_live, "LIFT", self.lift),
+                      mock.patch.object(build_live, "IMAGE_PATH", image), mock.patch.object(build_live, "COLD_INC", (inc,)),
+                      mock.patch.object(build_live, "build_batch", self.fake_build_batch),
+                      mock.patch.object(build_live, "core_mismatch", lambda entries=None: ([], [])),
+                      mock.patch.object(build_live.toolchain, "run_tool", self.fake_cl)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        from image import Function
+        self.functions = [Function(a, f"f_{a:08x}", ((a, a + 16),), "0" * 64, 0, False) for a in (0x10001000, 0x10002000)]
+
+    def fake_build_batch(self, entries, out_dir, trials, *, jobs=None, build=True):
+        """As build_batch writes core/: the old shards and every batch*.obj removed, then each file written anew."""
+        self.lifts.append(list(entries))
+        out_dir.mkdir(parents=True, exist_ok=True)
+        for stale in [*out_dir.glob("batch_f*.c"), *out_dir.glob("batch*.obj")]:
+            stale.unlink()
+        texts = {"batch.h": '#include "lift_rt.h"\n', "batch.c": '#include "batch.h"\n',
+                 "batch_f000.c": '#include "batch.h"\nvoid lifted_10001000(lift_ctx *c) {}\n',
+                 "batch_f001.c": '#include "batch.h"\n' + self.shard1,
+                 "functions.tsv": "entry\tn_insn\tlift_sha256\tn_unsupported\n" + "".join(f"{e:08x}\t1\t{'0' * 64}\t0\n" for e in entries)}
+        for name, text in texts.items():
+            (out_dir / name).write_text(text, encoding="ascii", newline="\n")
+        info = types.SimpleNamespace(n_insn=1, unsupported=[])
+        return types.SimpleNamespace(functions={e: info for e in entries}, n_thunks=0)
+
+    def fake_cl(self, args, cwd, arch="x64"):
+        for name in args:
+            if name.endswith(".c"):
+                (Path(cwd) / name).with_suffix(".obj").write_bytes(b"")
+                self.compiled.append(name)
+        return ""
+
+    def ensure(self, relift: bool = False) -> str:
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            self.build_live.ensure_core(self.functions, types.SimpleNamespace(relift=relift, jobs=None, allow_untranslated=False), {})
+        return printed.getvalue()
+
+    def compile(self) -> list[str]:
+        self.compiled.clear()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.build_live.compile_core()
+        return sorted(self.compiled)
+
+    def age(self) -> dict[str, int]:
+        """Every core file made an hour older (as a build of an hour ago left it); their times."""
+        old = time.time() - 3600
+        for path in self.core.iterdir():
+            if path.is_file():
+                os.utime(path, (old, old + (1 if path.suffix == ".obj" else 0)))
+        return {p.name: p.stat().st_mtime_ns for p in self.core.iterdir() if p.is_file()}
+
+    def test_a_stale_stamp_lifts_again_and_only_changed_shards_recompile(self):
+        self.assertIn("lifting the inventory again: no core/functions.tsv", self.ensure())
+        self.assertEqual(len(self.lifts), 1)
+        self.assertEqual(self.compile(), ["batch.c", "batch_f000.c", "batch_f001.c"])
+        self.assertEqual(self.ensure(), "")  # the stamp matches: core/ is linked as it is
+        self.assertEqual(len(self.lifts), 1)
+
+        times = self.age()
+        with open(self.lift / "ops" / "misc.py", "a", encoding="utf-8", newline="\n") as f:
+            f.write("# a comment: the lifted C stays the same\n")
+        printed = self.ensure()
+        self.assertIn("core/ was lifted by other tools (ops/misc.py changed)", printed)
+        self.assertIn("3 sources came out the same and keep their objects", printed)  # and batch.h, which has none
+        self.assertEqual(len(self.lifts), 2)
+        for name in ("batch.h", "batch.c", "batch_f000.c", "batch_f001.c", "batch.obj", "batch_f000.obj", "batch_f001.obj"):
+            self.assertEqual((self.core / name).stat().st_mtime_ns, times[name], name)
+        self.assertEqual(self.compile(), [])
+        self.assertFalse((self.core / ".relift_objs").exists())
+
+        self.age()
+        (self.lift / "lifter.py").write_text("# lifter.py, changed\n", encoding="utf-8", newline="\n")
+        self.shard1 = "void lifted_10002000(lift_ctx *c) { c->eax = 0; }\n"
+        self.assertIn("(lifter.py changed)", self.ensure())
+        self.assertFalse((self.core / "batch_f001.obj").exists())
+        self.assertEqual(self.compile(), ["batch_f001.c"])
+
+    def test_what_is_stamped(self):
+        self.ensure()
+        stamp = json.loads((self.core / ".lift_stamp").read_text(encoding="utf-8"))
+        self.assertEqual(sorted(stamp["files"]), ["build_batch.py", "image.py", "lifter.py", "meta.py", "ops/base.py", "ops/misc.py"])
+        self.assertEqual(self.ensure(), "")
+        (self.lift / "live_ops.py").write_text("# changed: lifts only what write_extra lifts on every build\n", encoding="utf-8")
+        self.assertEqual(self.ensure(), "")
+        (self.lift / "meta.py").write_text("# meta.py\r\n", encoding="utf-8", newline="")  # a CRLF copy of the same text
+        self.assertEqual(self.ensure(), "")
+        self.build_live.IMAGE_PATH.write_bytes(b"MZ another image")
+        self.assertIn("(image changed)", self.ensure())
+        self.functions = self.functions[:1]
+        self.assertIn("(inventory changed)", self.ensure())
+        (self.core / ".lift_stamp").unlink()
+        self.assertIn("no core/.lift_stamp", self.ensure())
+        self.assertIn("lifting the inventory again: --relift", self.ensure(relift=True))
+        self.assertEqual(len(self.lifts), 5)
 
 
 if __name__ == "__main__":

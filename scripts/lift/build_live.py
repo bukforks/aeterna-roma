@@ -17,8 +17,13 @@ Output in generated/lifted/live/ (git-ignored):
     image.bin                the mapped image the runner loads
     last_run.txt             output of the last run, written as it comes (run_log.py)
 
-The inventory's lifted sources are reused while core/functions.tsv exists; --relift regenerates them. A core object
-is recompiled when its source, its flags (core/.live_cflags) or a header it includes (core/.live_deps.json,
+The inventory's lifted sources are reused while core/.lift_stamp says the tools that wrote them are this checkout's
+(LIFT_SOURCES, the capstone version, the image and the inventory rows read); otherwise, and with --relift, they are
+lifted again, and a source whose text comes out the same keeps its object and its time, so only changed shards
+recompile. Before anything is linked, core/functions.tsv must give every inventory function the lift_sha256 the
+verified ledger (port/lifted/ledger_part*.tsv) has, and no function, inventory or extra, may have untranslated
+instructions (--allow-untranslated lets those through); --check-core shows that comparison without building. A core
+object is recompiled when its source, its flags (core/.live_cflags) or a header it includes (core/.live_deps.json,
 live_deps.py) changes. Each run holds the machine's live-run slot (live_lock.py) while it lasts.
 """
 from __future__ import annotations
@@ -26,13 +31,17 @@ from __future__ import annotations
 import argparse
 import collections
 import contextlib
+import hashlib
 import heapq
 import json
+import os
 import re
+import shutil
 import sys
 import time
 from pathlib import Path
 
+import capstone
 import live_deps
 import live_extra
 import live_lock
@@ -63,6 +72,12 @@ HOT_SHARD_FUNCS = 16
 HOT_SHARD_CHARS = 180_000
 EXE_CFLAGS = ["/nologo", "/std:c17", "/TC", "/W3", "/O2", "/Z7", "/guard:cf-", "/GS-", "/D_CRT_SECURE_NO_WARNINGS"]
 STACK = 64 << 20
+# What writes core/batch*.c: build_batch.py and the modules it lifts with (build_batch.py's imports, lifter.py's, meta.py's).
+# Not toolchain.py (compiler flags: core/.live_cflags), nor live_ops.py and live_probes.py (they shape only the forms
+# write_extra lifts again on every build).
+LIFT = Path(__file__).resolve().parent
+LIFT_SOURCES = ("lifter.py", "meta.py", "image.py", "build_batch.py", "ops/*.py")
+LEDGERS = tuple(ROOT / "port" / "lifted" / f"ledger_part{n}.tsv" for n in (1, 2))
 MISSING_CODE = re.compile(r"^STOP: (?:no lifted code at ([0-9a-f]{8})|([0-9a-f]{8}) is not an instruction of the function)", re.M)
 
 
@@ -152,9 +167,10 @@ def _shard_text(chunks, declared: set[str], *includes: str) -> str:
     return "\n".join(head + [text for text, _ in chunks]) + "\n"
 
 
-def write_extra(functions, extras, atomic, hot_set, probes=()) -> tuple[int, int, dict[int, list[int]]]:
+def write_extra(functions, extras, atomic, hot_set, probes=()) -> tuple[list[int], int, dict[int, list[int]]]:
     """Lifts into sharded core/live_extra_NN.c (/Od), core/live_hot_NN.c (/O2 + fast_inc), live_extra_table.c and
-    live_probes.c (live_probes.py). Returns (bad_extra_count, hot_count, probe address -> entries that hold it)."""
+    live_probes.c (live_probes.py). Returns (extra entries with untranslated instructions, hot_count, probe address ->
+    entries that hold it)."""
     declared = set(re.findall(r"LIFT_THUNK_DECL\((\w+)\)", (CORE / "batch.h").read_text()))
     inv_map = {f.addr: f for f in functions}
     extra_map = {f.addr: f for f in extras}
@@ -171,7 +187,7 @@ def write_extra(functions, extras, atomic, hot_set, probes=()) -> tuple[int, int
         targets[a] = inv_map[a]
 
     thunks: dict[str, tuple[bytes, int]] = {}
-    cold_code, hot_code, probe_code, decls, table, bad = [], [], [], [], [], 0
+    cold_code, hot_code, probe_code, decls, table, bad = [], [], [], [], [], []
     where: dict[int, list[int]] = {}
     for fn in sorted(targets.values(), key=lambda f: f.addr):
         sse_ctx = live_ops.fast_sse() if fn.addr in hot_active else contextlib.nullcontext()
@@ -188,8 +204,8 @@ def write_extra(functions, extras, atomic, hot_set, probes=()) -> tuple[int, int
             prefix = "probed" if fn.addr in probed else "atomic"
             text = text.replace(f"void {name}(", f"void {prefix}_{fn.addr:08x}(", 1)
             name = f"{prefix}_{fn.addr:08x}"
-        else:
-            bad += bool(lifted.unsupported)
+        elif lifted.unsupported:
+            bad.append(fn.addr)
         thunks.update(lifted.thunks)
         if fn.addr in probed:
             probe_code.append(text)
@@ -325,6 +341,145 @@ def build_exe() -> None:
                         f"/STACK:{STACK}", str(OUT / "lifted.lib")], cwd=OUT)
 
 
+def _digest(path: Path) -> str:
+    """sha256 with line ends made LF, as batch_verify hashes the tool sources: a CRLF working copy stamps like an LF one."""
+    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+
+
+def lift_stamp(functions) -> dict:
+    """What decides the text of core/batch*.c: the lifting modules (LIFT_SOURCES), capstone, the image, and the
+    inventory rows lifted (the columns image.load_functions reads)."""
+    rows = "".join(f"{f.addr:08x} {f.ranges} {f.sha256} {f.pop_bytes} {f.fp_ret}\n" for f in functions)
+    return {"files": {p.relative_to(LIFT).as_posix(): _digest(p) for pattern in LIFT_SOURCES for p in sorted(LIFT.glob(pattern))},
+            "capstone": capstone.__version__,
+            "image": hashlib.sha256(IMAGE_PATH.read_bytes()).hexdigest(),
+            "inventory": hashlib.sha256(rows.encode("utf-8")).hexdigest()}
+
+
+def relift_reason(relift: bool, stamp: dict) -> str | None:
+    """Why core/ must be lifted again before it is linked, or None when it was lifted by the tools of the stamp given."""
+    if relift:
+        return "--relift"
+    if not (CORE / "functions.tsv").exists():
+        return "no core/functions.tsv"
+    try:
+        old = json.loads((CORE / ".lift_stamp").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return "no core/.lift_stamp: the tools that lifted core/ are not known"
+    old_files = old.get("files", {})
+    changed = [n for n in sorted(old_files.keys() | stamp["files"].keys()) if old_files.get(n) != stamp["files"].get(n)]
+    changed += [key for key in stamp if key != "files" and old.get(key) != stamp[key]]
+    return f"core/ was lifted by other tools ({', '.join(changed)} changed)" if changed else None
+
+
+def relift(entries, jobs) -> tuple:
+    """build_batch into core/. A source that comes out byte for byte as it was gets its time back, and its object
+    (build_batch removes every batch*.obj), so compile_core recompiles only the shards whose text changed. Returns
+    the batch and how many sources kept their objects."""
+    aside = CORE / ".relift_objs"
+    shutil.rmtree(aside, ignore_errors=True)
+    before = {}
+    if CORE.exists():
+        aside.mkdir()
+        for src in [CORE / "batch.h", *CORE.glob("batch*.c")]:
+            if src.exists():
+                before[src.name] = (hashlib.sha256(src.read_bytes()).hexdigest(), src.stat().st_mtime_ns)
+        for obj in CORE.glob("batch*.obj"):
+            os.replace(obj, aside / obj.name)
+    batch = build_batch(entries, CORE, None, jobs=jobs, build=False)
+    kept = 0
+    for name, (digest, mtime) in before.items():
+        src = CORE / name
+        if src.exists() and hashlib.sha256(src.read_bytes()).hexdigest() == digest:
+            os.utime(src, ns=(mtime, mtime))
+            if (aside / src.with_suffix(".obj").name).exists():
+                os.replace(aside / src.with_suffix(".obj").name, src.with_suffix(".obj"))
+                kept += 1
+    shutil.rmtree(aside, ignore_errors=True)
+    return batch, kept
+
+
+def core_mismatch(entries=None) -> tuple[list[int], list[int]]:
+    """Of the entries given (default: all of core/functions.tsv): those whose lift_sha256 is not the one the verified
+    ledger (LEDGERS) has for them, or that the ledger lacks; and those with untranslated instructions."""
+    ledger = {}
+    for path in LEDGERS:
+        with open(path, encoding="utf-8") as fh:
+            columns = fh.readline().rstrip("\n").split("\t")
+            at, digest = columns.index("address"), columns.index("lift_sha256")
+            for line in fh:
+                cells = line.rstrip("\n").split("\t")
+                ledger[int(cells[at], 16)] = cells[digest]
+    wanted = None if entries is None else set(entries)
+    differ, unsupported = [], []
+    for line in (CORE / "functions.tsv").read_text(encoding="ascii").splitlines()[1:]:
+        entry, _, lift_sha256, n_unsupported = line.split("\t")
+        addr = int(entry, 16)
+        if wanted is not None and addr not in wanted:
+            continue
+        if ledger.get(addr) != lift_sha256:
+            differ.append(addr)
+        if int(n_unsupported):
+            unsupported.append(addr)
+    return differ, unsupported
+
+
+def _first(entries, n: int = 12) -> str:
+    return " ".join(f"{e:08x}" for e in entries[:n]) + (" ..." if len(entries) > n else "")
+
+
+def inventory(args) -> list:
+    functions = list(load_functions())
+    return functions[args.slice[0]:args.slice[0] + args.slice[1]] if args.slice else functions
+
+
+def ensure_core(functions, args, timings) -> None:
+    """core/ holds the inventory as this checkout's lifter writes it (lifted again when relift_reason says so) and as
+    the ledger verified it, with no untranslated instructions unless args.allow_untranslated."""
+    entries = [f.addr for f in functions]
+    stamp = lift_stamp(functions)
+    reason = relift_reason(args.relift, stamp)
+    if reason:
+        print(f"lifting the inventory again: {reason}", flush=True)
+        (CORE / "atomic.tsv").unlink(missing_ok=True)
+        (CORE / ".lift_stamp").unlink(missing_ok=True)  # a lift that fails leaves none: the next build lifts again
+        t0 = time.perf_counter()
+        batch, kept = relift(entries, args.jobs)
+        timings["lift"] = timings.get("lift", 0.0) + time.perf_counter() - t0
+        bad = sum(1 for f in batch.functions.values() if f.unsupported)
+        print(f"lifted {len(batch.functions)} functions, {sum(f.n_insn for f in batch.functions.values())} "
+              f"instructions, {batch.n_thunks} thunks, {bad} with untranslated instructions; {kept} sources came out "
+              f"the same and keep their objects", flush=True)
+        _write(CORE / ".lift_stamp", json.dumps(stamp, indent=1, sort_keys=True) + "\n")
+        args.relift = False
+    listed = [int(line.split("\t")[0], 16) for line in (CORE / "functions.tsv").read_text().splitlines()[1:]]
+    if listed != entries:
+        raise toolchain.BuildError("core/functions.tsv lists other functions than requested; use --relift")
+    differ, unsupported = core_mismatch(entries)
+    if differ:
+        raise toolchain.BuildError(
+            f"core/functions.tsv differs from the verified ledger (port/lifted/ledger_part*.tsv) in {len(differ)} functions: "
+            + _first(differ) + ("; core/ was just lifted, so this checkout's lifter writes other C than the ledger verified: "
+                                "verify it again (scripts/lift/batch_verify.py)" if reason else "; use --relift"))
+    if unsupported and not args.allow_untranslated:
+        raise toolchain.BuildError(f"{len(unsupported)} inventory functions have untranslated instructions (core/unsupported.tsv): "
+                                   + _first(unsupported) + "; --allow-untranslated links them as they are")
+
+
+def check_core(args) -> int:
+    """--check-core: what the next build would do with core/, without building. 0 when it links core/ as it is."""
+    functions = inventory(args)
+    reason = relift_reason(False, lift_stamp(functions))
+    print(f"core/: {'lifted again by the next build: ' + reason if reason else 'lifted by the tools of this checkout (core/.lift_stamp)'}")
+    if not (CORE / "functions.tsv").exists():
+        return 1
+    differ, unsupported = core_mismatch([f.addr for f in functions])
+    print(f"ledger: {len(differ)} of {len(functions)} functions differ from port/lifted/ledger_part*.tsv"
+          + (f": {_first(differ, 40)}" if differ else ""))
+    print(f"untranslated: {len(unsupported)} functions" + (f": {_first(unsupported, 40)}" if unsupported else ""))
+    return 1 if reason or differ or unsupported else 0
+
+
 def build_dll(args, timings) -> None:
     def timed(name, fn, *a, **kw):
         t0 = time.perf_counter()
@@ -332,28 +487,19 @@ def build_dll(args, timings) -> None:
         timings[name] = timings.get(name, 0.0) + time.perf_counter() - t0
         return result
 
-    functions = list(load_functions())
-    if args.slice:
-        functions = functions[args.slice[0]:args.slice[0] + args.slice[1]]
-    entries = [f.addr for f in functions]
-    if args.relift or not (CORE / "functions.tsv").exists():
-        (CORE / "atomic.tsv").unlink(missing_ok=True)
-        batch = timed("lift", build_batch, entries, CORE, None, jobs=args.jobs, build=False)
-        bad = sum(1 for f in batch.functions.values() if f.unsupported)
-        print(f"lifted {len(batch.functions)} functions, {sum(f.n_insn for f in batch.functions.values())} "
-              f"instructions, {batch.n_thunks} thunks, {bad} with untranslated instructions", flush=True)
-        args.relift = False
-    listed = [int(line.split("\t")[0], 16) for line in (CORE / "functions.tsv").read_text().splitlines()[1:]]
-    if listed != entries:
-        raise toolchain.BuildError("core/functions.tsv lists other functions than requested; use --relift")
+    functions = inventory(args)
+    ensure_core(functions, args, timings)
     extras = live_extra.load_extra()
     hot_set = load_hot()
     atomic = timed("atomic scan", atomic_functions, functions, extras)
     bad, n_hot, where = timed("extra", write_extra, functions, extras, atomic, hot_set, args.probes)
     n_ranges = write_ranges(sorted(functions + extras, key=lambda f: f.addr))
-    print(f"{len(extras)} extra functions ({bad} with untranslated instructions), {len(atomic)} atomic, "
+    print(f"{len(extras)} extra functions ({len(bad)} with untranslated instructions), {len(atomic)} atomic, "
           f"{n_hot} hot (/O2), {n_ranges} ranges, probes: "
           + (", ".join(f"{a:08x} (in {' '.join(f'{e:08x}' for e in where[a])})" for a in args.probes) or "none"), flush=True)
+    if bad and not args.allow_untranslated:
+        raise toolchain.BuildError(f"{len(bad)} extra functions have untranslated instructions: {_first(bad)}; "
+                                   "--allow-untranslated links them as they are")
     timed("compile", compile_core, args.adopt_headers)
     timed("link", link_dll, sorted(CORE.glob("*.obj")))
     flat_image_path()
@@ -418,6 +564,10 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--slice", nargs=2, type=int, metavar=("START", "COUNT"), help="only these inventory rows")
     ap.add_argument("--relift", action="store_true", help="regenerate the inventory's lifted sources")
+    ap.add_argument("--check-core", action="store_true",
+                    help="only say whether core/ is lifted by this checkout's tools and as the ledger verified it (exit 1 if not)")
+    ap.add_argument("--allow-untranslated", action="store_true",
+                    help="link functions with untranslated instructions (a build stops at them otherwise)")
     ap.add_argument("--exe-only", action="store_true", help="rebuild live.exe only")
     ap.add_argument("--jobs", type=int, default=None, help="lifter processes")
     ap.add_argument("--run", action="store_true", help="run after building; add missing code and repeat")
@@ -436,6 +586,8 @@ def main(argv=None) -> int:
     if args.exe_only and args.log_at:
         ap.error("--log-at builds probes into lifted.dll; --exe-only does not build it")
     args.probes = live_probes.merge(live_probes.load_defaults(), args.log_at)
+    if args.check_core:
+        return check_core(args)
     timings: dict[str, float] = {}
     t_start = time.perf_counter()
     try:
