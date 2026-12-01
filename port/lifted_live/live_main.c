@@ -4805,7 +4805,7 @@ static volatile LONG g_window_on;
 static LARGE_INTEGER g_window_t0;
 static volatile LONG64 g_imp_qpc[MAX_IMPORTS][2]; /* [import][0: the main thread, 1: the others] */
 static LONG64 g_imp_calls0[MAX_IMPORTS];
-static uint64_t g_window_main0, g_window_all0, g_window_copies0[D3D11_BRIDGE_COPY_STATS];
+static uint64_t g_window_main0, g_window_all0, g_window_copies0[D3D11_BRIDGE_COPY_STATS], g_window_unmap0[D3D11_BRIDGE_UNMAP_TIMES];
 static lift_ctx *g_window_ctx[WORKERS_MAX];
 static uint64_t g_window_steps0[WORKERS_MAX];
 static uint32_t g_window_nctx;
@@ -4838,6 +4838,7 @@ static void window_start(void) {
         g_imp_calls0[i] = g_imp[i].calls;
     }
     d3d11_bridge_copy_stats(g_window_copies0);
+    d3d11_bridge_unmap_times(g_window_unmap0);
     AcquireSRWLockShared(&g_workers_lock);
     g_window_main0 = g_main_ctx != NULL ? g_main_ctx->steps : 0u;
     g_window_all0 = g_window_main0 + (uint64_t)g_other_steps;
@@ -4910,6 +4911,12 @@ static void report_window(void) {
            "(%llu bytes)\n", (unsigned long long)(copies[0] - g_window_copies0[0]), (unsigned long long)(copies[1] - g_window_copies0[1]),
            (unsigned long long)(copies[2] - g_window_copies0[2]), (unsigned long long)(copies[3] - g_window_copies0[3]),
            (unsigned long long)(copies[4] - g_window_copies0[4]), (unsigned long long)(copies[5] - g_window_copies0[5]));
+    {
+        uint64_t t[D3D11_BRIDGE_UNMAP_TIMES];
+        d3d11_bridge_unmap_times(t);
+        printf("window d3d11 bridge Unmap:    GetWriteWatch %.1f ms, copies %.1f ms, the host's Unmap %.1f ms (all threads)\n",
+               (double)(t[0] - g_window_unmap0[0]) * ms, (double)(t[1] - g_window_unmap0[1]) * ms, (double)(t[2] - g_window_unmap0[2]) * ms);
+    }
     idx = malloc((size_t)g_nimp * sizeof *idx);
     if (idx == NULL) {
         return;

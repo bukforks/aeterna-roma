@@ -159,4 +159,10 @@ uint32_t d3d11_bridge_display_refusals(void);
 #define D3D11_BRIDGE_COPY_STATS 6u
 void d3d11_bridge_copy_stats(uint64_t out[D3D11_BRIDGE_COPY_STATS]);
 
+/* Where ID3D11DeviceContext::Unmap's time went since the start, in QueryPerformanceCounter ticks on all threads:
+ * [0] GetWriteWatch listing and resetting the pages a WRITE_NO_OVERWRITE Unmap copies, [1] the copies back to the
+ * host mapping, [2] the host's Unmap. live.exe's report gives them for the --import-times window. */
+#define D3D11_BRIDGE_UNMAP_TIMES 3u
+void d3d11_bridge_unmap_times(uint64_t out[D3D11_BRIDGE_UNMAP_TIMES]);
+
 #endif /* ROME2_D3D11_BRIDGE_H */
