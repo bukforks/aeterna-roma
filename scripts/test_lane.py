@@ -30,7 +30,8 @@ def git(cwd: Path, *args: str) -> str:
 
 class LaneTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="lane_test_"))
+        # resolve(): git names a worktree by its long path; GitHub's runners give TEMP as an 8.3 short one (RUNNER~1)
+        self.tmp = Path(tempfile.mkdtemp(prefix="lane_test_")).resolve()
         self.addCleanup(self.cleanup)
         self.repo, self.sandbox, self.base = self.tmp / "main", self.tmp / "sandbox", self.tmp / "base"
         self.repo.mkdir()

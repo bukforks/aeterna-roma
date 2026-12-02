@@ -532,7 +532,8 @@ class WriteTests(unittest.TestCase):
     writes nothing when a rung reached before would be lost, and keeps the log it writes a ladder from."""
 
     def setUp(self) -> None:
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        # resolve(), as milestones.main resolves --root: GitHub's runners give TEMP as an 8.3 short path (RUNNER~1)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.live = self.root / "generated" / "lifted" / "live"
         self.live.mkdir(parents=True)
         self.archive = self.root / "runs"
