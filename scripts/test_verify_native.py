@@ -222,5 +222,114 @@ class CheckRecordTest(unittest.TestCase):
         self.assertTrue(self.problems(r))
 
 
+# battle_ticks.py bench's lines in the form it prints them (numbers made up)
+BENCH = """times from live.exe's start (by summary.json's started_at and line_times.tsv):
+  tick 0 logged at 118.9 s; first frame (TIME TO FIRST FRAME line) at 215.7 s; tick 387 logged at 230.6 s
+  conflict phase: MANAGER::set_battle_phase 7 at tick 276, logged at 213.0 s
+ticks (--from-tick) 280-387: 107 ticks in 13.0 s, 8.226 ticks a second; tick to tick: median 0.099 s, longest 0.252 s
+frames 150-250 (the [fps] lines in that span): 10.52 frames a second over 9.5 s
+foreground: live.exe's window in the foreground at 38 of 38 looks (every 3 s from the first tick log); in front from 119.1 s
+machine: the run had every live-run slot (summary.json live_slot: exclusive)
+"""
+
+
+def measured_run(side: str, pair: int, **over) -> dict:
+    """A run of measure's record that passes its rules (numbers made up)."""
+    run = {"side": side, "pair": pair, "verdict": "reached tick 387", "clean": True, "desync": False, "display_mode_changed": "",
+           "live_slot": "exclusive", "live_exe_sha256": "e" * 64, "lifted_dll_sha256": "d" * 64, "in_front": [30, 30],
+           "presented": 300, "occluded": 0, "skipped": ["1018ce70"] if side == "off" else [],
+           "native": {"mode": "on", "1018ce70": {"ran": 0 if side == "off" else 500, "handed_back": 0}},
+           "ticks": {"a": 388, "b": 388, "both": 388, "identical": 388, "differing": 0, "first_difference": None},
+           "conditions": {"same": True, "different": [], "not_recorded": []},
+           "load_s": 60.0, "last_tick_s": 190.0, "ticks_per_s": 8.0, "fps": 10.0, "bench_exit": 0}
+    run.update(over)
+    return run
+
+
+class MeasureTest(unittest.TestCase):
+    def record(self, runs: list[dict]) -> dict:
+        return {"entry": "1018ce70", "runs": runs, "window": vn.window_of(runs)}
+
+    def test_order_alternates(self):
+        self.assertEqual(vn.measure_order(3), [("on", 1), ("off", 1), ("off", 2), ("on", 2), ("on", 3), ("off", 3)])
+        self.assertEqual(vn.measure_label(0x1018CE70, "off", 2), "measure_1018ce70_off_2")
+
+    def test_live_args_of_each_side(self):
+        self.assertEqual(vn.measure_args(0x1018CE70, "off", False), ["--live-args", "--native-skip 1018ce70"])
+        self.assertEqual(vn.measure_args(0x1018CE70, "on", False), [])
+        self.assertEqual(vn.measure_args(0x1156D710, "on", True), ["--live-args", "--native-on 1156d710"])
+        self.assertEqual(vn.measure_args(0x1156D710, "off", True), ["--live-args", "--native-skip 1156d710"])
+
+    def test_default_off_from_live_main(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "port" / "lifted_live").mkdir(parents=True)
+            (Path(tmp) / "port" / "lifted_live" / "live_main.c").write_text(
+                "static const uint32_t g_native_default_off[] = {0x1156d710u, 0x11357E10u};\n", encoding="utf-8")
+            self.assertEqual(vn.default_off(Path(tmp)), {0x1156D710, 0x11357E10})
+
+    def test_bench_lines(self):
+        f = vn.bench_figures(BENCH)
+        self.assertEqual((f["tick0_s"], f["first_frame_s"], f["load_s"], f["last_tick"], f["last_tick_s"]), (118.9, 215.7, 96.8, 387, 230.6))
+        self.assertEqual((f["from_tick"], f["ticks"], f["ticks_per_s"], f["tick_median_s"]), (280, 107, 8.226, 0.099))
+        self.assertEqual((f["frames"], f["fps"]), (100, 10.52))
+        self.assertIsNone(vn.bench_figures("no tick logs in x")["ticks_per_s"])
+
+    def test_alternating_clean_runs_pass(self):
+        runs = [measured_run(s, k) for s, k in vn.measure_order(2)]
+        self.assertEqual(vn.measure_problems(self.record(runs)), [])
+        behind = [measured_run(s, k, in_front=[0, 30]) for s, k in vn.measure_order(2)]
+        self.assertEqual(vn.window_of(behind), "behind another window at every look of every run")
+        self.assertEqual(vn.measure_problems(self.record(behind)), [])
+
+    def test_each_failure_is_named(self):
+        for change, words in ((dict(occluded=3), "DXGI_STATUS_OCCLUDED"), (dict(live_slot="shared"), "not the machine to itself"),
+                              (dict(display_mode_changed="3840x2160 -> 2560x1440"), "display mode"),
+                              (dict(display_mode_changed=None), "display mode"), (dict(clean=False), "clean False"),
+                              (dict(ticks={"a": 388, "b": 388, "both": 388, "identical": 387, "differing": 1}), "387 of its 388"),
+                              (dict(conditions={"same": False, "different": ["replay"], "not_recorded": []}), "conditions"),
+                              (dict(lifted_dll_sha256="f" * 64), "different builds"), (dict(in_front=[20, 30]), "window"),
+                              (dict(fps=None), "no fps"), (dict(native={"mode": "off"}), "stand-ins off")):
+            runs = [measured_run("on", 1), measured_run("off", 1, **change)]
+            problems = vn.measure_problems(self.record(runs))
+            self.assertTrue(any(words in p for p in problems), (change, problems))
+        off_ran = [measured_run("on", 1), measured_run("off", 1, native={"mode": "on", "1018ce70": {"ran": 4}})]
+        self.assertTrue(any("ran natively 4 times" in p for p in vn.measure_problems(self.record(off_ran))))
+        on_idle = [measured_run("on", 1, native={"mode": "on", "1018ce70": {"ran": 0}}), measured_run("off", 1)]
+        self.assertTrue(any("never ran natively" in p for p in vn.measure_problems(self.record(on_idle))))
+        self.assertIn("no off run", vn.measure_problems(self.record([measured_run("on", 1)])))
+
+    def test_spread_and_effect_text(self):
+        self.assertEqual(vn.spread([60.0, 62.0]), {"values": [60.0, 62.0], "mean": 61.0, "min": 60.0, "max": 62.0})
+        self.assertIsNone(vn.spread([60.0, None])["mean"])
+        m = {"default": "on", "pairs": 2, "window": "in front at every look of every run", "from_tick": 280,
+             "build": {"lifted_dll_sha256": "d" * 64},
+             "sides": {"on": {f: {"mean": 1.0} for f in vn.FIGURES}, "off": {f: {"mean": 2.0} for f in vn.FIGURES}},
+             "effect": {f: {"on_minus_off": -1.0, "on_over_off": 0.5} for f in vn.FIGURES}}
+        text = vn.effect_text(m)
+        self.assertIn("battle load 1.0 s on, 2.0 s off (-1.0 s, x0.5)", text)
+        self.assertIn("ticks 280-387 1.000/s on, 2.000/s off", text)
+
+    def test_check_lines(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "port" / "lifted_live").mkdir(parents=True)
+            (root / "port" / "lifted_live" / "live_main.c").write_text(
+                "static const uint32_t g_native_default_off[] = {0x1156d710u};\n", encoding="utf-8")
+            admitted = {"functions": [{"entry": "1018ce70", "sources": {"a": "1"}}]}
+            m = {"entry": "1018ce70", "default": "on", "sources": {"a": "1"}, "pairs": 1, "sides": {}, "effect": {}}
+            lines, failed = vn.measured_lines({"functions": [m]}, admitted, root)
+            self.assertEqual(failed, [])
+            self.assertTrue(lines[0].startswith("measured 1018ce70: on by default"))
+            self.assertFalse(any("NOT CHECKED" in x for x in lines))
+            lines, _ = vn.measured_lines({"functions": [{**m, "sources": {"a": "2"}}]}, admitted, root)
+            self.assertTrue(any("NOT CHECKED" in x and "other sources" in x for x in lines))
+            lines, _ = vn.measured_lines({"functions": [{**m, "entry": "1156d710"}]}, {"functions": [{"entry": "1156d710", "sources": {"a": "1"}}]}, root)
+            self.assertTrue(any("NOT CHECKED" in x and "off by default now" in x for x in lines))
+            _, failed = vn.measured_lines({"functions": [{**m, "entry": "11448aa0"}]}, admitted, root)
+            self.assertEqual(failed, ["11448aa0: measured (measured.json) but not admitted"])
+            lines, failed = vn.measured_lines(None, admitted, root)
+            self.assertTrue(lines[0].startswith("NOT CHECKED: no measured effect") and not failed)
+
+
 if __name__ == "__main__":
     unittest.main()
