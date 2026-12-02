@@ -1,5 +1,5 @@
 {
-  "written": "2026-12-02T04:37:17",
+  "written": "2026-12-02T08:14:55",
   "tool": "scripts/lift/battle_ticks.py compare --record",
   "sides": {
     "original": {
@@ -86,42 +86,42 @@
       }
     },
     "lifted": {
-      "dir": "X:\\Sandbox\\aeterna-k\\records\\lifted\\pydna_replay_windowed_5f1e701_20261202_0437\\ticks",
+      "dir": "X:\\Sandbox\\aeterna-p-cbattle\\generated\\lifted\\battle_ticks\\br_windowed\\ticks",
       "ticks": 388,
       "first": 0,
       "last": 387,
       "desync": false,
       "provenance": {
         "role": "lifted",
-        "written": "2026-12-02T04:30:38",
+        "written": "2026-12-02T08:14:38",
         "processes": [
           {
-            "pid": 17744,
+            "pid": 28140,
             "image": {
-              "path": "X:\\Sandbox\\aeterna-p-integ\\generated\\lifted\\live\\live.exe",
-              "sha256": "512af97399b7f7d1e32d929ddf3e52eb735cbfded597d735f2007c4da35c9851",
-              "timestamp": 3720198472,
+              "path": "X:\\Sandbox\\aeterna-p-cbattle\\generated\\lifted\\live\\live.exe",
+              "sha256": "7675fcf94603222824aa6b088d0a966bf1db2dd259e8a1fdbdbb1e47785f6737",
+              "timestamp": 2683884131,
               "size": 1114624
             },
             "bits": 64,
             "started": null,
             "layer": "",
             "dll": {
-              "path": "X:\\Sandbox\\aeterna-p-integ\\generated\\lifted\\live\\lifted.dll",
-              "sha256": "5b0a503e3d7beab6802ac487dfde2680b9b922c8b8de3e7fb746f8c17553ffa0",
-              "timestamp": 1843024486,
-              "size": 1299248128
+              "path": "X:\\Sandbox\\aeterna-p-cbattle\\generated\\lifted\\live\\lifted.dll",
+              "sha256": "6327399f7c420be4de0dc9cfb00b84d9570033560931303bfd718a36ebb86ae5",
+              "timestamp": 1853105317,
+              "size": 1299338240
             }
           }
         ],
         "command": [
-          "X:\\Sandbox\\aeterna-p-integ\\generated\\lifted\\live\\live.exe",
+          "X:\\Sandbox\\aeterna-p-cbattle\\generated\\lifted\\live\\live.exe",
           "--image",
-          "X:\\Sandbox\\aeterna-p-integ\\generated\\lifted\\live\\image.bin",
+          "X:\\Sandbox\\aeterna-p-cbattle\\generated\\lifted\\live\\image.bin",
           "--game-dir",
-          "X:\\Sandbox\\aeterna-p-integ\\Total War Rome II",
+          "X:\\Sandbox\\aeterna-p-cbattle\\Total War Rome II",
           "--profile",
-          "X:\\Sandbox\\aeterna-p-integ\\generated\\lifted\\battle_ticks\\integ_windowed\\profile",
+          "X:\\Sandbox\\aeterna-p-cbattle\\generated\\lifted\\battle_ticks\\br_windowed\\profile",
           "--max-insns",
           "0",
           "--max-frames",
@@ -129,7 +129,7 @@
           "--max-seconds",
           "1500",
           "--stop-file",
-          "X:\\Sandbox\\aeterna-p-integ\\generated\\lifted\\battle_ticks\\integ_windowed\\stop.request",
+          "X:\\Sandbox\\aeterna-p-cbattle\\generated\\lifted\\battle_ticks\\br_windowed\\stop.request",
           "--native",
           "1"
         ],
@@ -137,12 +137,12 @@
         "native": true,
         "preferences_at_start": "sha256 ff9e95d4cef3c5b50f4297836cdf5919433b19222326ef2c38da7abe87de698a (gfx_fullscreen false)",
         "verdict": "reached tick 387",
-        "foreground": "live.exe's window in the foreground at 18 of 25 looks (every 3 s from the first tick log); in front from 108.1 s, behind from 147.5 s, in front from 168.6 s",
+        "foreground": "live.exe's window in the foreground at 25 of 25 looks (every 3 s from the first tick log); in front from 110.0 s",
         "records_vouched": 388
       },
       "unvouched": null,
       "conditions": {
-        "profile": "X:\\Sandbox\\aeterna-k\\records\\lifted\\pydna_replay_windowed_5f1e701_20261202_0437\\profile\\The Creative Assembly\\Rome2",
+        "profile": "X:\\Sandbox\\aeterna-p-cbattle\\generated\\lifted\\battle_ticks\\br_windowed\\profile\\The Creative Assembly\\Rome2",
         "replay": "9371485c6b4c1aca53802f814e739f13c2e332f1d2243f141cac8b7670b4eff8",
         "switches": [
           "constant_random_seed true",
