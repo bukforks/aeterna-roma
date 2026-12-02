@@ -103,6 +103,12 @@ HOT_SHARD_FUNCS = 16
 HOT_SHARD_CHARS = 180_000
 EXE_CFLAGS = ["/nologo", "/std:c17", "/TC", "/W3", "/O2", "/Z7", "/guard:cf-", "/GS-", "/D_CRT_SECURE_NO_WARNINGS"]
 STACK = 64 << 20
+# Both links, and the compile of live_main.c (whose /Z7 debug information the link takes in), are reproducible: the same
+# sources give the same lifted.dll, lifted.lib and live.exe, byte for byte (the PE timestamp and the debug record's GUID
+# are hashes of the output, not the time). A watched record names the SHA-256 of
+# the live.exe and lifted.dll it was made with (provenance.py), and gate.py builds before its run, so without this a
+# record made of one commit's build stopped matching at the next build of the same commit.
+LINK_REPRO = "/Brepro"
 # What writes core/batch*.c: build_batch.py and the modules it lifts with (build_batch.py's imports, lifter.py's, meta.py's).
 # Not toolchain.py (compiler flags: core/.live_cflags), nor live_ops.py and live_probes.py (they shape only the forms
 # write_extra lifts again on every build).
@@ -362,13 +368,16 @@ def link_dll(objs: list[Path]) -> None:
                         str(NATIVE_DIR / "live_native.c")], cwd=OUT)
     rsp = OUT / "lifted.rsp"
     _write(rsp, "\n".join(f'"{o}"' for o in [rt, native, *objs]) + "\n")
-    toolchain.run_tool(["link", "/nologo", "/DLL", "/INCREMENTAL:NO", "/GUARD:NO", f"/OUT:{OUT / 'lifted.dll'}",
+    toolchain.run_tool(["link", "/nologo", "/DLL", "/INCREMENTAL:NO", "/GUARD:NO", LINK_REPRO, f"/OUT:{OUT / 'lifted.dll'}",
                         f"/IMPLIB:{OUT / 'lifted.lib'}", *[f"/EXPORT:{name}" for name in EXPORTS], f"@{rsp}"], cwd=OUT)
 
 
 def build_exe() -> None:
-    toolchain.run_tool(["cl", *EXE_CFLAGS, f"/I{toolchain.RUNTIME_DIR}", f"/Fo{OUT / 'live_main.obj'}",
-                        f"/Fe{OUT / 'live.exe'}", str(LIVE_DIR / "live_main.c"), "/link", "/INCREMENTAL:NO", "/DEBUG",
+    # link updates a live.pdb that is there, and /Brepro's hash then takes in what the old one held: removed first, the
+    # same sources give the same live.exe (the PDB itself still differs from build to build; live.exe names it by path).
+    (OUT / "live.pdb").unlink(missing_ok=True)
+    toolchain.run_tool(["cl", *EXE_CFLAGS, LINK_REPRO, f"/I{toolchain.RUNTIME_DIR}", f"/Fo{OUT / 'live_main.obj'}",
+                        f"/Fe{OUT / 'live.exe'}", str(LIVE_DIR / "live_main.c"), "/link", "/INCREMENTAL:NO", "/DEBUG", LINK_REPRO,
                         f"/STACK:{STACK}", str(OUT / "lifted.lib")], cwd=OUT)
 
 

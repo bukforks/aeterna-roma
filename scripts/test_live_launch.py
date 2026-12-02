@@ -1440,6 +1440,44 @@ class LiveDepsTest(unittest.TestCase):
         self.assertEqual(live_deps.Deps(self.tmp / "core" / ".live_deps.json").reason(source, obj, dirs), [])
 
 
+class ReproducibleLinkTest(unittest.TestCase):
+    """lifted.dll and live.exe are built reproducibly (build_live.LINK_REPRO), and live.exe's link starts without the
+    previous live.pdb: a watched record names the SHA-256 of the build it was made with, and gate.py builds before it
+    runs, so a rebuild of the same sources has to give the same files. The 2026-12-01 integration's gate run rebuilt
+    them with other hashes and refused the records a watched run of the same commit had made minutes before."""
+
+    def setUp(self):
+        try:
+            import build_live
+        except ImportError as error:  # the lifter's packages (capstone) are not installed
+            self.skipTest(f"build_live does not import: {error}")
+        self.build_live = build_live
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.calls: list[tuple[list[str], bool]] = []
+
+    def fake_tool(self, args, cwd, arch="x64"):
+        self.calls.append((list(args), (self.tmp / "live.pdb").exists()))
+        return ""
+
+    def test_both_links_and_the_exe_compile_are_reproducible(self):
+        (self.tmp / "live.pdb").write_bytes(b"an earlier build's")
+        with mock.patch.object(self.build_live, "OUT", self.tmp), \
+                mock.patch.object(self.build_live.toolchain, "run_tool", self.fake_tool):
+            self.build_live.link_dll([])
+            self.build_live.build_exe()
+        self.assertEqual(self.build_live.LINK_REPRO, "/Brepro")
+        links = [args for args, _ in self.calls if args[0] == "link"]
+        self.assertEqual(len(links), 1, self.calls)
+        self.assertIn("/Brepro", links[0])
+        exe = [(args, pdb) for args, pdb in self.calls if any(a.startswith("/Fe") for a in args)]
+        self.assertEqual(len(exe), 1, self.calls)
+        args, pdb_there = exe[0]
+        self.assertIn("/Brepro", args[:args.index("/link")], "the compile of live_main.c")
+        self.assertIn("/Brepro", args[args.index("/link"):], "the link of live.exe")
+        self.assertFalse(pdb_there, "live.exe was linked over the previous live.pdb")
+
+
 class CompileCoreTest(unittest.TestCase):
     """build_live.compile_core with the compiler replaced by one that writes empty objects."""
 
