@@ -23,7 +23,9 @@ the images of the processes it saw) and <role>_profile_provenance.json (vfs-log:
 
 No elevated prompt is needed. Standard library only. This is run by hand, for one launch, and ends with it:
 scripts/lift/watch_game.py's monitor does not start it and is not changed by it. The files the program opens, which
-the VFS rung compares, are recorded by that monitor, not here.
+the VFS rung compares, are recorded by that monitor, not here. It takes no live-run slot (it starts no program): the
+records compared with the original are made by run_original.py and watch_lifted.py, which hold the machine
+exclusively (scripts/lift/live_lock.py), so that the one Rome2.exe or live.exe watched is the only run.
 
 THE RECORDS, in generated/lifted/d3d_watch/ beside the Direct3D ones, each also kept as <role>_<date>_<time>_<kind>.txt,
 which no later run overwrites. <role> is "original" for Rome2.exe and "lifted" for live.exe, as in watch_game.py.

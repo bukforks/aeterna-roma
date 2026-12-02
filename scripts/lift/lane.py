@@ -201,7 +201,7 @@ def changes(path: Path, skip: list[Path]) -> list[str]:
 
 def slot_holders(path: Path) -> list[str]:
     held = []
-    for slot in range(live_lock.slots()):
+    for slot in range(live_lock.MAX_SLOTS):  # an exclusive holder's, or one left above a lowered slot count
         info = live_lock.read_info(slot)
         if info and info.get("checkout") and same(Path(info["checkout"]), path):
             held.append(f"slot {slot}: {live_lock.describe(info)}")

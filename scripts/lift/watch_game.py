@@ -14,7 +14,10 @@
 
 All of it needs an elevated prompt. Standard library only. The monitor also writes <role>_provenance.json beside the
 records: which image, of which build, it saw run (scripts/lift/provenance.py), and which records it wrote of that
-run; a record it did not write in that pass (an earlier run's, one recovered from an older trace) is not named.
+run; a record it did not write in that pass (an earlier run's, one recovered from an older trace) is not named. It
+takes no live-run slot (it starts nothing): a record of live.exe meant for comparison with the original's comes from
+watch_lifted.py, and the original's from run_original.py, which hold the machine exclusively (scripts/lift/live_lock.py),
+so that the one process of that name the session records is the only run.
 
 WHAT IT DOES TO THE WATCHED PROGRAM. It watches from outside: dxgi.dll and d3d11.dll report what they are
 asked to do to Windows' own event tracing whenever a trace session asks, and `arm` opens such a session, scoped by
