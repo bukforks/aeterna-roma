@@ -402,6 +402,23 @@ class NoteOrderTests(StandInProfile):
         self.assertEqual(len(refusals), 1, "a launcher that ends here leaves a stop")
         self.assertIn("NOT COMPLETE", refusals[0])
 
+    def test_a_change_between_the_pre_flight_and_the_launch_s_first_look(self) -> None:
+        """The owner's preferences changed since the last look are logged at the launch's first look; any other change
+        there starts nothing and leaves the note."""
+        self.keep("20261130_222304", "pre-flight")
+        self.rewrite(80)
+        self.rewrite_other(90)
+        self.launch.write_note("the launch began")
+        self.assertEqual(self.launch.launch(), 2)
+        entry = self.launch.report["owner_preferences"]["before"]
+        self.assertEqual((entry["since"], len(entry["changes"]), entry["then"]), ("last look", 1, run_original.NOT_KEPT))
+        self.assertEqual(entry["now"]["sha256"], run_original.file_sha256(self.prefs))
+        note = self.note()
+        self.assertIn("the owner's profile changed after the last look, before the launch", note)
+        self.assertNotIn("NOT COMPLETE", note)
+        self.assertNotIn("preferences.script.txt", note.split("before the launch")[1])
+        self.assertFalse((run_original.PROFILE_ROOT / run_original.RUN_PROFILE / "scripts").exists(), "nothing was seeded")
+
     def test_a_launch_waits_for_the_machine_and_gives_up_after_lock_wait(self) -> None:
         """A live.exe of another lane is waited for (the launch takes every slot), a Rome2.exe is refused; with
         --lock-wait the wait ends with exit 3 and no note."""

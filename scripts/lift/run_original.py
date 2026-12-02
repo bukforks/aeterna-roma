@@ -1117,8 +1117,11 @@ class Launch:
             self.owner_states = {"last look": last.get("preferences", NOT_KEPT), **self.owner_states}
             rest = self.owner_changes("before", "last look", {name: tuple(entry) for name, entry in last["list"].items()}, own_before)
             self.report["owner_preferences"]["before"]["last_look"] = f"{last.get('look')}, run {last.get('run')}, {last.get('time', 'time not kept')}"
-            if rest:  # after the pre-flight's look and before this one: not let through
+            if rest:  # after the pre-flight's look and before this one: nothing is started, and the note stays
                 self.blockers.append(f"the owner's profile changed after the last look, before the launch: {rest[:10]}")
+                self.say(f"REFUSED: {self.blockers[-1]}; nothing was started")
+                self.write_note(None)
+                return 2
         copied, size, failed = copy_small(own, self.run / "owner_profile_before")
         self.report["owner_profile_before"] = {"files": len(own_before), "digest": snapshot_digest(own_before), "copied": [copied, size],
                                                "not_copied": failed}
