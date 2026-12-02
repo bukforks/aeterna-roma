@@ -1,0 +1,203 @@
+{
+  "written": "2026-12-01T22:12:44",
+  "tool": "scripts/lift/battle_ticks.py compare --record",
+  "sides": {
+    "original": {
+      "dir": "X:\\Sandbox\\aeterna-k\\records\\runs\\20261201_212129\\ticks",
+      "ticks": 388,
+      "first": 0,
+      "last": 387,
+      "desync": false,
+      "provenance": {
+        "role": "original",
+        "written": "2026-12-01T22:01:47",
+        "processes": [
+          {
+            "pid": 32580,
+            "image": {
+              "path": "X:\\decompilation\\Total War Rome II\\Rome2.exe",
+              "sha256": "332de1aac9303ce71dbee82fe2f8fcb9d2f82766ebd2e6943db6fe9dac30519d",
+              "timestamp": 1686169427,
+              "size": 804864
+            },
+            "bits": 32,
+            "started": "2026-12-01T22:00:03",
+            "layer": "",
+            "dll": {
+              "path": "X:\\decompilation\\Total War Rome II\\empire.retail.dll",
+              "sha256": "d0d9805f41b69f2e5e9a54fbe07c327f18e311e76116e219512ad328bde43528",
+              "timestamp": 1686169238,
+              "size": 28278272
+            }
+          }
+        ],
+        "command": [
+          "X:\\decompilation\\Total War Rome II\\Rome2.exe",
+          "-sptest"
+        ],
+        "game_arguments": [
+          "-sptest"
+        ],
+        "preferences_at_start": "sha256 ff9e95d4cef3c5b50f4297836cdf5919433b19222326ef2c38da7abe87de698a (gfx_fullscreen false)",
+        "profile": "C:\\Users\\Clayton\\AppData\\Roaming\\The Creative Assembly\\Rome2_autotest",
+        "mode": "replay",
+        "switches": [
+          "constant_random_seed true",
+          "DUMP_TICKLOGS 388",
+          "force_exit_after_battle true",
+          "game_startup_mode replay det_input"
+        ],
+        "verdict": "ended 86.0 s after start, after WM_CLOSE, exit code 0",
+        "run": "20261201_212129",
+        "records_vouched": 388
+      },
+      "unvouched": null,
+      "conditions": {
+        "profile": "X:\\Sandbox\\aeterna-k\\records\\runs\\20261201_212129\\profile",
+        "replay": "9371485c6b4c1aca53802f814e739f13c2e332f1d2243f141cac8b7670b4eff8",
+        "switches": [
+          "constant_random_seed true",
+          "DUMP_TICKLOGS 388",
+          "force_exit_after_battle true",
+          "game_startup_mode replay det_input"
+        ],
+        "packs": "71fbee90e9a9fca7c9b24b95ddb10a8b668f4e0c38d97cea1518279dc0e84a46",
+        "packs_lines": 108,
+        "preferences_at_start": "sha256 ff9e95d4cef3c5b50f4297836cdf5919433b19222326ef2c38da7abe87de698a (gfx_fullscreen false)",
+        "preferences_after_run": "sha256 d12dd213ef87eb1862133525f8defb02b5871eb891e566620a5f478cb0cc4450",
+        "gfx": [
+          "device_description = \"NVIDIA GeForce RTX 4090\"",
+          "vendor_id = 0x10de",
+          "device_id = 0x2684",
+          "in_database = FALSE",
+          "found_vendor_device_ids = FALSE",
+          "final_quality = 0",
+          "m_gpu_memory_type_final = 0",
+          "vista_or_later = TruE",
+          "sixty_four_bit_OS = tRUE",
+          "integrated_gpu = fAlSe",
+          "uma_64_bit = FAlSE",
+          "available.unlimited_video_memory = TRUe",
+          "current.unlimited_video_memory = FalsE"
+        ],
+        "game_arguments": [
+          "-sptest"
+        ]
+      }
+    },
+    "lifted": {
+      "dir": "X:\\Sandbox\\aeterna-k\\records\\lifted\\pydna_replay_windowed_5d75d25_20261201_2125\\ticks",
+      "ticks": 388,
+      "first": 0,
+      "last": 387,
+      "desync": false,
+      "provenance": {
+        "role": "lifted",
+        "written": "2026-12-01T21:29:47",
+        "processes": [
+          {
+            "pid": 25000,
+            "image": {
+              "path": "X:\\Sandbox\\aeterna-p-orig\\generated\\lifted\\live\\live.exe",
+              "sha256": "211a20d2c3e9bc77203097c766c4d63dc0abe4780bde865985a6ef3ee67021f6",
+              "timestamp": 3862138624,
+              "size": 1108992
+            },
+            "bits": 64,
+            "started": null,
+            "layer": "",
+            "dll": {
+              "path": "X:\\Sandbox\\aeterna-p-orig\\generated\\lifted\\live\\lifted.dll",
+              "sha256": "7030701042d62b45d0adacdda8fed261e52469482d56120208ce5650883b1aaf",
+              "timestamp": 3502571397,
+              "size": 1296072192
+            }
+          }
+        ],
+        "command": [
+          "X:\\Sandbox\\aeterna-p-orig\\generated\\lifted\\live\\live.exe",
+          "--image",
+          "X:\\Sandbox\\aeterna-p-orig\\generated\\lifted\\live\\image.bin",
+          "--game-dir",
+          "X:\\Sandbox\\aeterna-p-orig\\Total War Rome II",
+          "--profile",
+          "X:\\Sandbox\\aeterna-p-orig\\generated\\lifted\\battle_ticks\\cmp_lifted_windowed\\profile",
+          "--max-insns",
+          "0",
+          "--max-frames",
+          "0",
+          "--max-seconds",
+          "1500",
+          "--stop-file",
+          "X:\\Sandbox\\aeterna-p-orig\\generated\\lifted\\battle_ticks\\cmp_lifted_windowed\\stop.request"
+        ],
+        "game_arguments": [],
+        "native": false,
+        "preferences_at_start": "sha256 ff9e95d4cef3c5b50f4297836cdf5919433b19222326ef2c38da7abe87de698a (gfx_fullscreen false)",
+        "verdict": "reached tick 387",
+        "foreground": "live.exe's window in the foreground at 0 of 40 looks (every 3 s from the first tick log); behind from 129.2 s",
+        "records_vouched": 388
+      },
+      "unvouched": null,
+      "conditions": {
+        "profile": "X:\\Sandbox\\aeterna-k\\records\\lifted\\pydna_replay_windowed_5d75d25_20261201_2125\\profile\\The Creative Assembly\\Rome2",
+        "replay": "9371485c6b4c1aca53802f814e739f13c2e332f1d2243f141cac8b7670b4eff8",
+        "switches": [
+          "constant_random_seed true",
+          "DUMP_TICKLOGS 388",
+          "force_exit_after_battle true",
+          "game_startup_mode replay det_input"
+        ],
+        "packs": "71fbee90e9a9fca7c9b24b95ddb10a8b668f4e0c38d97cea1518279dc0e84a46",
+        "packs_lines": 108,
+        "preferences_at_start": "sha256 ff9e95d4cef3c5b50f4297836cdf5919433b19222326ef2c38da7abe87de698a (gfx_fullscreen false)",
+        "preferences_after_run": "sha256 ff9e95d4cef3c5b50f4297836cdf5919433b19222326ef2c38da7abe87de698a",
+        "gfx": [
+          "device_description = \"NVIDIA GeForce RTX 4090\"",
+          "vendor_id = 0x10de",
+          "device_id = 0x2684",
+          "in_database = FALSE",
+          "found_vendor_device_ids = FALSE",
+          "final_quality = 0",
+          "m_gpu_memory_type_final = 0",
+          "vista_or_later = TruE",
+          "sixty_four_bit_OS = tRUE",
+          "integrated_gpu = fAlSe",
+          "uma_64_bit = FAlSE",
+          "available.unlimited_video_memory = TRUe",
+          "current.unlimited_video_memory = FalsE"
+        ],
+        "game_arguments": []
+      }
+    }
+  },
+  "replay": {
+    "sha256": "9371485c6b4c1aca53802f814e739f13c2e332f1d2243f141cac8b7670b4eff8",
+    "known_as": "the Pydna replay (pydna_I.replay: saved by the lifted run I_click of script\\py_pydna\\py_battle.xml, cut off at its 388th tick)"
+  },
+  "conditions": {
+    "same": true,
+    "different": [],
+    "not_recorded": [],
+    "other_differences": [
+      "the game's command line arguments: A ['-sptest'] | B []"
+    ]
+  },
+  "ticks": {
+    "a": 388,
+    "b": 388,
+    "both": 388,
+    "identical": 388,
+    "identical_with_entries": 117,
+    "entries": 5738,
+    "one_side_only": [],
+    "differing": 0,
+    "tick0": "identical",
+    "first_difference": null,
+    "conflict": {
+      "tick": 276,
+      "value": "7",
+      "identical_through": true
+    }
+  }
+}
