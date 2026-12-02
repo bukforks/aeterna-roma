@@ -13,7 +13,7 @@ a difference in anything else shows once it moves a squad.
                                          [--stop-on-line REGEX ...] [--stop-after SPEC[+S]] [--save-replay] [--native [0|1]]
                                          [--native-capture FILE]
                                          [--max-frames N] [--limit S] [--lock-wait S] [--exclusive] [--live-args ARGS] [--report]
-                                         [--exe PATH] [--last-frame] [--survey] [--profile-from LABEL]
+                                         [--exe PATH] [--last-frame] [--survey] [--profile-from LABEL] [--windowed]
     python scripts/lift/battle_ticks.py compare <dir A> <dir B> [--record PATH]
     python scripts/lift/battle_ticks.py phases <dir>
     python scripts/lift/battle_ticks.py bench <run dir> [--from-tick N]
@@ -30,6 +30,10 @@ the run's. The switches go there as scripts\\user.script.txt (read after prefere
     force_exit_after_battle true;           in the modes that start a battle (BATTLE_MODES), unless --no-force-exit
     game_startup_mode <MODE> <WORDS>;       not in front_end, the mode the game starts in without one (0x100e3202)
     NAME VALUE;                             each --set NAME=VALUE, last
+--windowed also writes scripts\\preferences.script.txt as every launch of the original has it (WINDOWED, the one line
+"gfx_fullscreen false;"; run_original.py's module text), and ticks_provenance.json's preferences_at_start says it in
+the original's words (preferences_at_start()), so that a compare with the original's ticks starts on the same
+preferences; without it the profile's own file (or none) is the run's.
 force_exit_after_battle is a command (0x1000df30 registers it with the handler 0x10189e80, which reads a true/false word
 into the byte 0x11afa8e4) whose help text is "Exit from battle after it is finished without showing results screen.
 Useful for automated replay runs." (0x117474e0). The battle manager's phase update 0x101b35f0 reads the byte in phase C
@@ -181,6 +185,9 @@ KNOWN_REPLAYS = {"9371485c6b4c1aca53802f814e739f13c2e332f1d2243f141cac8b7670b4ef
                  "the Pydna replay (pydna_I.replay: saved by the lifted run I_click of script\\py_pydna\\py_battle.xml, cut off at its 388th tick)"}
 # Conditions that void a comparison when they differ or are not recorded on a side; gfx.log.txt is reported only.
 VOIDING = ("replay", "switches", "packs", "preferences_at_start")
+# The lines of the preferences.script.txt every launch of the original starts with (run_original.py, WINDOWED), and
+# --windowed a lifted run's.
+WINDOWED = ("gfx_fullscreen false",)
 # The start-up modes run takes (module text): each is a mode word 0x100e6f50 compares with.
 MODES = ("battle", "battle_logger", "replay", "campaign", "campaign_load", "front_end", "benchmark")
 BATTLE_MODES = ("battle", "battle_logger", "replay", "benchmark")  # they start a battle: force_exit_after_battle
@@ -240,6 +247,12 @@ def script_bytes(lines: list[str]) -> bytes:
 
 def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def preferences_at_start(written: bytes, lines: tuple[str, ...] | list[str]) -> str:
+    """ticks_provenance.json's preferences_at_start for a profile seeded with these preferences lines, the bytes
+    written: both launchers (run_original.py, run --windowed) say it in these words."""
+    return f"sha256 {hashlib.sha256(written).hexdigest()} ({'; '.join(lines)})"
 
 
 def tick_logs(d: Path) -> list[Path]:
@@ -405,7 +418,12 @@ def run(args: argparse.Namespace) -> int:
     rome2 = profile / "The Creative Assembly" / "Rome2"
     carried = replays_in(rome2)
     prefs = rome2 / "scripts" / "preferences.script.txt"
-    prefs_at_start = f"sha256 {sha256(prefs)} (from {source})" if prefs.is_file() else "none"
+    if getattr(args, "windowed", False):
+        prefs.parent.mkdir(parents=True, exist_ok=True)
+        prefs.write_bytes(script_bytes(list(WINDOWED)))
+        prefs_at_start = preferences_at_start(prefs.read_bytes(), WINDOWED)
+    else:
+        prefs_at_start = f"sha256 {sha256(prefs)} (from {source})" if prefs.is_file() else "none"
     mode = args.mode or ("replay" if args.replay else "battle")
     if args.replay and mode != "replay":
         raise SystemExit("--replay FILE is for --mode replay")
@@ -994,6 +1012,8 @@ def parser() -> argparse.ArgumentParser:
     r.add_argument("--exclusive", action="store_true", help="take every live-run slot, the machine to this run alone (a speed "
                                                             "figure); default: one shared slot")
     r.add_argument("--save-replay", action="store_true")
+    r.add_argument("--windowed", action="store_true", help="scripts\\preferences.script.txt 'gfx_fullscreen false;', as every "
+                                                           "launch of the original starts with (module text)")
     r.add_argument("--no-force-exit", action="store_true", help="no force_exit_after_battle line: the game shows its results screen after a battle")
     r.add_argument("--native", nargs="?", const="1", default="1", choices=("0", "1"),
                    help="live.exe --native: the native stand-ins of port/native/ on (1, the default; --native alone) or off (0)")

@@ -17,7 +17,8 @@ lifting. Each kind is classed by what the two reduced records show, nothing else
   content           lines one run has and the other has not (counted, and the first few of each)
 
 Noise is measured between two runs launched alike. The launch each run_original.py run writes into its provenances
-(provenance.LAUNCH: mode, arguments, switches, replay) is compared first, without the run's stamp: two runs whose
+(provenance.LAUNCH: mode, arguments, switches, replay, the preferences its profile started with; a launch made before
+run_original.py wrote them says none) is compared first, without the run's stamp: two runs whose
 launches differ (a run to the menu and a replay, say), or a folder whose provenances name different launches, are not
 compared. A folder whose provenances name no launch is compared, and its launch is said to be not recorded. Two folders whose provenances name the same process (its process
 id, start time and image hash) hold records of one run, not of two, and are not compared.
@@ -39,7 +40,7 @@ import milestones
 import provenance
 
 SAMPLES = 3  # lines of each side shown for a content difference
-LAUNCH_KEYS = ("mode", "arguments", "switches", "replay_sha256")  # what two runs' launches must share (not the stamp)
+LAUNCH_KEYS = ("mode", "arguments", "switches", "replay_sha256", "preferences")  # what two runs' launches must share (not the stamp)
 
 
 def launches(folder: Path, role: str) -> list[dict]:

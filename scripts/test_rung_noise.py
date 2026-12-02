@@ -95,8 +95,8 @@ class FolderTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(rung_noise.main([str(a), str(b)]), 2)
         self.assertEqual(out.getvalue(), "not compared: the two runs were launched differently: A mode menu, arguments -sptest, switches none, "
-                                         "replay_sha256 none | B mode replay, arguments -sptest, switches DUMP_TICKLOGS 388; game_startup_mode "
-                                         f"replay det_input;, replay_sha256 {'ab' * 32}\n")
+                                         "replay_sha256 none, preferences none | B mode replay, arguments -sptest, switches DUMP_TICKLOGS 388; "
+                                         f"game_startup_mode replay det_input;, replay_sha256 {'ab' * 32}, preferences none\n")
         (b / "original_rungs_provenance.json").write_text(json.dumps({"processes": [], "launch": {**menu, "run": "20261201_093000"}}), encoding="utf-8")
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(rung_noise.main([str(a), str(b)]), 2)
@@ -104,13 +104,33 @@ class FolderTests(unittest.TestCase):
         (b / "original_provenance.json").write_text(json.dumps({"processes": [], "launch": {**menu, "run": "20261201_093000"}}), encoding="utf-8")
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(rung_noise.main([str(a), str(b)]), 0, "two runs to the menu: another stamp is no other launch")
-        self.assertTrue(out.getvalue().startswith("launch: A mode menu, arguments -sptest, switches none, replay_sha256 none | B mode menu,"),
-                        out.getvalue())
+        self.assertTrue(out.getvalue().startswith("launch: A mode menu, arguments -sptest, switches none, replay_sha256 none, preferences none "
+                                                  "| B mode menu,"), out.getvalue())
         for name in ("provenance", "rungs_provenance"):
             (b / f"original_{name}.json").unlink()
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(rung_noise.main([str(a), str(b)]), 0)
         self.assertIn("| B not recorded\n", out.getvalue())
+
+    def test_runs_started_on_other_preferences_are_not_compared(self) -> None:
+        """A run to the menu whose profile started on run_original.py's windowed preferences.script.txt against one that
+        started on none: launched differently."""
+        log = ["\n***  TIME TO FIRST FRAME: 9seconds\n"]
+        a, b = self.folder([f"1 {FACTORY}"], log), self.folder([f"1 {FACTORY}"], log)
+        menu = {"by": "scripts/lift/run_original.py", "run": "20261201_090000", "mode": "menu", "arguments": ["-sptest"], "switches": [],
+                "replay_sha256": None}
+        windowed = {**menu, "run": "20261201_100000", "preferences": ["gfx_fullscreen false"]}
+        for folder, launch in ((a, menu), (b, windowed)):
+            for name in ("provenance", "rungs_provenance"):
+                (folder / f"original_{name}.json").write_text(json.dumps({"processes": [], "launch": launch}), encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(rung_noise.main([str(a), str(b)]), 2)
+        self.assertTrue(out.getvalue().endswith("preferences none | B mode menu, arguments -sptest, switches none, replay_sha256 none, "
+                                                "preferences gfx_fullscreen false\n"), out.getvalue())
+        for name in ("provenance", "rungs_provenance"):
+            (a / f"original_{name}.json").write_text(json.dumps({"processes": [], "launch": {**windowed, "run": "20261201_110000"}}), encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(rung_noise.main([str(a), str(b)]), 0, "two windowed runs to the menu are launched alike")
 
     def test_records_of_one_run_in_two_folders_are_not_compared(self) -> None:
         """Two folders whose provenances name the same process hold one run's records twice: no noise floor."""
