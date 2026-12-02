@@ -12,6 +12,9 @@ address	what (scripts/lift/live_probes.py: every live build reports the first ex
 102224d8	the battle script's notifier 0x10222380 names the phase Complete (push 0x117574fc) once 0x1018ecd0 holds: the battle is over
 10222516	the battle script's notifier 0x10222380 names the phase Complete (push 0x117574fc) once 0x1018db90 or 0x1018ecd0 holds: the battle is over
 10753e83	0x107503c0 passes the BattleCompleted event (vtable 0x1179b094) to 0x10cb8880
+10985b48	0x10985a30 passes the GarrisonAttackedEvent event (vtable 0x117bd8c8) to 0x10cb8880
+107897fb	0x10789650 passes the PendingBattle event (vtable 0x1179dc18) to 0x10cb8880
+110e9f04	the pre-battle panel's button listener 0x110e9ea0 goes on past its button_attack test (0x100f28e0 at 0x110e9ef4 matched the name "button_attack", 0x1186d7d8): the battle is to be fought, not auto-resolved (button_autoresolve, 0x1186d7e8, is tested after it)
 106ba23e	0x106b9630 passes the WorldCreated event (vtable 0x117929dc) to 0x10cb8880
 106bc068	0x106ba2e0 passes the NewCampaignStarted event (vtable 0x11792b5c) to 0x10cb8880
 106bc09b	0x106ba2e0 passes the WorldCreated event (vtable 0x117929dc) to 0x10cb8880

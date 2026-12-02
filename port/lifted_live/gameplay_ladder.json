@@ -1,8 +1,8 @@
 {
   "tool": "scripts/lift/gameplay_ladder.py --record",
   "about": "what scripted sessions of the lifted x64 build have done in the game; compared with nothing (the start-up ladder is port/lifted_live/milestones.json)",
-  "reached": 9,
-  "rungs": 10,
+  "reached": 10,
+  "rungs": 12,
   "rung": [
     {
       "id": "menu",
@@ -498,6 +498,89 @@
         ]
       },
       "recorded": "2026-12-01"
+    },
+    {
+      "id": "campaign_battle",
+      "name": "campaign battle",
+      "shows": "a battle of a campaign is fought: the campaign's world is created and ticks (as the campaign rung), a battle is pending in it (PendingBattle: probe 0x107897fb), the pre-battle panel's Attack is taken, not auto-resolve (0x110e9f04), and the battle's conflict phase starts (0x1018583f), with no STOP",
+      "rule": [
+        "REACHED:\\ guest\\ address\\ 106ba23e,\\ first\\ at\\ |REACHED:\\ guest\\ address\\ 106bc09b,\\ first\\ at\\ ",
+        "REACHED:\\ guest\\ address\\ 106c3a92,\\ first\\ at\\ ",
+        "REACHED:\\ guest\\ address\\ 107897fb,\\ first\\ at\\ ",
+        "REACHED:\\ guest\\ address\\ 110e9f04,\\ first\\ at\\ ",
+        "REACHED:\\ guest\\ address\\ 1018583f,\\ first\\ at\\ "
+      ],
+      "absent": [
+        "STOP: "
+      ],
+      "run": [],
+      "status": "REACHED",
+      "evidence": [
+        "Loading all CAI_INTERFACE: Done Post load DIRECTOR_REACHED: guest address 106bc09b, first at 160.692 s, thread 31132 (main)",
+        "REACHED: guest address 106c3a92, first at 275.368 s, thread 31132 (main)",
+        "REACHED: guest address 107897fb, first at 326.522 s, thread 31132 (main)",
+        "REACHED: guest address 110e9f04, first at 340.913 s, thread 31132 (main)",
+        "REACHED: guest address 1018583f, first at 505.970 s, thread 25148"
+      ],
+      "archive": "20261201-202154-f2326b0fea",
+      "log_sha256": "e93e7fbb314abb3bb0df4c15f01b0add1f46a2778c24b9d79d7f257116c84cf5",
+      "log": "generated/lifted/battle_ticks/cb4_battle/run.txt",
+      "build": {
+        "live_exe_sha256": "a4a79cfa934c0410ddcf0e2b2e924f24314c0edcbf45685378fb2d49609c25b6",
+        "lifted_dll_sha256": "e15fb3e0264284e045d8d550d7911912530a3a4602f94b2ecd59529a90e2dd8c",
+        "source_commit": "3907fb50712a4cb26c5f42e33b264799d79ca3ed",
+        "source_changed": true,
+        "mode": "campaign_load",
+        "switches": [
+          "constant_random_seed true",
+          "DUMP_TICKLOGS 30000",
+          "game_startup_mode campaign_load auto_save"
+        ],
+        "arguments": [
+          "--image",
+          "generated\\lifted\\live\\image.bin",
+          "--game-dir",
+          "Total War Rome II",
+          "--profile",
+          "generated\\lifted\\battle_ticks\\cb4_battle\\profile",
+          "--max-insns",
+          "0",
+          "--max-frames",
+          "0",
+          "--max-seconds",
+          "2400",
+          "--stop-file",
+          "generated\\lifted\\battle_ticks\\cb4_battle\\stop.request",
+          "--input",
+          "on:TIME TO FIRST FRAME;50:click:1635,680@3840x2160;100:rclick:1510,405@3840x2160;250:rclick:1510,405@3840x2160;350:click:1948,2133@3840x2160;on:Imposter quality;150:click:1920,1143@3840x2160;210:click:1920,1143@3840x2160;350:click:1920,147@3840x2160;400:click:1920,147@3840x2160;550:click:22,20@3840x2160;620:click:1920,853@3840x2160;690:click:1882,1036@3840x2160;780:click:1920,1106@3840x2160;1050:click:1920,1456@3840x2160;1150:click:1920,1456@3840x2160",
+          "--stop-after",
+          "10753e83+90",
+          "--screenshots",
+          "on1+280:generated\\lifted\\battle_ticks\\cb4_battle\\shots\\frame_on1+280.bmp;on1+385:generated\\lifted\\battle_ticks\\cb4_battle\\shots\\frame_on1+385.bmp;on2+120:generated\\lifted\\battle_ticks\\cb4_battle\\shots\\frame_on2+120.bmp;on2+180:generated\\lifted\\battle_ticks\\cb4_battle\\shots\\frame_on2+180.bmp;on2+240:generated\\lifted\\battle_ticks\\cb4_battle\\shots\\frame_on2+240.bmp;on2+300:generated\\lifted\\battle_ticks\\cb4_battle\\shots\\frame_on2+300.bmp;on2+380:generated\\lifted\\battle_ticks\\cb4_battle\\shots\\frame_on2+380.bmp;on2+430:generated\\lifted\\battle_ticks\\cb4_battle\\shots\\frame_on2+430.bmp;on2+500:generated\\lifted\\battle_ticks\\cb4_battle\\shots\\frame_on2+500.bmp;on2+580:generated\\lifted\\battle_ticks\\cb4_battle\\shots\\frame_on2+580.bmp;on2+610:generated\\lifted\\battle_ticks\\cb4_battle\\shots\\frame_on2+610.bmp;on2+660:generated\\lifted\\battle_ticks\\cb4_battle\\shots\\frame_on2+660.bmp;on2+720:generated\\lifted\\battle_ticks\\cb4_battle\\shots\\frame_on2+720.bmp;on2+760:generated\\lifted\\battle_ticks\\cb4_battle\\shots\\frame_on2+760.bmp;on2+820:generated\\lifted\\battle_ticks\\cb4_battle\\shots\\frame_on2+820.bmp;on2+900:generated\\lifted\\battle_ticks\\cb4_battle\\shots\\frame_on2+900.bmp;on2+1000:generated\\lifted\\battle_ticks\\cb4_battle\\shots\\frame_on2+1000.bmp;on2+1100:generated\\lifted\\battle_ticks\\cb4_battle\\shots\\frame_on2+1100.bmp;on2+1200:generated\\lifted\\battle_ticks\\cb4_battle\\shots\\frame_on2+1200.bmp;on2+1300:generated\\lifted\\battle_ticks\\cb4_battle\\shots\\frame_on2+1300.bmp;on2+1450:generated\\lifted\\battle_ticks\\cb4_battle\\shots\\frame_on2+1450.bmp;on2+1650:generated\\lifted\\battle_ticks\\cb4_battle\\shots\\frame_on2+1650.bmp;on2+1900:generated\\lifted\\battle_ticks\\cb4_battle\\shots\\frame_on2+1900.bmp;on2+2200:generated\\lifted\\battle_ticks\\cb4_battle\\shots\\frame_on2+2200.bmp;on2+2600:generated\\lifted\\battle_ticks\\cb4_battle\\shots\\frame_on2+2600.bmp;on2+3000:generated\\lifted\\battle_ticks\\cb4_battle\\shots\\frame_on2+3000.bmp",
+          "--last-frame",
+          "generated\\lifted\\battle_ticks\\cb4_battle\\shots\\last_frame.bmp"
+        ]
+      },
+      "recorded": "2026-12-01"
+    },
+    {
+      "id": "campaign_battle_return",
+      "name": "back on the campaign map",
+      "shows": "after a campaign battle's conflict phase (as the rung above) the battle ends (Complete: 0x102224d8 or 0x10222516) and the campaign's tick runs again: it passes BattleCompleted on (0x10753e83, which only the campaign tick 0x106c38f0 reaches), with no STOP",
+      "rule": [
+        "REACHED:\\ guest\\ address\\ 106ba23e,\\ first\\ at\\ |REACHED:\\ guest\\ address\\ 106bc09b,\\ first\\ at\\ ",
+        "REACHED:\\ guest\\ address\\ 106c3a92,\\ first\\ at\\ ",
+        "REACHED:\\ guest\\ address\\ 107897fb,\\ first\\ at\\ ",
+        "REACHED:\\ guest\\ address\\ 110e9f04,\\ first\\ at\\ ",
+        "REACHED:\\ guest\\ address\\ 1018583f,\\ first\\ at\\ ",
+        "REACHED:\\ guest\\ address\\ 102224d8,\\ first\\ at\\ |REACHED:\\ guest\\ address\\ 10222516,\\ first\\ at\\ ",
+        "REACHED:\\ guest\\ address\\ 10753e83,\\ first\\ at\\ "
+      ],
+      "absent": [
+        "STOP: "
+      ],
+      "run": [],
+      "status": "not established"
     }
   ]
 }

@@ -204,6 +204,28 @@ class RuleTests(unittest.TestCase):
         summary(log, mode="campaign_load")
         self.assertNotIn("load", gameplay_ladder.assess([log]), "the first tick before the load")
 
+    def test_a_campaign_battle_and_the_return(self) -> None:
+        world = hit(0x106BC09B) + hit(0x106C3A92)
+        fought = world + hit(0x107897FB) + hit(0x110E9F04) + hit(0x1018583F)
+        found = gameplay_ladder.assess([self.log("a.txt", fought + hit(0x10222516) + hit(0x10753E83))])
+        self.assertEqual(found["campaign_battle"]["evidence"], fought.splitlines())
+        self.assertEqual(found["campaign_battle_return"]["evidence"], (fought + hit(0x10222516) + hit(0x10753E83)).splitlines())
+        self.assertEqual(sorted(gameplay_ladder.assess([self.log("b.txt", fought)])),
+                         ["battle", "campaign", "campaign_battle"], "no Complete, no BattleCompleted: not back")
+        for name, text, why in (
+                ("c.txt", hit(0x107897FB) + hit(0x110E9F04) + hit(0x1018583F), "no campaign world"),
+                ("d.txt", world + hit(0x110E9F04) + hit(0x1018583F), "no pending battle"),
+                ("e.txt", world + hit(0x107897FB) + hit(0x1018583F), "the panel's Attack not taken (auto-resolve or none)"),
+                ("f.txt", world + hit(0x107897FB) + hit(0x1018583F) + hit(0x110E9F04), "the conflict before the Attack"),
+                ("g.txt", fought + "STOP: unimplemented import\n", "a STOP")):
+            self.assertNotIn("campaign_battle", gameplay_ladder.assess([self.log(name, text)]), why)
+        for name, text, why in (
+                ("h.txt", world + hit(0x10753E83) + hit(0x107897FB) + hit(0x110E9F04) + hit(0x1018583F) + hit(0x10222516),
+                 "BattleCompleted before this battle"),
+                ("i.txt", fought + hit(0x10753E83) + hit(0x10222516), "BattleCompleted before the battle's Complete"),
+                ("j.txt", fought + hit(0x10222516) + hit(0x10753E83) + "STOP: unimplemented import\n", "a STOP")):
+            self.assertNotIn("campaign_battle_return", gameplay_ladder.assess([self.log(name, text)]), why)
+
     def test_the_first_log_given_that_shows_a_rung(self) -> None:
         a, b = self.log("a.txt", "nothing\n"), self.log("b.txt", QUIT_LOG)
         c = self.log("c.txt", QUIT_LOG + hit(0x1018583F))

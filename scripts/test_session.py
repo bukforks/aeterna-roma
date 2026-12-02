@@ -142,6 +142,26 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(args[args.index("--mode") + 1], "battle_logger")
         self.assertNotIn("--mode-arg", args)  # battle_ticks.switches' default words, 0 false and the battle
 
+    def test_campaign_battle(self) -> None:
+        """Two groups of events, each counted from its on: line in order; the run starts from t2_end_turn's profile and
+        stops 90 s after BattleCompleted, with on:-relative screenshots and the last frame."""
+        route = session.ROUTES["campaign_battle"]
+        events = session.events_of(route).split(";")
+        self.assertEqual([e for e in events if e.startswith("on:")], ["on:TIME TO FIRST FRAME", "on:Imposter quality"])
+        cut = events.index("on:Imposter quality")
+        for group in (events[1:cut], events[cut + 1:]):
+            frames = [int(e.split(":", 1)[0]) for e in group]
+            self.assertEqual(frames, sorted(frames))
+            self.assertTrue(all(e.endswith(session.CLIENT) for e in group))
+        args = session.command("c", route)
+        for flag, value in (("--mode", "campaign_load"), ("--mode-arg", "auto_save"), ("--profile-from", "t2_end_turn"),
+                            ("--stop-after", "10753e83+90")):
+            self.assertEqual(args[args.index(flag) + 1], value, flag)
+        self.assertIn("--last-frame", args)
+        self.assertIn("--no-force-exit", args)
+        self.assertTrue(all(s.startswith(("on1+", "on2+")) for s in route.screenshots.split(",")))
+        self.assertEqual([m.name for m in route.markers][-1], "campaign tick: BattleCompleted")
+
     def test_phases_are_checked(self) -> None:
         route = session.ROUTES["pydna_concede"]
         _, problems = session.check("", {"exit_code": 0, "phases": [{"value": "7"}, {"value": "C"}]}, route)

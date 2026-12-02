@@ -64,7 +64,8 @@ live.exe that Windows scales for DPI sees a smaller one, so F:1920,147@3840x2160
 as F:key:ESCAPE, mouse buttons, on:TEXT to wait for a log line). Frames are not ticks (host clocks pace the model),
 so two live runs with the same click can start the battle at different ticks; a replay is what repeats one battle
 exactly.
---screenshots F,F,... saves the frames presented as F to shots/frame_<F>.bmp; --last-frame the frame presented as
+--screenshots F,F,... saves the frames presented as F to shots/frame_<F>.bmp (an entry onK+F: F frames after the line
+of --input's K-th on: entry came, shots/frame_onK+F.bmp; at most 48 entries); --last-frame the frame presented as
 the run is made to end (--stop-after, the stop file, --limit) to shots/last_frame.bmp. --stop-after SPEC[+S] is
 live.exe's: the run ends S seconds after a probe built into lifted.dll is first executed, or after the game first logs
 a line holding log:TEXT. --survey is live.exe's with build_live.py's table: an import without a shim returns 0 and the
@@ -526,14 +527,21 @@ def survey_table() -> Path:
     return build_live.stack_bytes_table()
 
 
-def screenshot_paths(frames: str | None, folder: Path) -> dict[int, Path]:
-    """--screenshots F,F,...: frame -> folder/frame_<F>.bmp."""
-    out = {}
+def screenshot_paths(frames: str | None, folder: Path) -> dict[int | str, Path]:
+    """--screenshots F,F,...: frame -> folder/frame_<F>.bmp. An entry onK+F (live.exe's) is F frames after the line of
+    --input's K-th on: entry came: "onK+F" -> folder/frame_onK+F.bmp."""
+    out: dict[int | str, Path] = {}
     for word in (frames or "").replace(";", ",").split(","):
-        if word.strip():
-            if not word.strip().isdigit() or int(word) == 0:
-                raise SystemExit(f"--screenshots takes presented frame numbers from 1: {word!r}")
-            out[int(word)] = folder / f"frame_{int(word)}.bmp"
+        word = word.strip()
+        if not word:
+            continue
+        relative = re.fullmatch(r"on([1-9]\d*)\+(\d+)", word)
+        if relative is not None:
+            out[f"on{int(relative.group(1))}+{int(relative.group(2))}"] = folder / f"frame_on{int(relative.group(1))}+{int(relative.group(2))}.bmp"
+            continue
+        if not word.isdigit() or int(word) == 0:
+            raise SystemExit(f"--screenshots takes presented frame numbers from 1, or onK+F: {word!r}")
+        out[int(word)] = folder / f"frame_{int(word)}.bmp"
     return out
 
 

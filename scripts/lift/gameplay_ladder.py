@@ -92,6 +92,8 @@ QUIT = (r"\[quit\] PostQuitMessage\(0\) called from [0-9a-f]{8} ",
 # person or Windows. Without one, the game's window is destroyed only by its own teardown: DestroyWindow at 0x100fd120
 # (in 0x100fd0e0, called from 0x100e0810 at 0x100e0fcb).
 CLOSES = (r"\[wm\] WM_CLOSE for the game's window ", r"\[input\] frame=\d+ msg=0x10 ")
+# The campaign rung's rule lines: a campaign world is created (WorldCreated), then its first tick runs.
+CAMPAIGN_WORLD = (probe(0x106BA23E, 0x106BC09B), probe(0x106C3A92))
 # (id, name, what it shows, rule lines in order, absent lines, run conditions)
 RUNGS = (
     # The banner alone is not the front end: a battle or battle_logger start-up mode logs it too and never loads a
@@ -121,6 +123,21 @@ RUNGS = (
     ("load", "load", "a campaign_load run loads its save (LoadingGame: probe 0x107e4301) and then the loaded world's "
      "first tick runs (FirstTickAfterWorldCreated: 0x106c3a92), with no STOP", (probe(0x107E4301), probe(0x106C3A92)),
      (STOP,), ("mode=campaign_load",)),
+    # A campaign's battle: the probes of probes.tsv in the order the battle comes (cb runs of lane p-cbattle). The
+    # pending battle is 0x10789650's PendingBattle, the pre-battle panel's Attack 0x110e9f04 (auto-resolve is the
+    # listener's next test, so a battle past it is fought); the conflict probe is the battle rung's.
+    ("campaign_battle", "campaign battle", "a battle of a campaign is fought: the campaign's world is created and ticks "
+     "(as the campaign rung), a battle is pending in it (PendingBattle: probe 0x107897fb), the pre-battle panel's Attack "
+     "is taken, not auto-resolve (0x110e9f04), and the battle's conflict phase starts (0x1018583f), with no STOP",
+     (*CAMPAIGN_WORLD, probe(0x107897FB), probe(0x110E9F04), probe(0x1018583F)), (STOP,), ()),
+    # BattleCompleted is passed on only inside the campaign tick: 0x106c38f0 calls 0x1078d920, which alone calls
+    # 0x107503c0, the function of 0x10753e83 (scripts/test_live_probes.py), so its first hit after the battle is the
+    # campaign's tick running after that battle.
+    ("campaign_battle_return", "back on the campaign map", "after a campaign battle's conflict phase (as the rung "
+     "above) the battle ends (Complete: 0x102224d8 or 0x10222516) and the campaign's tick runs again: it passes "
+     "BattleCompleted on (0x10753e83, which only the campaign tick 0x106c38f0 reaches), with no STOP",
+     (*CAMPAIGN_WORLD, probe(0x107897FB), probe(0x110E9F04), probe(0x1018583F), probe(0x102224D8, 0x10222516),
+      probe(0x10753E83)), (STOP,), ()),
 )
 WROTE_LINE = re.compile(r"^summary\.json: wrote (.+) \((\d+) bytes, sha256 [0-9a-f]{64}\)$")
 

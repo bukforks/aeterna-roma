@@ -213,12 +213,17 @@ static void display_start(void) {
     display_modes(g_display_at_start, sizeof g_display_at_start);
 }
 
+/* --screenshots "F:PATH;onK+F:PATH;...": the frame presented as F, or F frames after the line of --input's K-th on:
+ * entry came (the frame its events count from, g_inp.start[K]); the frame numbers of a run's loading screens vary
+ * from run to run, those after a line of the game do not as much. */
 typedef struct shot_req {
     uint64_t frame;
+    uint32_t group; /* 0: frame counts from the start; K: from the K-th on: entry */
     char path[MAX_PATH];
     int taken;
 } shot_req;
-static shot_req g_shots[16];
+#define SHOTS_MAX 48u
+static shot_req g_shots[SHOTS_MAX];
 static uint32_t g_shot_n = 0u;
 static char g_exe_path[MAX_PATH]; /* --mirror: the executable path the guest sees */
 static uint32_t g_stack_top = 0x70000000u, g_entry_esp; /* --mirror: the original's stack, and ESP at its DLL entry */
@@ -5303,7 +5308,9 @@ static int run(uint32_t ceil) {
                     }
                 }
                 for (uint32_t si = 0u; si < g_shot_n; ++si) {
-                    if (!g_shots[si].taken && g_shots[si].frame == next_frame) {
+                    const uint32_t k = g_shots[si].group;
+                    if (!g_shots[si].taken && (k == 0u ? g_shots[si].frame == next_frame
+                                               : (uint32_t)g_inp.fired >= k && g_inp.start[k] + g_shots[si].frame <= next_frame)) {
                         g_shots[si].taken = 1;
                         capture_swapchain_bmp(rd32(esp + 4u), g_shots[si].path, next_frame);
                     }
@@ -6298,8 +6305,16 @@ static void parse_shots_spec(const char *spec) {
     for (tok = strtok_s(buf, ";", &ctx); tok != NULL; tok = strtok_s(NULL, ";", &ctx)) {
         char *colon = strchr(tok, ':');
         if (colon == NULL) die("bad --screenshots entry");
-        if (g_shot_n >= 16u) die("too many --screenshots entries");
+        if (g_shot_n >= SHOTS_MAX) die("too many --screenshots entries");
         *colon = '\0';
+        g_shots[g_shot_n].group = 0u;
+        if (strncmp(tok, "on", 2u) == 0) {
+            char *plus;
+            g_shots[g_shot_n].group = (uint32_t)strtoul(tok + 2, &plus, 10);
+            if (*plus != '+' || g_shots[g_shot_n].group == 0u || g_shots[g_shot_n].group > INP_TRIGGERS)
+                die("bad --screenshots entry (onK+F: K an on: entry of --input, from 1)");
+            tok = plus + 1;
+        }
         g_shots[g_shot_n].frame = strtoull(tok, NULL, 0);
         GetFullPathNameA(colon + 1, sizeof g_shots[g_shot_n].path, g_shots[g_shot_n].path, NULL);
         g_shots[g_shot_n].taken = 0;

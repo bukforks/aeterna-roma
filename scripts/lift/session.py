@@ -44,6 +44,15 @@ the game logs no line in the battle (m_concede5) for an on: entry to wait for.
 pydna_ai (battle_logger start-up mode, no front end, no input): the Pydna battle with both sides computer players; it
 goes into its conflict phase by itself and is fought to the end (phases 8 VictoryCountdown, B, C and D), and
 force_exit_after_battle then ends the game the same way (m_logger: 1931 s).
+
+campaign_battle (campaign_load of the t2_end_turn autosave, the profile of that run: generated/lifted/battle_ticks/
+t2_end_turn, --profile-from): a battle of the campaign fought and back. The army is selected and Velathri attacked
+(GarrisonAttackedEvent, probe 0x10985b48); a second right-click from next to it gives the PendingBattle (0x107897fb)
+and the pre-battle panel, whose Attack is taken (0x110e9f04: the panel's listener past its button_attack test,
+before its button_autoresolve one); the battle loads ("Imposter quality"), the attacker's weather dialog is passed
+(Start deployment), the battle started, conceded and ended from the defeat panel as above; the results lead back to
+the campaign map, where the campaign tick passes BattleCompleted on (0x10753e83, reached only from the tick 0x106c38f0:
+scripts/test_live_probes.py). The run stops 90 s after that (--stop-after), so it has no quit markers.
 """
 from __future__ import annotations
 
@@ -87,6 +96,9 @@ class Route:
     stall: float
     screenshots: str = ""
     phases: tuple[str, ...] = ()  # battle phases (battle_ticks.PHASES, by value) summary.json must list
+    profile_from: str | None = None  # battle_ticks.py --profile-from: the run whose profile (its saves) the run starts from
+    stop_after: str | None = None    # live.exe --stop-after SPEC[+S]: the run's end once it has shown what it is for
+    last_frame: bool = False         # battle_ticks.py --last-frame
 
 
 probe = gameplay_ladder.probe
@@ -195,6 +207,58 @@ ROUTES: dict[str, Route] = {
         ),
         # m_logger: 1930.9 s, conflict from tick 10, phase 8 at tick 3422, C and D at 3525-3526
         limit=3600, stall=900, screenshots="300,1000,2000,4000,8000,12000", phases=("8", "C", "D")),
+    # The positions are those of the screenshots of lane p-cbattle's runs cb2_attack, cb3_battle and cb4_battle
+    # (generated/lifted/battle_ticks/<run>/shots, onK+F: F frames after the K-th on: line came).
+    "campaign_battle": Route(
+        about="from the t2_end_turn autosave (campaign_load), the Roman army next to Velathri attacks it; the battle is "
+              "fought (Attack on the pre-battle panel, not auto-resolve), conceded in its conflict phase and ended from "
+              "the defeat panel; the results lead back to the campaign map, whose tick passes BattleCompleted on",
+        mode="campaign_load", mode_arg="auto_save", force_exit=False, ticks=8000,
+        steps=(
+            Step("campaign map", ("on:TIME TO FIRST FRAME",),
+                 "a campaign_load run logs it at the campaign map (cb2: frame 113, the first tick at 280.3 s)"),
+            Step("select the army", (f"50:click:1635,680{CLIENT}",), "cb2 frame_on1+40: the army's general at (1635,680)"),
+            Step("attack Velathri", (f"100:rclick:1510,405{CLIENT}", f"250:rclick:1510,405{CLIENT}"),
+                 "cb2 frame_on1+108: the tooltip Velathri, Enemy minor settlement, Right-click to attack the settlement; "
+                 "the first right-click is GarrisonAttackedEvent (cb2 303.968 s) and the army stops next to the settlement "
+                 "(cb1_attack: no PendingBattle in 700 s after it); the second gives the PendingBattle (cb3 330.151 s, "
+                 "cb4 326.522 s)"),
+            Step("attack, not auto-resolve", (f"350:click:1948,2133{CLIENT}",),
+                 "cb2 last_frame: the pre-battle panel's third button (crossed swords) at (1948,2133); 0x110e9f04 "
+                 "(button_attack) at cb3 344.579 s, cb4 340.913 s"),
+            Step("battle loading", ("on:Imposter quality",),
+                 "the battle's loading logs it, the campaign's does not (cb3 frame 509, cb4 frame 520)"),
+            Step("start deployment", (f"150:click:1920,1143{CLIENT}", f"210:click:1920,1143{CLIENT}"),
+                 "cb3 frame_on2+100 and +250: the Weather Conditions dialog of the attacker, Start deployment at "
+                 "(1920,1143); cb4: phase 3 Deployment at tick 136"),
+            Step("start battle", (f"350:click:1920,147{CLIENT}", f"400:click:1920,147{CLIENT}"),
+                 "cb4 frame_on2+240: Start Battle at (1920,148); the conflict at cb4 505.970 s"),
+            Step("game menu", (f"550:click:22,20{CLIENT}",), "cb4 frame_on2+610: the Game Menu open"),
+            Step("concede", (f"620:click:1920,853{CLIENT}",), "cb4 frame_on2+610: Concede Defeat at (1920,853)"),
+            Step("confirm", (f"690:click:1882,1036{CLIENT}",),
+                 "cb4 frame_on2+660: the quit dialog's tick at (1882,1038); 0x11211180 at cb4 539.913 s"),
+            Step("end battle", (f"780:click:1920,1054{CLIENT}",),
+                 "cb4 frame_on2+820 and +3000: the Crushing Defeat panel, End Battle at (1920,1054) (Save Replay "
+                 "above it; frontend_pydna's End Battle position is below this panel)"),
+            Step("results", (f"1050:click:1920,1456{CLIENT}", f"1150:click:1920,1456{CLIENT}"),
+                 "the results screen's Continue as frontend_pydna's; the screenshots on2+1000 to on2+1200 of the run "
+                 "show whether the campaign's results screen has it there"),
+        ),
+        markers=(
+            Marker("campaign world", probe(0x106BA23E, 0x106BC09B)),
+            Marker("first tick", probe(0x106C3A92)),
+            Marker("attack order", probe(0x10985B48)),
+            Marker("pending battle", probe(0x107897FB)),
+            Marker("Attack taken", probe(0x110E9F04)),
+            Marker("conflict", probe(0x1018583F)),
+            Marker("quit dialog", probe(0x11211180)),
+            Marker("battle over", probe(0x102224D8, 0x10222516)),
+            Marker("campaign tick: BattleCompleted", probe(0x10753E83)),
+        ),
+        limit=1800, stall=600,
+        screenshots="on1+40,on1+108,on1+345,on2+100,on2+240,on2+610,on2+660,on2+760,on2+820,on2+900,on2+1000,"
+                    "on2+1100,on2+1200,on2+1300,on2+1450,on2+1650,on2+1900,on2+2200,on2+2600",
+        phases=("7", "C"), profile_from="t2_end_turn", stop_after="10753e83+90", last_frame=True),
 }
 
 
@@ -218,6 +282,12 @@ def command(label: str, route: Route, limit: float | None = None, lock_wait: flo
         cmd += ["--ticks", str(route.ticks)]
     if route.screenshots:
         cmd += ["--screenshots", route.screenshots]
+    if route.profile_from is not None:
+        cmd += ["--profile-from", route.profile_from]
+    if route.stop_after is not None:
+        cmd += ["--stop-after", route.stop_after]
+    if route.last_frame:
+        cmd.append("--last-frame")
     if lock_wait is not None:
         cmd += ["--lock-wait", str(int(lock_wait))]
     if exclusive:
