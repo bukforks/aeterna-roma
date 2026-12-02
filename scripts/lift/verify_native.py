@@ -364,7 +364,11 @@ def cmd_replay(args) -> int:
             return 2
         OUT.mkdir(parents=True, exist_ok=True)
         CASES.unlink(missing_ok=True)
-        for name, native in (("off", ["--native", "0", "--native-capture", str(CASES)]), ("on", ["--native", "1"])):
+        # the on side runs every stand-in, also those live.exe leaves off by default (--native-on; live_main.c
+        # g_native_default_off): an admission is of the native body running
+        every_on = " ".join(f"--native-on {hexa(e)}" for e in native_entries(ROOT))
+        for name, native in (("off", ["--native", "0", "--native-capture", str(CASES)]),
+                             ("on", ["--native", "1", "--live-args", every_on])):
             # --exclusive: a record two runs are compared for keeps the machine to itself (live_lock.py)
             cmd = [py, str(LIFT / "battle_ticks.py"), "run", RUNS[name], "--replay", str(REPLAY), "--ticks", str(TICKS),
                    "--limit", str(args.limit), "--report", "--exclusive", *native, *wait]

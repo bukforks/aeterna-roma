@@ -6096,6 +6096,13 @@ void live_native_tiles_stats(uint64_t out[6]);
 int live_native_skip(uint32_t entry);
 static int g_native_on = 1;           /* --native 0|1: the native stand-ins (live_native_set), on unless 0 */
 static char g_native_skip[64];        /* --native-skip ENTRY (repeatable): those stand-ins off while the others run */
+/* Admitted stand-ins that stay off unless --native-on names them. 0x1156d710 (the owner's decision, 2026-12-01): on
+ * the Pydna replay's ticks 280-387 it gave 13.53 fps against 10.59 but 6.37 ticks/s against 8.79 (lane p-native's
+ * bench, means of 2 exclusive runs each); why faster frames give fewer ticks is not known (lane p-perf's guarded
+ * mirrors show the same trade), so the battle's game time keeps the lifted body until it is. */
+static const uint32_t g_native_default_off[] = {0x1156d710u};
+static char g_native_on_list[64];     /* --native-on ENTRY (repeatable): default-off stand-ins run */
+static char g_native_off_default[64]; /* the default-off stand-ins left off in this run, for the report */
 static char g_native_capture[MAX_PATH]; /* --native-capture FILE */
 
 static void report(int stopped) {
@@ -6225,6 +6232,9 @@ static void report(int stopped) {
         printf(" (calls at their entry while on)\n");
         if (g_native_skip[0] != '\0') {
             printf("native stand-ins skipped:     %s (--native-skip)\n", g_native_skip);
+        }
+        if (g_native_off_default[0] != '\0') {
+            printf("native stand-ins off:         %s (off by default; --native-on <entry> runs it)\n", g_native_off_default);
         }
         printf("native 1156d710 runs:         ended %llu at the last row, %llu at a push the array grows for, %llu at a push "
                "the checks refused, %llu at a count the checks refused; %llu texels read, %llu pushes made\n",
@@ -6405,6 +6415,11 @@ int main(int argc, char **argv) {
             if (strlen(g_native_skip) + 10u < sizeof g_native_skip) {
                 sprintf(g_native_skip + strlen(g_native_skip), "%s%08x", g_native_skip[0] != '\0' ? " " : "", entry);
             }
+        } else if (strcmp(argv[i], "--native-on") == 0) {
+            uint32_t entry = (uint32_t)strtoul(argv[i + 1], NULL, 16);
+            if (strlen(g_native_on_list) + 10u < sizeof g_native_on_list) {
+                sprintf(g_native_on_list + strlen(g_native_on_list), " %08x ", entry);
+            }
         } else if (strcmp(argv[i], "--native-capture") == 0) {
             GetFullPathNameA(argv[i + 1], sizeof g_native_capture, g_native_capture, NULL); /* before the game directory */
         } else if (strcmp(argv[i], "--cov-out") == 0) {
@@ -6472,6 +6487,7 @@ int main(int argc, char **argv) {
             "                        presented to this .bmp first (waiting at most 10 s for it)\n"
             "  --native 0|1           the native stand-ins of port/native/ off or on (the default)\n"
             "  --native-skip <entry>  that stand-in off while the others run (repeatable; hex entry, e.g. 1156d710)\n"
+            "  --native-on <entry>    run a stand-in that is off by default (repeatable; 1156d710 is)\n"
             "  --native-capture <path>  record sampled calls at the stand-ins' entries (port/native/native_cases.h)\n"
             INP_STOP_USAGE
             INP_USAGE);
@@ -6482,6 +6498,17 @@ int main(int argc, char **argv) {
 
     g_core = live_core_get();
     live_native_set(g_native_on);
+    {
+        size_t k;
+        for (k = 0u; k < sizeof g_native_default_off / sizeof g_native_default_off[0]; ++k) {
+            char key[16];
+            sprintf(key, " %08x ", g_native_default_off[k]);
+            if (strstr(g_native_on_list, key) == NULL && live_native_skip(g_native_default_off[k])) {
+                sprintf(g_native_off_default + strlen(g_native_off_default), "%s%08x", g_native_off_default[0] != '\0' ? " " : "",
+                        g_native_default_off[k]);
+            }
+        }
+    }
     if (g_native_capture[0] != '\0' && !live_native_capture_open(g_native_capture)) {
         die("--native-capture: cannot create the file");
     }
