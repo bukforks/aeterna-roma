@@ -1,5 +1,5 @@
 {
-  "written": "2026-12-02T05:50:05",
+  "written": "2026-12-02T07:05:59",
   "records": "X:\\Sandbox\\aeterna-p-integ\\generated\\lifted\\d3d_watch",
   "original": {
     "image": "X:\\decompilation\\Total War Rome II\\Rome2.exe",
@@ -69,7 +69,7 @@
       "comparison": "the game's log through the first \"***  TIME TO FIRST FRAME:\" line: 1,403 lines of the lifted run against the original's 1,403, the same; left out of the original's log by the rule \"steam_api.dll's own message (the owner's decision of 2026-12-01)\": 2 lines (1 time(s) the pair \"[S_API FAIL] SteamAPI_Init() failed; no appID found.\" and its second line, at its compared lines 4-5)",
       "records": {
         "original_log.txt": "18eadf08ec3f35cb40ab1ae78d0b1ff73f74355cb7aef4ac901cc6d4827db4b3",
-        "last_run.txt": "ee4764d23cd47b573a40eb97a81a67d1af41e6c852bd7f7672d964703ad8d9f7"
+        "last_run.txt": "8c62469957d2ae12953ac9a5f05c67c1553a94dd0ca1900b837e8d499ad39f7f"
       }
     }
   },
