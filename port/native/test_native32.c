@@ -2128,7 +2128,15 @@ static void tiles_case(int it, tiles_stats *st) {
         if (kind == 1u) to = tex + 2u * rn(2u * width * rows + 1u);   /* cells over the texels: COUNT */
         if (kind == 2u) to = obj + at_o[rn(3)];                       /* over the object */
         if (kind == 3u) to = S + at_s[rn(5)];                         /* over the frame */
-        if (kind == 4u) to = grids + 16u * rn(reach) + at_t[rn(5)];   /* over the grid table */
+        if (kind == 4u) { /* over the grid table: a field of grid k's entry, k one of grids 1-7, which hold cells (k 0:
+                           * no cell). Over grid 0's own width or height its cells grow onto the field's high half,
+                           * and a grid past the 8th gains cells at its random pointer: counts outside the case block,
+                           * in whatever this process has mapped there, which differs from run to run (with the heap
+                           * 0x40000 above the block, case 14275's original and composition counted in heap bytes the
+                           * other had left, 2026-12-02). Two draws, as before, so that every other case stays. */
+            uint32_t k = rn(reach < 8u ? reach : 8u), f = at_t[rn(5)];
+            if (k != 0u) to = grids + 16u * k + f;
+        }
         if (kind == 6u && data != 0u) { to = 0u; data = gc[0] + 2u * rn(gw[0] * gh[0]); } /* slots over cells */
         if (kind == 7u && reach > 1u && gw[1] * gh[1] <= gw[0] * gh[0]) native_wr32(grids + 16u, gc[0]); /* shared cells */
         (void)len;
