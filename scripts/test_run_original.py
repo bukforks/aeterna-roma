@@ -881,6 +881,27 @@ class WindowedTests(StandInProfile):
         self.assertEqual(image_bytes(dll, 0x11739E5C, 14), b"gfx_first_run\0")
         self.assertEqual(run_original.WINDOWED, ("gfx_fullscreen false",))
 
+    @unittest.skipUnless(run_original.EXE.with_name("empire.retail.dll").is_file(), "the pinned game folder is not on this machine")
+    def test_the_loading_screen_s_registry_writes_the_module_text_cites(self) -> None:
+        """0x10ca7c90, the loading screen's quote picker: the key, the two value names, the read of OVERRIDE_QUOTE_SOURCE
+        and the jump past the registry block when it is 0 to 2, and the write-back through 0x1011e620."""
+        dll = run_original.EXE.with_name("empire.retail.dll")
+        key = 'Software\\The Creative Assembly\\"Rome2"\\Preferences\\LoadingScreenQuotes\0'.encode("utf-16-le")
+        self.assertEqual(image_bytes(dll, 0x117E1108, len(key)), key)
+        self.assertEqual(image_bytes(dll, 0x117E1198, 44), "last_quote_was_advice\0".encode("utf-16-le"))
+        self.assertEqual(image_bytes(dll, 0x117E11C4, 24), "quote_index\0".encode("utf-16-le"))
+        self.assertEqual(image_bytes(dll, 0x10CA7C93, 5), bytes.fromhex("a13847f811"), "mov eax, [0x11f84738]")
+        self.assertEqual(image_bytes(dll, 0x10CA7CAE, 13), bytes.fromhex("85c0" "7809" "83f802" "0f868c010000"),
+                         "test eax, eax; js; cmp eax, 2; jbe 0x10ca7e47: past the registry block")
+        self.assertEqual(image_bytes(dll, 0x10CA7CBC, 5), bytes.fromhex("6808117e11"), "push 0x117e1108: the key")
+        for at in (0x10CA7CE9, 0x10CA7D1D):
+            self.assertEqual(image_bytes(dll, at, 5), bytes.fromhex("6898117e11"), "push 0x117e1198: last_quote_was_advice")
+        self.assertEqual(image_bytes(dll, 0x10CA7D34, 5), bytes.fromhex("e8e76847ff"), "call 0x1011e620: the write-back")
+        self.assertEqual(image_bytes(dll, 0x10CA7D4B, 5), bytes.fromhex("68c4117e11"), "push 0x117e11c4: quote_index")
+        self.assertEqual(image_bytes(dll, 0x117DBFB0, 22), b"OVERRIDE_QUOTE_SOURCE\0")
+        self.assertEqual(image_bytes(dll, 0x1008D48B, 5), bytes.fromhex("68b0bf7d11"), "push 0x117dbfb0: its registration")
+        self.assertEqual(image_bytes(dll, 0x1008D4B5, 10), bytes.fromhex("c7053847f811ffffffff"), "mov [0x11f84738], -1: its default")
+
 
 class DisplayTests(unittest.TestCase):
     """The display watch and the conditions read from a run's records."""

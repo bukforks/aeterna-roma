@@ -40,6 +40,16 @@ WHAT THE 2023 BUILD READS AND WRITES OUTSIDE ITS FOLDER, from the image (Rome2.e
         0x1011e620, 0x1011f3d0 and 0x1011f490 (RegSetValueExW); ...\Rome2\LastKeySet through RegCreateKeyExW (0x100f11f0)
         from 0x10cc3590 at start-up. Which of these a run to the menu writes is not established from the image: the
         exports before and after each run say it.
+      ...\"Rome2"\Preferences\LoadingScreenQuotes (L"...", 0x117e1108, pushed at 0x10ca7cbc): the loading screen's
+        quote picker 0x10ca7c90 reads last_quote_was_advice (0x117e1198, pushed at 0x10ca7ce9) and writes it back as
+        (old value == 0) through 0x1011e620 (0x10ca7d1d-0x10ca7d34); when it was 0 it also takes quote_index (0x117e11c4,
+        0x10ca7d4b) one up, else an advice_<...>_index one up. It skips all of that when the tweak OVERRIDE_QUOTE_SOURCE
+        (0x117dbfb0; registered by 0x1008d480 for the object 0x11f846f0, its value [0x11f84738] set to -1 at 0x1008d4b5)
+        is 0 to 2 (test, js, cmp eax 2, jbe at 0x10ca7cae-0x10ca7cb5). The replay launch 20261201_212129 changed
+        last_quote_was_advice 0 -> 1 and quote_index 0xd -> 0xe; a run to the menu, with no loading screen, changed
+        neither. So every battle or replay launch changes a value there, a BLOCKER (step 8). Whether user.script.txt
+        can set OVERRIDE_QUOTE_SOURCE (its registration is not DUMP_TICKLOGS's 0x100df0d0 but 0x112a93b0) is not
+        established.
     Both Rome2 keys are the ones the Steam install's game uses too.
   - Folders: SHGetFolderPathW is called once (0x101018c0 in 0x101016c0: CSIDL_APPDATA | CSIDL_FLAG_CREATE), then
     "The Creative Assembly\" and the game's folder "Rome2\", which "-sptest" anywhere in the command line (strstr at
