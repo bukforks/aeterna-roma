@@ -5,17 +5,22 @@
 [![License: Unlicense](https://img.shields.io/badge/license-Unlicense-blue.svg)](LICENSE)
 
 Long-horizon effort to decompile Total War: Rome II (2013) so the game can be
-recompiled as a native 64-bit executable. This remains a work in progress, and
-nothing is playable yet. The whole engine is decompiled and exported. Every
-function is also lifted mechanically, instruction by instruction, into C that
-keeps the original's 32-bit pointers and data layout: 32-bit logic recompiled
-for x64, not native-width source. That lifted code runs as one x64 process
-(`port/lifted_live/live.exe`): it starts the game, renders the main menu and,
-with scripted clicks, loads the prologue battle into its conflict phase. Of
-the nine steps of that run, only the first two (DLL start-up and
-`entry_point`) are compared with the original game so far. Native-width code
-is two hand-written stand-ins, off by default, and the hand-reconstructed C17
-of `port/recovered_types/` is a set of small, test-only slices.
+recompiled as a native 64-bit executable. This remains a work in progress:
+every recorded session of the x64 build is driven by scripted input, and none
+played by hand is recorded. The whole engine is decompiled and exported.
+Every function is also lifted mechanically, instruction by instruction, into
+C that keeps the original's 32-bit pointers and data layout: 32-bit logic
+recompiled for x64, not native-width source. That lifted code runs as one x64
+process (`port/lifted_live/live.exe`). With scripted input it boots to the
+front end, starts the Pydna historical battle from the menus, ends it (by
+conceding) at the results screen, returns to the front end and quits by the
+game's own Quit button; a campaign started through `user.script.txt` ends a
+turn, autosaves and loads that save (the "Live gameplay record" row below).
+Its start-up is compared with the original game as far as the "Live x64 run
+milestones" row says, and it runs far slower than the original (Open work).
+Native-width code is two hand-written stand-ins, off by default, and the
+hand-reconstructed C17 of `port/recovered_types/` is a set of small, test-only
+slices, now frozen.
 
 <a href="https://ctclostio.github.io/aeterna-roma/">
   <picture>
@@ -33,9 +38,14 @@ the latest verification counts in [progress.md](progress.md) (its "Current
 verification" section names the CI run they come from and is updated by hand),
 the pinned counts
 in `port/recovered_types/contracts.json` and its Git history, the lifted-tier
-ledger in `port/lifted/`, and the next milestone in
+ledger in `port/lifted/`, the gameplay record in
+`port/lifted_live/gameplay_ladder.json`, and the next milestone in
 `docs/x64_next_milestone_candidates.md`. Update those sources and
-the page follows.
+the page follows. Generated rows change only through their tools:
+`scripts/lift/readme_row.py` (lifted C), `scripts/lift/milestones.py` (live
+x64 run milestones) and `scripts/lift/gameplay_ladder.py --readme` (live
+gameplay record); each has a test or `--check` that fails when the row and its
+file disagree.
 
 These are separate completion axes and must not be blended into one percentage:
 
@@ -46,11 +56,12 @@ These are separate completion axes and must not be blended into one percentage:
 | Indirect-call resolution | 59,079 / 59,079 (100.0%) | All sites classified via whole-program cross-function type propagation and sound multi-slot/arity CHA closure (33,987 [57.53%] statically narrowed: 7,700 high, 26,287 medium; 25,092 low sound CHA closure; 0 unresolved); 9,639 vtables / 123,569 slots / 3,698 families inventoried and 3,961 target sets deduplicated. See `work/indirect_call_summary_after.md`. |
 | Decompiler-warning triage | 9,856 / 9,856 (100.0%) | All warnings across 6,765 functions classified (`0` untriaged): 9,724 benign/dispatch/symbol/dead-code/artifact (`1,698` virtual + `450` IAT + `10` reg + `4` callback tail calls, `6` `readonly_write` SSE `.rdata` aliases), `73` stack-frame `spacebase` + `2` clean-exported `restart_limit` for port verification, and `57` switch-table warnings resolved via `47` PE `.reloc`-verified jump tables across all `16` switch functions (`21` addressed + `26` selector-normalization). See `work/decomp_defects_triage_summary_after.md` and `work/switch_tables_recovered_after.tsv`. |
 | Whole-binary ABI & type contracts | 81,280 / 81,280 (100.0%) | PE-verified static contract pinning across all 81,280 canonical functions (+31 curated non-index slots), 9,639 vtables, 181 MSVC RTTI descriptors (`15` COLs), `95,747` member/ctor field entries across `6,281` vtables, and `11,299` static globals (`port/recovered_types/contracts.json` stays separate for handwritten C17 native semantics; see the next row). See `work/binary_contracts/summary.md`. |
-| Handwritten type recovery | Layer 86 · Partition 13 in progress | Bounded C17 reconstruction in `port/recovered_types/` pins 2,210 functions, 1,250 globals, 90 vtables and 1,747 instruction witnesses against the original image, across eleven sealed partitions, Layers 84-85 of Partition 12 and Layer 86 of Partition 13 (`3,219` cumulative REA records) and 143 native CTest suites. Layer 86 adds 51 libcurl handle-duplication, getinfo, recv, cookie-jar, share-option, multi-init, formpost-chain and connection-cache routines with the OpenSSL close thunks and the CRT `fgets`, `fread`, `_strtoi64` and `_ltod3` helpers behind them (6 DLL exports; `0x10f10380..0x116c7fcf`), keeping 0 open direct CALL edges and 1 remaining non-proc CRT tail jump edge (`0x11695e3c`). All of it is test-only with injected effects. See [progress.md](progress.md) and `docs/vfs_recovery.md`. |
+| Handwritten type recovery | Layer 86 · Partition 13 · frozen | Frozen by `CLAUDE.md`: no new layers, partitions or `*_ops` models in `port/recovered_types/` unless a request names the function or file, and no hand reconstruction of the CRT, Win32, OpenSSL, libcurl, Lua or FaceFX. What exists: bounded C17 reconstruction in `port/recovered_types/` pins 2,210 functions, 1,250 globals, 90 vtables and 1,747 instruction witnesses against the original image, across eleven sealed partitions, Layers 84-85 of Partition 12 and Layer 86 of Partition 13, which stays open (`3,219` cumulative REA records), with 143 native CTest suites. The last layer, 86, added 51 libcurl handle-duplication, getinfo, recv, cookie-jar, share-option, multi-init, formpost-chain and connection-cache routines with the OpenSSL close thunks and the CRT `fgets`, `fread`, `_strtoi64` and `_ltod3` helpers behind them (6 DLL exports; `0x10f10380..0x116c7fcf`), keeping 0 open direct CALL edges and 1 remaining non-proc CRT tail jump edge (`0x11695e3c`): code `CLAUDE.md` now keeps from hand reconstruction. All of it is test-only with injected effects; the live x64 build does not link it. See [progress.md](progress.md) and `docs/vfs_recovery.md`. |
 | Lifted C differential tests | 5,605,036 / 6,570,415 instructions (85.3%) | Generated tier, counted apart from the handwritten one: 81,280 of 81,280 functions are translated instruction by instruction into C (`scripts/lift/`) and match the original machine code, run natively in a debugged child process, on every comparable deterministic trial (1,279,715 trials, at least 8 per function). The axis counts the instructions those matching trials reach; 67,215 functions are reached in full and the rest are pinned only on the paths taken. Callees are stubbed, so each function is checked in isolation, at raw offsets with no named types. See `docs/lifted_tier.md` and `port/lifted/manifest.json`. |
 | Live x64 run milestones | 5 / 9 rungs (55.6%) | The lifted tier run as a real x64 process (`port/lifted_live/`), on a ladder of its own: DLL init → entry_point → VFS → adapter enumeration → device → window → first Present → menu → battle. A rung counts when the run reaches it and a comparison with the original 32-bit game passes there. Compared: DLL init, entry_point, adapter enumeration, device, window. Reached by the last run without a comparison yet: VFS, first Present, menu, battle. See `port/lifted_live/milestones.json` and `scripts/lift/milestones.py`. |
+| Live gameplay record | 9 / 10 rungs | What scripted sessions of the lifted x64 build have done in the game, rung by rung: a record of its own beside the start-up ladder above, compared with nothing. A rung counts when a run log kept in the run archive satisfies its rule and the run record beside the log names the build and its source commit. Reached, by the start-up mode of the run that shows it: `front_end`: menu, the game's own quit, the front end's Quit, battle conflict, battle over; `campaign`: campaign world, campaign turn end, save; `campaign_load`: load (5 run logs). Not established: BattleCompleted. See `port/lifted_live/gameplay_ladder.json` and `scripts/lift/gameplay_ladder.py`. |
 | Latest admitted x64 milestone | 150 / 150 decision-and-caller bytes (100%) | The `entry_point` entry decision: the frozen selector, conditional registration-data interval, and two caller/continuation windows compose the admitted 400-byte nonempty ordinary-domain parent in a standalone test-only route. |
-| Playable/game-equivalent reconstruction | <1% (planning estimate) | No recovered launcher-facing startup, main loop, renderer, campaign, battle, UI, audio, networking, or save system is integrated. |
+| Playable/game-equivalent reconstruction | <1% (planning estimate) | The figure is a planning estimate, not a measurement: no file computes it and no measure of game equivalence is defined. What runs is the lifted build (`port/lifted_live/live.exe`): every function of `empire.retail.dll` translated mechanically into C that keeps the original's 32-bit pointers and data layout, recompiled for x64, with x64 shims standing in for its Windows, Direct3D 11 and DirectSound 8 imports; it is lifted 32-bit-width logic, not native-width source. Its main loop, renderer, UI, audio, battles, campaign and saves run as that lifted code. Driven by scripted input, it boots to the front end, starts the Pydna historical battle from the menus, ends it (by conceding) at the results screen, returns to the front end and quits by the game's own Quit; a campaign started through `user.script.txt` ends a turn, autosaves and loads that save (the "Live gameplay record" row); its start-up is compared with the original as far as the "Live x64 run milestones" row says. Not done: play by a person; the original's speed; Bink videos, Steam and networking (their imports answer that nothing is there); a battle inside a campaign; a save and a load made from the game's menus; comparisons with the original past start-up; native-width code beyond two stand-ins, off by default (Open work). |
 
 Completed work is recorded in [progress.md](progress.md): analysis milestones,
 x64 port milestones, the lifted tier, the live runner, and the type-recovery
@@ -186,11 +197,21 @@ layers.
   `scripts/lift/check_live_rt.py` (gate step `live-rt`) holds the runtime's
   own code, `live_rt.c`, to what it stands in for (at `e99317d`: 601,524 cases, 0
   mismatches, 8 of 8 mutants caught).
-- **Next x64 milestone:** not yet frozen. The `entry_point` (`0x100edd70`)
-  entry decision is admitted up to the hard stops `0x100edf41` and
-  `0x100edf94`. Past them lie the installed tail, exception gap, common
-  epilogue, `CoUninitialize`, and SEH restoration. See
-  `docs/x64_next_milestone_candidates.md`.
+- **Next x64 milestone:** on the lifted tier. In the native-width plan
+  (progress.md, "Live runner", M1-M6) it is M4's admission gate,
+  `verify_native.py`, which is to hold a native function bit-exact against
+  the lifted one it replaces (named by `docs/lua_binding_audit.md`; not
+  written yet), and a pilot measured with it; on the gameplay record it is the
+  rung not established, BattleCompleted (probe `0x10753e83`). The owner's goal
+  for the phase begun 2026-12-01 adds a playable lifted build: one session
+  through the game's own UI (boot, menu, a battle, its results, back to the
+  menu, a battle inside a campaign, a save and a load from the menus, a clean
+  quit), every start-up rung the original's records allow compared, and the
+  battle faster. The handwritten route of
+  `docs/x64_next_milestone_candidates.md` has no successor frozen: its
+  `entry_point` (`0x100edd70`) entry decision is admitted up to the hard stops
+  `0x100edf41` and `0x100edf94`, while the lifted build runs `entry_point` to
+  its return (the gameplay record's quit rungs).
 - **Handwritten type recovery:** frozen by `CLAUDE.md`: no new layers,
   partitions or `*_ops` models in `port/recovered_types/` unless a request
   names the function or file. The last layer is Layer 86 of Partition 13
@@ -234,9 +255,47 @@ layers.
   established. Still to reach: comparisons with the original past
   `entry_point` and its threads, the campaign past Rome's second turn,
   networking; then hot paths moved to native pointer width.
-- **Post-validation rewrite:** After decompilation and validation are complete, the
-  engine will be rewritten in Rust for memory safety, modern tooling, and long-term
-  maintainability. See `docs/rust_rewrite_decision.md`.
+- **Roadmap after this phase:** in this order.
+  1. **Playable by a person.** Speed: the lifted build's "TIME TO FIRST
+     FRAME" line came after 114 to 118 s in the integration's four runs to
+     the menu of 2026-12-01, as "Live execution" says above: 117 and 116 s
+     in the runs of `b93b39a` and `3907fb5` with the ladder's recipe
+     (`milestones.LADDER_RUN_ARGS`), which the run archive
+     (`scripts/lift/run_archive.py`) keeps, and 118 and 114 s in the watched
+     runs of the same two builds.
+     The archive's five earlier runs to the front end took 132 to 201 s:
+     `5387eae` 133 and `54f73b1` 132 (the ladder's recipe), `72d6e1d` 135,
+     `11c8c69` 201 and `716c6b1` 139 (lanes' scripted front-end sessions).
+     The original's came after 9 s in its watched run of 2026-11-30. The
+     Pydna replay's ticks 280-387 run at 5.30 a second and its frames 200-350
+     at 10.62 (lane m-perf), and the original's rate on that replay is not
+     measured.
+     Hands-on play: every recorded session is scripted input. What the shims
+     leave out (`docs/live_import_policy.md`): Bink videos (each Bink import
+     answers 0, no movie), XAudio2 (refused; the game goes on to its
+     DirectSound sink), Steam (`SteamAPI_Init` answers 0), NVAPI (`nvapi.dll`
+     is not found) and networking (the runner has no network: `socket`
+     answers `WSAENETDOWN`; untested). Then long sessions.
+  2. **Verification debt.** Of what the gate's battle run executes, 124,708
+     instructions (8.3%, in 1,559 functions) are reached by no matching
+     differential trial; 142,794 were before the longer directed search
+     ("Live coverage" above).
+  3. **Third-party binding.** Upstream x64 libcurl at the 17 entries the
+     engine calls (`docs/libcurl_binding_audit.md`) and Lua at its 70
+     (`docs/lua_binding_audit.md`; the image's Lua is 5.1 with `float`
+     numbers, not stock 5.1.4), through adapters.
+  4. **M5, native scale-out.** The engine at native width: 77,253 of the
+     81,280 canonical functions lie outside the modules `CLAUDE.md` keeps from
+     hand reconstruction (MSVC CRT/UCRT 1,718, FaceFX SDK 1,136, Lua 499,
+     libcurl 467, import thunks 207), 63,532 of them in the engine group
+     (`work/module_map/modules.tsv`, whose module labels are inferred). The
+     method, by hand or by a tool that raises lifted C to typed C, is the
+     owner's decision.
+  5. **M6, memory above 4 GiB.** Lifted code keeps 32-bit pointers, so engine
+     data above 4 GiB needs native code ("Native-width migration" above).
+  6. **Rust rewrite.** After decompilation and validation, the engine is to be
+     rewritten in Rust for memory safety, modern tooling and long-term
+     maintainability (`docs/rust_rewrite_decision.md`, approved 2026-11-19).
 
 ## Target binary
 

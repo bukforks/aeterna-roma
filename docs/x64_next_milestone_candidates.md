@@ -1,12 +1,19 @@
-# Next x64 execution milestone: not yet frozen
+# Next x64 execution milestone: on the lifted tier
 
-Status: no successor candidate is frozen. The caller-closure binder was
-admitted (`docs/x64_startup_100edd70_caller_closure.md`) and then composed with
-the selector and registration-data interval into the structural entry decision
-(`docs/x64_startup_100edd70_entry_decision.md`). The open `entry_point`
-boundary is everything past the hard stops `0x100edf41` and `0x100edf94`: the
-installed tail, exception gap, common epilogue, `CoUninitialize`, and SEH
-restoration.
+Status: the next x64 milestone is on the lifted tier: M4 of the native-width
+plan (`progress.md`, "Live runner"), an admission gate `verify_native.py` that
+holds a native function bit-exact against the lifted one it replaces (not
+written yet), with a pilot measured by it, and the rung of the gameplay record
+not established, BattleCompleted (README, "Next x64 milestone"). The
+handwritten route this file records has no successor frozen: its caller-closure
+binder was admitted (`docs/x64_startup_100edd70_caller_closure.md`) and then
+composed with the selector and registration-data interval into the structural
+entry decision (`docs/x64_startup_100edd70_entry_decision.md`), and its open
+`entry_point` boundary is everything past the hard stops `0x100edf41` and
+`0x100edf94`, while the lifted build runs `entry_point` to its return.
+
+The handwritten route's open boundary, past those hard stops: the installed
+tail, exception gap, common epilogue, `CoUninitialize`, and SEH restoration.
 
 The binder's frozen packet is kept below as history.
 

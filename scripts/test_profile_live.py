@@ -2,7 +2,8 @@
 """scripts/lift/profile_live.py without a run: how a samples.tsv line is put in a category (classify), the helper names
 a lifted.map gives, the whole-run sums (summarise) when a native stand-in's wrapper runs its atomic form, the look
 rounds, and the tables --write-window writes; and the two readers of samples.tsv (profile_live.load_samples and
-live_verify.read_profile) on the file live_profile.c writes, whose first and last lines are "#" lines.
+live_verify.read_profile) on the file live_profile.c writes, whose first and last lines are "#" lines. The tests
+are skipped without capstone: profile_live imports live_ops, and live_verify the lifter, which both need it.
 
 The map lines are in the linker's /MAP form (the "Preferred load address" line and the "Start Name Rva+Base Lib:Object"
 rows), the live.exe lines in the form live_main.c prints them; their names, addresses, objects and numbers are made up
@@ -23,8 +24,15 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts" / "lift"))
-import live_verify  # noqa: E402
-import profile_live  # noqa: E402
+try:
+    import live_verify
+    import profile_live
+except ImportError as error:  # capstone is not installed everywhere (the CI Python jobs install no packages)
+    live_verify = profile_live = None
+    IMPORT_ERROR = str(error)
+else:
+    IMPORT_ERROR = ""
+NEEDS_CAPSTONE = unittest.skipIf(profile_live is None, f"profile_live and live_verify need capstone: {IMPORT_ERROR}")
 
 MAP = """ lifted
 
@@ -43,6 +51,7 @@ SRC = {"10000010": ("batch_f001.c", "inventory, /Od"), "10000020": ("live_native
        "10000030": ("live_hot_01.c", "hot, /O2")}
 
 
+@NEEDS_CAPSTONE
 class ClassifyTests(unittest.TestCase):
     def setUp(self) -> None:
         run = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -118,6 +127,7 @@ def samples_text(start: float) -> str:
     ]) + "\n"
 
 
+@NEEDS_CAPSTONE
 class SamplesFileTests(unittest.TestCase):
     def setUp(self) -> None:
         self.out = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -145,6 +155,7 @@ class SamplesFileTests(unittest.TestCase):
         self.assertEqual(profile_live.look_rounds(rows[:1], None), "1 looks at threads in 1 look rounds")
 
 
+@NEEDS_CAPSTONE
 class WriteWindowTests(unittest.TestCase):
     def setUp(self) -> None:
         self.out = Path(self.enterContext(tempfile.TemporaryDirectory()))
