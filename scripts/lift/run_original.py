@@ -3,6 +3,7 @@ r"""Starts the pinned 2023 Rome2.exe unattended, with every watcher armed, and e
     python scripts/lift/run_original.py --check [--records DIR]      every pre-flight check; launches nothing
     python scripts/lift/run_original.py menu [--records DIR]         one launch to the main menu (an elevated prompt)
     python scripts/lift/run_original.py menu --reference             the same, its records also the rungs' reference
+    --lock-wait S    exit 3, nothing started, when the machine's live-run slots are not all free within S seconds
     python scripts/lift/run_original.py replay --replay FILE --ticks N    one replay played, its first N ticks logged
     python scripts/lift/run_original.py battle [--battle XML] --ticks N   one battle started, its first N ticks logged
     python scripts/lift/run_original.py manifest                     rewrite STATE/MANIFEST.tsv; launches nothing
@@ -95,8 +96,8 @@ ResizeBuffers), and the -sptest profile's files at the start and at the end with
 preferences.script.txt the game wrote at its exit.
 
 WHAT A LAUNCH DOES, in order (menu):
-  1. The checks of --check; any failure ends it before anything is started. Among them: both hashes; no Rome2.exe,
-     live.exe or orig32.exe running; no compatibility layer for the exe's path; no watch session or monitor of Rome2.exe
+  1. The checks of --check; any failure ends it before anything is started. Among them: both hashes; no Rome2.exe
+     running (a live.exe or orig32.exe is a note here: step 2 waits for it); no compatibility layer for the exe's path; no watch session or monitor of Rome2.exe
      open elsewhere; the OutputDebugString listener free; no Rome2_autotest folder (each run starts on an empty one);
      no run_original.blocked in STATE or in the records folder; the owner's profile as the last look saw it
      (STATE/owner_profile_last_look.json, else the last run's launch.json), but for OWNER_PREFERENCES, whose change
@@ -726,8 +727,24 @@ def image_of(pid: int) -> str:
 
 # --- the checks ------------------------------------------------------------------------------------------------
 
-def checks(exe: Path, records: Path, need_elevation: bool) -> tuple[list[str], list[str]]:
-    """(refusals, notes): any refusal keeps the launch from starting."""
+def runner_checks(waiting: bool) -> tuple[list[str], list[str]]:
+    """(refusals, notes) of the runs on the machine. A Rome2.exe is always a refusal (the game allows one instance
+    of itself; it may be the owner's). A live.exe or orig32.exe is one too once the slots are held; before (waiting),
+    it is a note: the launch takes the machine exclusively (live_lock.acquire) and so waits for it to end."""
+    refusals, notes = [], []
+    for pid, image in running():
+        said = f"{image} pid {pid} runs ({image_of(pid) or 'path not readable'})"
+        if waiting and image.lower() != "rome2.exe":
+            notes.append(f"{said}: the launch waits until it has ended (it takes every live-run slot)")
+        else:
+            refusals.append(f"{said}: at most one of Rome2.exe, live.exe and orig32.exe on the machine, and the game allows one "
+                            "instance of itself")
+    return refusals, notes
+
+
+def checks(exe: Path, records: Path, need_elevation: bool, waiting: bool = False) -> tuple[list[str], list[str]]:
+    """(refusals, notes): any refusal keeps the launch from starting. waiting: before the slots are taken
+    (runner_checks)."""
     import etw_scope as etw
     import live_lock
     import watch_rungs
@@ -735,9 +752,9 @@ def checks(exe: Path, records: Path, need_elevation: bool) -> tuple[list[str], l
     if not refusals:
         notes.append(f"pinned: {exe} SHA-256 {provenance.PINNED_EXE_SHA256[:16]}..., {exe.with_name('empire.retail.dll').name} "
                      f"SHA-256 {provenance.PINNED_DLL_SHA256[:16]}...")
-    for pid, image in running():
-        refusals.append(f"{image} pid {pid} runs ({image_of(pid) or 'path not readable'}): at most one of Rome2.exe, live.exe and "
-                        "orig32.exe on the machine, and the game allows one instance of itself")
+    runner_refusals, runner_notes = runner_checks(waiting)
+    refusals += runner_refusals
+    notes += runner_notes
     layer = provenance.layer(exe)
     (refusals if layer else notes).append(f"compatibility layer for {exe}: {layer or 'none'}")
     steam = running(("steam.exe",))
@@ -831,8 +848,10 @@ class DisplayWatch:
 class Launch:
     def __init__(self, exe: Path, records: Path, reg_backup: Path | None, max_seconds: float, menu_seconds: float, close_seconds: float,
                  monitor_seconds: float, settle_seconds: float = SETTLE_SECONDS, mode: str = "menu", lines: list[str] | None = None,
-                 replay: Path | None = None, ticks: int = 0, after_ticks_seconds: float = 30.0, reference: bool = False):
+                 replay: Path | None = None, ticks: int = 0, after_ticks_seconds: float = 30.0, reference: bool = False,
+                 lock_wait: float | None = None):
         self.exe, self.records, self.reg_backup = exe, records, reg_backup
+        self.lock_wait = lock_wait  # seconds to wait for the machine (None: no limit)
         self.max_seconds, self.menu_seconds, self.close_seconds, self.monitor_seconds = max_seconds, menu_seconds, close_seconds, monitor_seconds
         self.settle_seconds = settle_seconds
         self.mode, self.lines, self.replay, self.ticks, self.after_ticks_seconds = mode, lines or [], replay, ticks, after_ticks_seconds
@@ -963,14 +982,18 @@ class Launch:
     def go(self) -> int:
         import live_lock
         self.run.mkdir(parents=True, exist_ok=True)
-        refusals, notes = checks(self.exe, self.records, True)
+        refusals, notes = checks(self.exe, self.records, True, waiting=True)
         for note in notes:
             self.say(f"check: {note}")
         for refusal in refusals:
             self.say(f"REFUSED: {refusal}")
         if refusals:
             return self.refused()
-        slot = live_lock.acquire(f"run_original.py {self.mode} (Rome2.exe)")
+        try:
+            slot = live_lock.acquire(f"run_original.py {self.mode} (Rome2.exe)", timeout=self.lock_wait)
+        except TimeoutError as error:
+            self.say(f"NOT STARTED: {error}")
+            return 3
         try:
             refusals, _ = checks(self.exe, self.records, True)  # again, now that the slot is held
             for refusal in refusals:
@@ -1562,6 +1585,7 @@ def main(argv=None) -> int:
                     help="the second look at the registry and the owner's profile, this long after the game ended (NvBackend acts on an exit up to 60 s late)")
     ap.add_argument("--reference", action="store_true",
                     help="menu: write the records to the records folder's top level, the rungs' reference, as well (module text, WHERE THE RECORDS GO)")
+    ap.add_argument("--lock-wait", type=float, help="give up, exit code 3, when the machine is not free within this many seconds (default: no limit)")
     args = ap.parse_args(argv)
     if args.settle_seconds < SETTLE_SECONDS:
         ap.error(f"--settle-seconds is at least {SETTLE_SECONDS:.0f}: NvBackend looks at the process list once a minute")
@@ -1579,7 +1603,7 @@ def main(argv=None) -> int:
             ap.error("replay needs --replay FILE, an existing .replay file")
         lines = battle_ticks.switches(args.ticks, args.verb == "replay", args.battle)
     if args.check or not args.verb:
-        refusals, notes = checks(args.exe, records, False)
+        refusals, notes = checks(args.exe, records, False, waiting=True)
         for note in notes:
             print(f"ok      {note}")
         for refusal in refusals:
@@ -1591,7 +1615,7 @@ def main(argv=None) -> int:
     STATE.mkdir(parents=True, exist_ok=True)
     return Launch(args.exe, records, args.reg_backup, args.max_seconds, args.menu_seconds, args.close_seconds, args.monitor_seconds,
                   args.settle_seconds, args.verb, lines, args.replay.resolve() if args.verb == "replay" else None, args.ticks or 0,
-                  args.after_ticks_seconds, args.reference).go()
+                  args.after_ticks_seconds, args.reference, args.lock_wait).go()
 
 
 if __name__ == "__main__":

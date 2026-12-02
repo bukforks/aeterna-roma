@@ -299,7 +299,7 @@ class StopFolderTests(StandInProfile):
 
     def test_the_default_records_folder_is_state(self) -> None:
         seen = []
-        with mock.patch.object(run_original, "checks", lambda exe, records, elevation: (seen.append(records), ([], []))[1]), \
+        with mock.patch.object(run_original, "checks", lambda exe, records, elevation, waiting=False: (seen.append(records), ([], []))[1]), \
                 mock.patch.object(run_original, "elevated", lambda: True), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(run_original.main(["--check"]), 0)
         self.assertEqual(seen, [self.state.resolve()])
@@ -392,7 +392,7 @@ class NoteOrderTests(StandInProfile):
     def test_the_note_is_written_before_the_launch(self) -> None:
         at_launch = []
         slot = mock.MagicMock()
-        with mock.patch.object(run_original, "checks", lambda *a: ([], [])), mock.patch("live_lock.acquire", return_value=slot), \
+        with mock.patch.object(run_original, "checks", lambda *a, **k: ([], [])), mock.patch("live_lock.acquire", return_value=slot), \
                 mock.patch.object(run_original.Launch, "launch", lambda launch: at_launch.append(self.note()) or 0):
             self.assertEqual(self.launch.go(), 0)
         self.assertEqual(len(at_launch), 1)
@@ -401,6 +401,29 @@ class NoteOrderTests(StandInProfile):
         refusals, _ = run_original.stop_checks(self.records)
         self.assertEqual(len(refusals), 1, "a launcher that ends here leaves a stop")
         self.assertIn("NOT COMPLETE", refusals[0])
+
+    def test_a_launch_waits_for_the_machine_and_gives_up_after_lock_wait(self) -> None:
+        """A live.exe of another lane is waited for (the launch takes every slot), a Rome2.exe is refused; with
+        --lock-wait the wait ends with exit 3 and no note."""
+        with mock.patch.object(run_original, "running", lambda images=None: [(11, "live.exe"), (12, "Rome2.exe")]), \
+                mock.patch.object(run_original, "image_of", lambda pid: ""):
+            refusals, notes = run_original.runner_checks(waiting=True)
+            self.assertEqual(len(refusals), 1)
+            self.assertTrue(refusals[0].startswith("Rome2.exe pid 12 runs"), refusals)
+            self.assertEqual(notes, ["live.exe pid 11 runs (path not readable): the launch waits until it has ended (it takes every live-run slot)"])
+            refusals, notes = run_original.runner_checks(waiting=False)
+            self.assertEqual((len(refusals), notes), (2, []))
+        self.launch.lock_wait = 5
+        asked = []
+
+        def busy(what, timeout=None, **kw):
+            asked.append(timeout)
+            raise TimeoutError("no live-run slot free within 5 s")
+
+        with mock.patch.object(run_original, "checks", lambda *a, **k: ([], [])), mock.patch("live_lock.acquire", busy):
+            self.assertEqual(self.launch.go(), 3)
+        self.assertEqual(asked, [5])
+        self.assertIsNone(self.note(), "nothing started, no note")
 
     def test_the_launcher_ended_in_the_settle_wait_leaves_the_first_look_s_blockers(self) -> None:
         """The reviewer's case: a shared registry value and the owner's profile change in the run, and the launcher is
