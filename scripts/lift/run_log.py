@@ -19,6 +19,8 @@ killed and Stalled is raised, the log written.
 
 allow_foreground(pid) passes this launcher's right to take the foreground window on to a process it started
 (AllowSetForegroundWindow), and says whether Windows let it: see port/lifted_live/live_input.c, THE WINDOW IN FRONT.
+behind() is the opposite, the original's condition: no right passed on, and while this launcher may set the foreground
+window itself, LockSetForegroundWindow held for the run (its docstring).
 
 compat_layer(exe) and launcher_line(exe) say which Windows compatibility layer a run of exe gets (launchers print the
 line before each run).
@@ -29,6 +31,7 @@ whether a run changed it, by that line and by the launcher's own readings before
 """
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import os
 import re
@@ -151,6 +154,49 @@ def allow_foreground(pid: int) -> str:
     return (f"launcher: could not pass process {pid} the right to take the foreground window (AllowSetForegroundWindow: "
             f"Windows error {ctypes.get_last_error()}): this launcher may not set it either, so the game's window will "
             f"stay behind the foreground one")
+
+
+LSFW_LOCK, LSFW_UNLOCK = 1, 2  # um/winuser.h, LockSetForegroundWindow
+
+
+def can_set_foreground() -> tuple[bool, int]:
+    """Whether this process may set the foreground window now: AllowSetForegroundWindow of its own process id, which
+    Windows grants only to a process that may set the foreground window itself (and which gives it nothing it had
+    not). Returns the answer and Windows' error when it is no."""
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    if user32.AllowSetForegroundWindow(ctypes.c_uint32(os.getpid())):
+        return True, 0
+    return False, ctypes.get_last_error()
+
+
+@contextlib.contextmanager
+def behind():
+    """The original's foreground condition for a run started inside it (build_live.py --run --behind): the launcher
+    of 2026-11-30 could not pass Rome2.exe the right to take the foreground window ("AllowSetForegroundWindow: Windows
+    error 5", X:\\Sandbox\\aeterna-k\\records\\runs\\20261130_210657\\launch.txt), so the game's window stayed behind
+    the foreground one. Inside it the launcher passes no right on (allow_foreground is not called). When this
+    launcher may not set the foreground window itself, that is the original's condition and nothing more is done.
+    When it may (no foreground window, its own window in front, ...), a process it starts may too, so it holds
+    LockSetForegroundWindow(LSFW_LOCK) until the run has ended (LSFW_UNLOCK), which Windows documents as disabling
+    SetForegroundWindow for other programs; Windows also unlocks it when the user presses ALT or clicks a window.
+    Whether the game's window stayed behind is what the run's records say (live.exe's "window:" line and its
+    "frames in the background" count, the watched windows), not what this assumes. Yields the launcher's line."""
+    able, error = can_set_foreground()
+    if not able:
+        yield (f"launcher: the right to take the foreground window is not passed on (--behind); this launcher may not set "
+               f"it either (AllowSetForegroundWindow of its own process: Windows error {error}), the original's condition")
+        return
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    locked = bool(user32.LockSetForegroundWindow(LSFW_LOCK))
+    error = 0 if locked else ctypes.get_last_error()
+    try:
+        yield ("launcher: the right to take the foreground window is not passed on (--behind); this launcher may set it, so "
+               + ("it holds LockSetForegroundWindow(LSFW_LOCK) until the run has ended" if locked else
+                  f"it asked for LockSetForegroundWindow(LSFW_LOCK), which Windows refused (error {error}): the game's window "
+                  f"may come to the front"))
+    finally:
+        if locked:
+            user32.LockSetForegroundWindow(LSFW_UNLOCK)
 
 
 def run(command, log: Path, *, cwd=None, env=None, timeout: float | None = None, started=None,

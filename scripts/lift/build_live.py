@@ -600,14 +600,16 @@ def dump_threads(pid: int) -> None:
 
 
 def run_live(extra_args, lock_wait: float | None = None, stall: float | None = None, exe: Path | None = None,
-             exclusive: bool = False) -> tuple[int, str, dict]:
+             exclusive: bool = False, behind: bool = False) -> tuple[int, str, dict]:
     """last_run.txt grows as live.exe prints (run_log.py) and is stdout then stderr once it ends; line_times.tsv
     beside it has each line's time (fps_report.py). live.exe is passed this launcher's right to take the foreground
     window, when it has one (run_log.allow_foreground). stall: no line for that long ends the run (dump_threads).
     Returns the exit code, the output and live.exe's compatibility layer when the run started (read in the slot, just
     before it) and when it ended: the value can appear while a run goes on, with the slot's mode (live_slot). An
     earlier run's stall_dump.txt is removed only once this run has the slot. exe: a copy of live.exe at another path
-    (--exe), OUT/live.exe by default. exclusive: the machine to this run alone (module text), else a shared slot."""
+    (--exe), OUT/live.exe by default. exclusive: the machine to this run alone (module text), else a shared slot.
+    behind (--behind): the original's foreground condition, run_log.behind, in place of allow_foreground; the returned
+    dict then has its line as "foreground"."""
     exe = OUT / "live.exe" if exe is None else Path(exe)
     with live_lock.acquire("live.exe (build_live.py --run)", timeout=lock_wait, exclusive=exclusive) as slot:
         layer = run_log.compat_layer(exe)
@@ -615,13 +617,17 @@ def run_live(extra_args, lock_wait: float | None = None, stall: float | None = N
         print(run_log.launcher_line(exe, layer=layer), flush=True)
         before = run_log.desktop_modes()
         print(f"launcher: display mode before the run: {before}", flush=True)
+        foreground = None
         try:
             (OUT / "live_cov.txt").unlink(missing_ok=True)  # an earlier run's is not this one's
-            code, out, err = run_log.run([exe, "--image", OUT / "image.bin", "--game-dir", IMAGE_PATH.parent,
-                                          "--profile", OUT / "profile", "--cov-out", OUT / "live_cov.txt", *extra_args],
-                                         OUT / "last_run.txt",
-                                         started=lambda proc: print(run_log.allow_foreground(proc.pid), flush=True),
-                                         times=OUT / "line_times.tsv", stall=stall, on_stall=dump_threads)
+            with run_log.behind() if behind else contextlib.nullcontext() as foreground:
+                if foreground:
+                    print(foreground, flush=True)
+                code, out, err = run_log.run([exe, "--image", OUT / "image.bin", "--game-dir", IMAGE_PATH.parent,
+                                              "--profile", OUT / "profile", "--cov-out", OUT / "live_cov.txt", *extra_args],
+                                             OUT / "last_run.txt",
+                                             started=None if behind else lambda proc: print(run_log.allow_foreground(proc.pid), flush=True),
+                                             times=OUT / "line_times.tsv", stall=stall, on_stall=dump_threads)
         except run_log.Stalled as stalled:
             print(f"live.exe printed nothing for {stalled.seconds:.0f} s (--stall): it was ended", flush=True)
             code, out, err = 1, stalled.out, stalled.err
@@ -632,7 +638,8 @@ def run_live(extra_args, lock_wait: float | None = None, stall: float | None = N
         print(f"launcher: the compatibility layer of {exe} changed during the run: {layer or 'none'} when it started, "
               f"{at_end or 'none'} when it ended (status.json records both)", flush=True)
     return code, out + err, {"compat_layer": layer or "none", "compat_layer_at_end": at_end or "none",
-                             "display_mode_before": before, "display_mode_after": after, "live_slot": slot.mode}
+                             "display_mode_before": before, "display_mode_after": after, "live_slot": slot.mode,
+                             **({"foreground": foreground} if behind else {})}
 
 
 STATUS = LIVE_DIR / "status.json"  # the recorded status (--record); every run's is OUT/status.json
@@ -745,6 +752,10 @@ def main(argv=None) -> int:
                     help="with --run --run-only: run this copy of live.exe, with the same lifted.dll beside it, instead of "
                          "generated/lifted/live/live.exe (a path of its own: Windows keeps compatibility layers by path); "
                          "the log and the status go to generated/lifted/live as for any run")
+    ap.add_argument("--behind", action="store_true",
+                    help="with --run: the original's foreground condition (run_log.behind): the right to take the foreground "
+                         "window is not passed to live.exe, and while this launcher may set it, LockSetForegroundWindow is held; "
+                         "give live.exe --front 0 too")
     ap.add_argument("--record", action="store_true",
                     help="with --run: also write port/lifted_live/status.json and keep the run's log (run_archive.py)")
     ap.add_argument("--archive", type=Path, default=run_archive.DEFAULT_ROOT,
@@ -815,7 +826,8 @@ def build_and_run(args, argv) -> int:
             args.live_args += ["--survey", str(stack_bytes_table())]
         code, text, found, run, missing, layer = 0, "", [], {}, None, {}
         for _ in range(args.max_rounds if args.run else 0):
-            code, text, layer = run_live(args.live_args, args.lock_wait, args.stall, args.exe, args.exclusive or args.record)
+            code, text, layer = run_live(args.live_args, args.lock_wait, args.stall, args.exe, args.exclusive or args.record,
+                                         **({"behind": True} if args.behind else {}))
             if not args.survey:
                 run = {**run_record(sys.argv[1:] if argv is None else list(argv)), "live_args": list(args.live_args), **layer}
             hit = MISSING_CODE.search(text)

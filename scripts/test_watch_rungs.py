@@ -161,6 +161,44 @@ class LogTests(unittest.TestCase):
             self.assertEqual(compare_rungs.unescape(line), message)
 
 
+# The original's message as its log record of 2026-11-30 holds it (X:\Sandbox\aeterna-k\records\original_log.txt line 5,
+# escaped as watch_rungs.py writes a record line): one OutputDebugString call of steam_api.dll, two lines of the log.
+STEAM_RECORD_LINE = ("[S_API FAIL] SteamAPI_Init() failed; no appID found.\\nEither launch the game from Steam, or put the file "
+                     "steam_appid.txt containing the correct appID in your game folder.\\n")
+
+
+class SteamApiRuleTests(unittest.TestCase):
+    """STEAM_API_RULE (the owner's decision of 2026-12-01) leaves out the pair and nothing else."""
+    PAIR = list(compare_rungs.STEAM_API_LINES)
+
+    def test_the_pair_is_the_record_s_message(self) -> None:
+        self.assertEqual(compare_rungs.log_lines([compare_rungs.unescape(STEAM_RECORD_LINE)]), self.PAIR,
+                         "the record's message is the two lines the rule names, as compared")
+
+    def test_the_pair_left_out_where_it_is(self) -> None:
+        lines = LINES[:3] + self.PAIR + LINES[3:]
+        self.assertEqual(compare_rungs.leave_out_steam_api(lines), (LINES, [3, 4]))
+        self.assertEqual(compare_rungs.leave_out_steam_api(self.PAIR + LINES[:2] + self.PAIR), (LINES[:2], [0, 1, 4, 5]), "each time it appears")
+        self.assertEqual(compare_rungs.leave_out_steam_api(LINES), (LINES, []), "a log without it is left whole")
+
+    def test_nothing_else_is_left_out(self) -> None:
+        first, second = self.PAIR
+        for lines, why in (([first], "the first line alone"), ([second], "the second line alone"), ([second, first], "the two in the other order"),
+                           ([first, LINES[0], second], "the two apart"), ([first + " ", second], "a line holding more than the first"),
+                           ([first, "x" + second], "a line holding more than the second"), ([first.lower(), second], "another spelling"),
+                           ([f"{first}{second}"], "the two in one line")):
+            self.assertEqual(compare_rungs.leave_out_steam_api(LINES[:2] + lines), (LINES[:2] + lines, []), why)
+        self.assertEqual(compare_rungs.leave_out_steam_api([first, *self.PAIR, second]), ([first, second], [1, 2]),
+                         "only the pair itself; a first line before it and a second line after it stay")
+
+    def test_the_note_counts_and_places_what_was_left_out(self) -> None:
+        self.assertEqual(compare_rungs.steam_api_note([]), "")
+        self.assertEqual(compare_rungs.steam_api_note([3, 4, 1210, 1211]),
+                         "; left out of the original's log by the rule \"steam_api.dll's own message (the owner's decision of 2026-12-01)\": "
+                         "4 lines (2 time(s) the pair \"[S_API FAIL] SteamAPI_Init() failed; no appID found.\" and its second line, "
+                         "at its compared lines 4-5, 1,211-1,212)")
+
+
 class FileTests(unittest.TestCase):
     def test_a_path_from_its_data_folder(self) -> None:
         for line in FILES_LIFTED[2:3] + FILES_LIFTED[10:12] + FILES_ORIGINAL[10:11]:
@@ -239,6 +277,28 @@ class CheckTests(unittest.TestCase):
         written(self.records, "original_log.txt", messages[:6])
         self.assertEqual(self.check("log_check", RUN_LOG),
                          (False, "not compared: no \"***  TIME TO FIRST FRAME:\" line in the log of the original game (original_log.txt)"))
+
+    def test_menu_with_steam_api_s_message(self) -> None:
+        """The original's log with steam_api.dll's message where the record of 2026-11-30 has it (after run_vars): left
+        out and said; the same message in the lifted run's log is a difference."""
+        messages = [compare_rungs.escape(m) for m in compare_rungs.guest_messages(RUN_LOG)]
+        written(self.records, "original_log.txt", messages[:4] + [STEAM_RECORD_LINE] + messages[4:])
+        note = ("; left out of the original's log by the rule \"steam_api.dll's own message (the owner's decision of 2026-12-01)\": 2 lines "
+                "(1 time(s) the pair \"[S_API FAIL] SteamAPI_Init() failed; no appID found.\" and its second line, at its compared lines 4-5)")
+        self.assertEqual(self.check("log_check", RUN_LOG),
+                         (True, "the game's log through the first \"***  TIME TO FIRST FRAME:\" line: 12 lines of the lifted run against the original's 12, "
+                                "the same" + note))
+        lifted = RUN_LOG.replace("guest: PRE_DB_APP_INIT: Done VFS started",
+                                 "guest: " + compare_rungs.unescape(STEAM_RECORD_LINE) + "guest: PRE_DB_APP_INIT: Done VFS started")
+        ok, text = self.check("log_check", lifted)
+        self.assertFalse(ok, "the rule leaves nothing out of the lifted run's log")
+        self.assertIn("14 lines of the lifted run against the original's 12, the same for 3 lines, then original: PRE_DB_APP_INIT: Done VFS started", text)
+        written(self.records, "original_log.txt", messages[:4] + [STEAM_RECORD_LINE.replace("found.", "found!")] + messages[4:])
+        ok, text = self.check("log_check", RUN_LOG)
+        self.assertFalse(ok, "another text is not left out")
+        self.assertIn("12 lines of the lifted run against the original's 14, the same for 3 lines, then original: [S_API FAIL] SteamAPI_Init() "
+                      "failed; no appID found! | lifted: PRE_DB_APP_INIT: Done VFS started", text)
+        self.assertNotIn("left out", text)
 
     def test_vfs(self) -> None:
         ok, text = self.check("vfs_check", "", self.live)

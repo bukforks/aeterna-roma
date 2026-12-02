@@ -32,7 +32,10 @@ Direct3D ones:
           (GetFileAttributes) one line, the junction's path, where on a real folder it is none (measured 2026-12-01
           with a probe of this machine, three times each). The lifted run's first line for data\\boot.pack is such
           a query, GetFileAttributesA("data\\boot.pack") by 0x100ff880 called at 0x1011ff3c, so the order differs
-          from the original's record, made in X:\\decompilation\\Total War Rome II itself, at that file.
+          from the original's record, made in X:\\decompilation\\Total War Rome II itself, at that file. A lifted
+          record for this rung is made from the checkout's game mirror instead (scripts/lift/game_mirror.py: real
+          folders and hard links to the game folder's files; watch_lifted.py --game-mirror), whose paths hold no
+          reparse point.
   window  <role>_windows.txt, written by scripts/lift/watch_rungs.py (`watch --windows`): the program's top-level
           windows as the window manager describes them to another program. Compared: each window's first state, in
           the order the windows were first seen: class, class style, style without WS_VISIBLE, extended style, the
@@ -53,6 +56,15 @@ Direct3D ones:
           a number and "seconds") and " : duration %dms" (0x11741f9c) put there. Left out: the report of the ten
           slowest sections (0x112dcee0: "%s: Top %d took %d ms (%.1f%%)" at 0x11898a3c, "  %d: %s, %d ms (%.1f%%)"
           at 0x11898a5c and 0x11898a78), which is in the order of their times.
+          One rule, STEAM_API_RULE, by the owner's decision of 2026-12-01: the two lines steam_api.dll itself prints
+          when SteamAPI_Init fails are left out of the original's log, and nothing else. They are one message,
+          "[S_API FAIL] SteamAPI_Init() failed; no appID found.\nEither launch the game from Steam, or put the file
+          steam_appid.txt containing the correct appID in your game folder.\n", whose text is in the game folder's
+          steam_api.dll (SHA-256 d99d4257..., file offset 0x1cdf0) and in neither Rome2.exe nor empire.retail.dll;
+          live.exe's SteamAPI_Init shim prints nothing (docs/live_import_policy.md). The rule takes out only the two
+          lines as the pair appears, each the whole compared line exactly, one right after the other; a line of the
+          pair alone, a line holding more than one of them, and any line of the lifted run stay. The comparison says
+          how many lines it left out and where.
 
   gfx     not a rung of its own: a condition the adapter and device rungs report beside their Direct3D records
           (milestones.py). <role>_gfx.log.txt, copied by watch_rungs.py vfs-log: the game's own account of the adapter
@@ -102,6 +114,11 @@ VFS_MARKER = "PRE_DB_APP_INIT: Done Finished VFS load_release"
 MASKS = (re.compile(r"-?\d+(?=ms delta|ms total|MB allocated total| bytes delta allocated|seconds$|ms$)"),
          re.compile(r"(?<=total UniStrings:)\d+"))
 REPORT = re.compile(r"^(?:.*: Top \d+ took \d+ ms \(|\s*\d+: .*, \d+ ms \(\d+\.\d%\))")  # 0x112dcee0's lines, ranked by time
+# The menu rung's one rule (module text, menu): steam_api.dll's own message, the two lines as the pair appears in the
+# original's log, left out by the owner's decision of 2026-12-01.
+STEAM_API_RULE = "steam_api.dll's own message (the owner's decision of 2026-12-01)"
+STEAM_API_LINES = ("[S_API FAIL] SteamAPI_Init() failed; no appID found.",
+                   "Either launch the game from Steam, or put the file steam_appid.txt containing the correct appID in your game folder.")
 
 
 def escape(message: str) -> str:
@@ -151,6 +168,28 @@ def through(lines: list[str], marker: str) -> list[str] | None:
     return None
 
 
+def leave_out_steam_api(lines: list[str]) -> tuple[list[str], list[int]]:
+    """STEAM_API_RULE: lines without each occurrence of the pair STEAM_API_LINES, the two lines one right after the
+    other and each exactly a line of `lines`; and the indices in `lines` of the lines left out. Nothing else is left
+    out: a line of the pair alone stays, and so does a line that only holds one of them."""
+    out, gone, i, n = [], [], 0, len(STEAM_API_LINES)
+    while i < len(lines):
+        if tuple(lines[i:i + n]) == STEAM_API_LINES:
+            gone += range(i, i + n)
+            i += n
+            continue
+        out.append(lines[i])
+        i += 1
+    return out, gone
+
+def steam_api_note(gone: list[int]) -> str:
+    """What STEAM_API_RULE left out of the original's log, for the comparison's text ("" when nothing)."""
+    if not gone:
+        return ""
+    where = ", ".join(f"{gone[k] + 1:,}-{gone[k + 1] + 1:,}" for k in range(0, len(gone), len(STEAM_API_LINES)))
+    return (f"; left out of the original's log by the rule \"{STEAM_API_RULE}\": {len(gone):,} lines "
+            f"({len(gone) // len(STEAM_API_LINES):,} time(s) the pair \"{STEAM_API_LINES[0]}\" and its second line, at its compared lines {where})")
+
 def first_difference(a: list[str], b: list[str]) -> int:
     return next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
 
@@ -174,11 +213,12 @@ def log_check(records: Path, run_log: str, live: Path | None = None, marker: str
     if unmarked:
         return False, f"not compared: no \"{marker.strip()}\" line in the log of {' or of '.join(unmarked)}"
     x, y = parts.values()
+    x, gone = leave_out_steam_api(x)  # the original's side only (module text, menu)
     text = f"the game's log through the first \"{marker.strip()}\" line: {len(y):,} lines of the lifted run against the original's {len(x):,}, "
     if x == y:
-        return True, text + "the same"
+        return True, text + "the same" + steam_api_note(gone)
     i = first_difference(x, y)
-    return False, text + f"the same for {i:,} lines, then original: {at(x, i)[:160]} | lifted: {at(y, i)[:160]}"
+    return False, text + f"the same for {i:,} lines, then original: {at(x, i)[:160]} | lifted: {at(y, i)[:160]}" + steam_api_note(gone)
 
 
 # --- the files opened ------------------------------------------------------------------------------------------
