@@ -56,6 +56,15 @@ It uses GitHub-hosted Windows Server 2025 / Visual Studio 2026 runners.
     against the instructions); its checks of the native stand-ins against the
     original bytes (needs the game image) and against the lifted functions
     (needs the built tier) print `SKIPPED`.
+  - `native-admit`: `scripts/lift/verify_native.py check --quick`:
+    `port/native/admitted.json`, the record of the stand-ins' admission, must
+    name every stand-in `live_ops.NATIVE` lists, the SHA-256 of their sources
+    and harnesses as the checkout has them (LF line ends), their lifted
+    functions' ledger rows as the ledgers have them (verified), and counts
+    that admit them (no mismatch on randomised or recorded calls, the Pydna
+    replay's 388 ticks identical with the stand-ins off and on). Changing a
+    stand-in's source fails the step until it is admitted again
+    (`verify_native.py replay`, then `admit`).
   - `sync`: `scripts/lift/check_sync.py` builds
     `port/lifted_live/test_live_sync.c`, which runs the runner's
     synchronisation shims (`port/lifted_live/live_sync.c`) next to the Windows

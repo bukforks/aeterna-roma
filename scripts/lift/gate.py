@@ -34,6 +34,10 @@ failed:
     native   scripts/lift/check_native.py (--quick: only its sse-compare check)
               the native stand-ins of port/native/ against the original bytes and against the lifted functions they
               replace, and live_sse.h's compare helpers against the instructions
+    native-admit  scripts/lift/verify_native.py check (--quick: without the build's lifting and the recorded calls)
+              port/native/admitted.json is of the stand-ins live_ops.NATIVE lists, of their sources now and of their
+              lifted functions' ledger rows now, and its counts admit them; without --quick also the build's
+              lifting of those functions and both harnesses on the recorded calls again (when on this machine)
     sync      scripts/lift/check_sync.py
               the runner's synchronisation shims (port/lifted_live/live_sync.c) against the Windows functions they
               stand for, many threads at once: results, last errors, stress totals, and a time limit per scenario
@@ -174,6 +178,13 @@ def step_live_rt(quick: bool) -> tuple[bool, str]:
 def step_native(quick: bool) -> tuple[bool, str]:
     ok, text = command(str(LIFT / "check_native.py"), *(["--quick"] if quick else []))
     return ok, "\n".join(line for line in text.splitlines() if not line.startswith("    ") or "cases" in line)[-3000:]
+
+
+def step_native_admit(quick: bool) -> tuple[bool, str]:
+    """verify_native.py check: port/native/admitted.json is of this checkout's stand-ins, their sources and their
+    lifted functions' ledger rows; without --quick also the build's lifting and the recorded calls again."""
+    ok, text = command(str(LIFT / "verify_native.py"), "check", *(["--quick"] if quick else []))
+    return ok, text[-3000:]
 
 
 def step_sync() -> tuple[bool, str]:
@@ -378,7 +389,8 @@ def run_steps(args) -> int:
     no_header = "" if check_fast_rt.header_path(ROOT).exists() else f"no {check_fast_rt.HEADER.as_posix()} in this checkout"
     steps = [("ledger", step_ledger, ""), ("bridge", step_bridge, ""), ("input", step_input, ""),
              ("fast-rt", step_fast_rt, no_header), ("live-rt", lambda: step_live_rt(bool(why)), ""),
-             ("native", lambda: step_native(bool(why)), ""), ("sync", step_sync, ""),
+             ("native", lambda: step_native(bool(why)), ""),
+             ("native-admit", lambda: step_native_admit(bool(why)), ""), ("sync", step_sync, ""),
              ("atomic", step_atomic, ""), ("heap", step_heap, ""), ("audio", step_audio, ""),
              ("openssl", step_openssl, "--quick" if args.quick else "" if IMAGE_PATH.exists() else "no game image in this checkout"),
              ("build", step_build, why), ("start-up", lambda: step_startup(args.record), why),

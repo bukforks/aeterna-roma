@@ -74,8 +74,11 @@ void live_fp_enter(lift_ctx *c);
 /* Creates/destroys a per-thread lift_ctx that shares the runner's page table (shared_pt). */
 lift_ctx *live_ctx_create_worker(uint8_t **shared_pt);
 void live_ctx_destroy_worker(lift_ctx *c);
-/* Native stand-ins (port/native/live_native.c) on or off; returns the previous setting. They start off unless
- * the environment has LIVE_NATIVE=1. */
+/* Native stand-ins (port/native/live_native.c) on or off; returns the previous setting. They start on
+ * (live.exe --native 0 turns them off). */
 int live_native_set(int on);
+/* live.exe --native-capture FILE: records sampled calls at the stand-ins' entries (port/native/native_cases.h).
+ * Returns 0 when the file cannot be created. */
+int live_native_capture_open(const char *path);
 
 #endif /* ROME2_LIVE_H */

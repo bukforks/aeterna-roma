@@ -6085,8 +6085,25 @@ static void cov_write(const uint8_t *cov, const uint32_t *entered, uint32_t fns,
     printf("coverage file:                %s\n", g_cov_out);
 }
 
-/* port/native/live_native.c: calls at each stand-in's entry while LIVE_NATIVE=1, run natively and handed back. */
-void live_native_counts(uint64_t out[4]);
+/* port/native/live_native.c: calls at each stand-in's entry while they are on, run natively and handed back; with
+ * --native-capture, calls at each entry, records written and sampled calls not recorded; for 0x1156d710 (whose
+ * entries are its resume points) where its runs ended, the texels read and the pushes made. */
+#define LIVE_NATIVE_N 3
+static const char *const g_native_names[LIVE_NATIVE_N] = {"1156a650", "1018ce70", "1156d710"};
+void live_native_counts(uint64_t out[2 * LIVE_NATIVE_N]);
+void live_native_capture_counts(uint64_t calls[LIVE_NATIVE_N], uint64_t written[LIVE_NATIVE_N], uint64_t skipped[LIVE_NATIVE_N]);
+void live_native_tiles_stats(uint64_t out[6]);
+int live_native_skip(uint32_t entry);
+static int g_native_on = 1;           /* --native 0|1: the native stand-ins (live_native_set), on unless 0 */
+static char g_native_skip[64];        /* --native-skip ENTRY (repeatable): those stand-ins off while the others run */
+/* Admitted stand-ins that stay off unless --native-on names them. 0x1156d710 (the owner's decision, 2026-12-01): on
+ * the Pydna replay's ticks 280-387 it gave 13.53 fps against 10.59 but 6.37 ticks/s against 8.79 (lane p-native's
+ * bench, means of 2 exclusive runs each); why faster frames give fewer ticks is not known (lane p-perf's guarded
+ * mirrors show the same trade), so the battle's game time keeps the lifted body until it is. */
+static const uint32_t g_native_default_off[] = {0x1156d710u};
+static char g_native_on_list[64];     /* --native-on ENTRY (repeatable): default-off stand-ins run */
+static char g_native_off_default[64]; /* the default-off stand-ins left off in this run, for the report */
+static char g_native_capture[MAX_PATH]; /* --native-capture FILE */
 
 static void report(int stopped) {
     uint32_t i, fns = 0u, shimmed = 0u, running = 0u;
@@ -6203,11 +6220,36 @@ static void report(int stopped) {
                (long)g_display_ignored);
     }
     {
-        uint64_t n[4];
+        uint64_t n[2 * LIVE_NATIVE_N], t[6];
+        int k;
         live_native_counts(n);
-        printf("native stand-ins:             1156a650 ran %llu, handed back %llu; 1018ce70 ran %llu, handed back %llu "
-               "(calls at their entry while LIVE_NATIVE=1)\n", (unsigned long long)n[0], (unsigned long long)n[1],
-               (unsigned long long)n[2], (unsigned long long)n[3]);
+        live_native_tiles_stats(t);
+        printf("native stand-ins:             %s: ", g_native_on ? "on" : "off (--native 0)");
+        for (k = 0; k < LIVE_NATIVE_N; ++k) {
+            printf("%s%s ran %llu, handed back %llu", k != 0 ? "; " : "", g_native_names[k], (unsigned long long)n[2 * k],
+                   (unsigned long long)n[2 * k + 1]);
+        }
+        printf(" (calls at their entry while on)\n");
+        if (g_native_skip[0] != '\0') {
+            printf("native stand-ins skipped:     %s (--native-skip)\n", g_native_skip);
+        }
+        if (g_native_off_default[0] != '\0') {
+            printf("native stand-ins off:         %s (off by default; --native-on <entry> runs it)\n", g_native_off_default);
+        }
+        printf("native 1156d710 runs:         ended %llu at the last row, %llu at a push the array grows for, %llu at a push "
+               "the checks refused, %llu at a count the checks refused; %llu texels read, %llu pushes made\n",
+               (unsigned long long)t[0], (unsigned long long)t[1], (unsigned long long)t[2], (unsigned long long)t[3],
+               (unsigned long long)t[4], (unsigned long long)t[5]);
+        if (g_native_capture[0] != '\0') {
+            uint64_t calls[LIVE_NATIVE_N], written[LIVE_NATIVE_N], skipped[LIVE_NATIVE_N];
+            live_native_capture_counts(calls, written, skipped);
+            printf("native capture:               ");
+            for (k = 0; k < LIVE_NATIVE_N; ++k) {
+                printf("%s%s %llu calls, %llu recorded, %llu not recorded", k != 0 ? "; " : "", g_native_names[k],
+                       (unsigned long long)calls[k], (unsigned long long)written[k], (unsigned long long)skipped[k]);
+            }
+            printf("; %s\n", g_native_capture);
+        }
     }
     printf("guest heap:                   %llu allocations, %llu bytes live\n", (unsigned long long)g_heap_allocs,
            (unsigned long long)g_heap_live);
@@ -6364,6 +6406,22 @@ int main(int argc, char **argv) {
             g_log_d3d_fail = atoi(argv[i + 1]);
         } else if (strcmp(argv[i], "--profile-top") == 0) {
             g_profile_top = (uint32_t)strtoul(argv[i + 1], NULL, 0);
+        } else if (strcmp(argv[i], "--native") == 0) {
+            if (strcmp(argv[i + 1], "0") != 0 && strcmp(argv[i + 1], "1") != 0) die("--native: 0 (off) or 1 (on, the default)");
+            g_native_on = argv[i + 1][0] == '1';
+        } else if (strcmp(argv[i], "--native-skip") == 0) {
+            uint32_t entry = (uint32_t)strtoul(argv[i + 1], NULL, 16);
+            if (!live_native_skip(entry)) die("--native-skip: not a stand-in's entry (1156a650, 1018ce70, 1156d710)");
+            if (strlen(g_native_skip) + 10u < sizeof g_native_skip) {
+                sprintf(g_native_skip + strlen(g_native_skip), "%s%08x", g_native_skip[0] != '\0' ? " " : "", entry);
+            }
+        } else if (strcmp(argv[i], "--native-on") == 0) {
+            uint32_t entry = (uint32_t)strtoul(argv[i + 1], NULL, 16);
+            if (strlen(g_native_on_list) + 10u < sizeof g_native_on_list) {
+                sprintf(g_native_on_list + strlen(g_native_on_list), " %08x ", entry);
+            }
+        } else if (strcmp(argv[i], "--native-capture") == 0) {
+            GetFullPathNameA(argv[i + 1], sizeof g_native_capture, g_native_capture, NULL); /* before the game directory */
         } else if (strcmp(argv[i], "--cov-out") == 0) {
             GetFullPathNameA(argv[i + 1], sizeof g_cov_out, g_cov_out, NULL); /* before the game directory is entered */
         } else if (strcmp(argv[i], "--import-times") == 0) {
@@ -6427,6 +6485,10 @@ int main(int argc, char **argv) {
             "                        exist at the start)\n"
             "  --last-frame <path>    when --stop-after, --stop-file or --max-seconds ends the run, save the next frame\n"
             "                        presented to this .bmp first (waiting at most 10 s for it)\n"
+            "  --native 0|1           the native stand-ins of port/native/ off or on (the default)\n"
+            "  --native-skip <entry>  that stand-in off while the others run (repeatable; hex entry, e.g. 1156d710)\n"
+            "  --native-on <entry>    run a stand-in that is off by default (repeatable; 1156d710 is)\n"
+            "  --native-capture <path>  record sampled calls at the stand-ins' entries (port/native/native_cases.h)\n"
             INP_STOP_USAGE
             INP_USAGE);
     }
@@ -6435,6 +6497,21 @@ int main(int argc, char **argv) {
     }
 
     g_core = live_core_get();
+    live_native_set(g_native_on);
+    {
+        size_t k;
+        for (k = 0u; k < sizeof g_native_default_off / sizeof g_native_default_off[0]; ++k) {
+            char key[16];
+            sprintf(key, " %08x ", g_native_default_off[k]);
+            if (strstr(g_native_on_list, key) == NULL && live_native_skip(g_native_default_off[k])) {
+                sprintf(g_native_off_default + strlen(g_native_off_default), "%s%08x", g_native_off_default[0] != '\0' ? " " : "",
+                        g_native_default_off[k]);
+            }
+        }
+    }
+    if (g_native_capture[0] != '\0' && !live_native_capture_open(g_native_capture)) {
+        die("--native-capture: cannot create the file");
+    }
     probes_init();
     if (g_stop_after_on && !g_stop_after.is_log) {
         uint32_t k;
@@ -6507,6 +6584,8 @@ int main(int argc, char **argv) {
     printf("display: %s at the start; DPI-aware: SetProcessDPIAware %s, the process %s DPI-aware before it\n",
            g_display_at_start, g_dpi_declared < 0 ? "not called (--dpi-aware 0)" : g_dpi_declared ? "succeeded" : "failed",
            g_dpi_aware_before ? "was already" : "was not");
+    printf("native stand-ins: %s%s%s\n", g_native_on ? "on" : "off (--native 0)",
+           g_native_capture[0] != '\0' ? "; recording calls at their entries to " : "", g_native_capture);
     printf("[thread] host thread %lu is the main thread\n", GetCurrentThreadId());
     if (record[0] != '\0') {
         snprintf(path, sizeof path, "%s.trace", record);

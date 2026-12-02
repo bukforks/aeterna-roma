@@ -10,7 +10,7 @@ label of A: functions whose bodies overlap each have their own copy of a shared 
 build (extra, atomic or hot) gets a probed copy in core/live_probes.c that replaces it in the runner's table, the way
 an atomic form does; a function that has one gets the call in it. So a change of the list rebuilds core/live_probes.c
 and the shards of the functions that hold the probes, nothing else. (A probe in a function of live_ops.NATIVE is
-not hit while its native stand-in runs: LIVE_NATIVE=1.)
+not hit while its native stand-in runs: by default, unless live.exe is given --native 0.)
 
 live_probe_hit (port/lifted_live/live_rt.c) counts every hit; the first hit of a probe calls the runner, which
 prints, at once, on the hitting thread:

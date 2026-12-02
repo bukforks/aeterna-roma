@@ -10,7 +10,8 @@ a difference in anything else shows once it moves a squad.
 
     python scripts/lift/battle_ticks.py run <label> [--mode MODE] [--mode-arg WORDS] [--ticks N] [--battle XML | --replay FILE]
                                          [--set NAME=VALUE ...] [--click F:X,Y] [--input EVENTS] [--screenshots F,F,...]
-                                         [--stop-on-line REGEX ...] [--stop-after SPEC[+S]] [--save-replay] [--native]
+                                         [--stop-on-line REGEX ...] [--stop-after SPEC[+S]] [--save-replay] [--native [0|1]]
+                                         [--native-capture FILE]
                                          [--max-frames N] [--limit S] [--lock-wait S] [--exclusive] [--live-args ARGS] [--report]
                                          [--exe PATH] [--last-frame] [--survey] [--profile-from LABEL]
     python scripts/lift/battle_ticks.py compare <dir A> <dir B> [--record PATH]
@@ -96,6 +97,9 @@ window is live.exe's; summary.json ("foreground") and ticks_provenance.json say 
 second of the run (line_times.tsv's times, within milliseconds) it was in front or behind (frame and tick rates of a
 window in the background are not comparable); summary.json's started_at is the wall-clock time of live.exe's start.
 --live-args passes more arguments to live.exe (with "--import-times F" its report times the imports from frame F on).
+--native 0 runs live.exe with the native stand-ins of port/native/ off (live.exe --native 0; on is the default, and
+--native alone says it); --native-capture FILE records sampled calls at their entries (scripts/lift/verify_native.py).
+The launcher hands live.exe this process's environment unchanged.
 --report is kept for the commands that name it: every run now ends at the last tick through the stop file, so run.txt
 ends with live.exe's report (frames, frames in the background, imports called). --exe PATH runs a live.exe that lies
 beside its own lifted.dll and image.bin (a build saved elsewhere, so that runs of two builds can alternate without a
@@ -438,7 +442,10 @@ def run(args: argparse.Namespace) -> int:
     if args.survey:
         cmd += ["--survey", str(survey_table())]
     cmd += args.live_args.split() if getattr(args, "live_args", None) else []
-    env = dict(os.environ, LIVE_NATIVE="1" if args.native else "0")
+    cmd += ["--native", args.native]  # live.exe's option, not an environment variable: the guest gets live.exe's environment
+    if getattr(args, "native_capture", None):
+        cmd += ["--native-capture", str(Path(args.native_capture).resolve())]
+    env = None  # this process's environment, unchanged
     print(run_log.launcher_line(exe, env))
     try:
         slot = live_lock.acquire(f"live.exe (battle_ticks.py run {args.label})", timeout=lock_wait,
@@ -459,7 +466,7 @@ def run(args: argparse.Namespace) -> int:
         slot.release()
     collect(rome2, run_dir, carried)
     write_tick_provenance(run_dir / "ticks", "lifted", [provenance.describe_image(exe, result["pid"], 64)], command=cmd,
-                          game_arguments=[], native=bool(args.native), preferences_at_start=prefs_at_start, verdict=result["verdict"],
+                          game_arguments=[], native=args.native == "1", preferences_at_start=prefs_at_start, verdict=result["verdict"],
                           foreground=result["foreground"])
     summary = summarize(result, run_dir, mode=mode, switch_lines=lines, command=cmd, shots=shots,
                         display_change=run_log.display_mode_change(result["out"] + result["err"], modes_before, modes_after),
@@ -988,7 +995,10 @@ def parser() -> argparse.ArgumentParser:
                                                             "figure); default: one shared slot")
     r.add_argument("--save-replay", action="store_true")
     r.add_argument("--no-force-exit", action="store_true", help="no force_exit_after_battle line: the game shows its results screen after a battle")
-    r.add_argument("--native", action="store_true", help="LIVE_NATIVE=1: the native stand-ins of port/native/")
+    r.add_argument("--native", nargs="?", const="1", default="1", choices=("0", "1"),
+                   help="live.exe --native: the native stand-ins of port/native/ on (1, the default; --native alone) or off (0)")
+    r.add_argument("--native-capture", metavar="FILE", help="live.exe --native-capture FILE: record sampled calls at the "
+                                                            "stand-ins' entries (scripts/lift/verify_native.py)")
     r.add_argument("--max-frames", type=int, default=0, help="live.exe --max-frames (0: no limit)")
     r.add_argument("--live-args", help="more arguments for live.exe, split at spaces (--import-times F: its report times the "
                                        "imports from frame F on)")

@@ -1005,7 +1005,7 @@ than that into `lifted.dll`:
 | inventory with atomic forms (`core/atomic.tsv`), cold | 442 | lifted again under `live_ops.atomic()`: LOCK-prefixed instructions and XCHG with memory call `live_lock_*` (in `live_rt.c`), and calls to the four `live_ops.INLINE_LEAFS` are replaced by C. VEX-encoded and x87-environment instructions keep the trial tier's forms (`LM_F_YMM`, `LM_F_X87_ENV`) |
 | hot (`hot_functions.tsv`) | 757 (748 inventory, 31 of them in `atomic.tsv` and 2 the native stand-ins' fallbacks; 9 extra, 1 of them in `atomic.tsv`); 357 of them the battle-phase rows `scripts/lift/hot_list.py` chose, 144 from `battle_profile.tsv` and 213 from `battle_profile_hot.tsv` | lifted under `atomic()` and `fast_sse()` (common SSE forms as `live_sse.h` intrinsics instead of thunks) and compiled `/O2` against `port/lifted_live/fast_inc/lift_rt.h` |
 | extra (`extra_functions.tsv`) | 11,827 | not in the inventory, so not in the ledger; lifted under `atomic()` |
-| native stand-ins (`live_ops.NATIVE`) | 2 | hand-written C, checked by `check_native.py` against the original bytes; off unless the environment has `LIVE_NATIVE=1` (`a8afbd9`); while off, each hands its calls to the lifted function |
+| native stand-ins (`live_ops.NATIVE`) | 2 | hand-written C, checked by `check_native.py` against the original bytes and the lifted functions, and admitted by `verify_native.py` (`port/native/admitted.json`: the lifted functions' ledger rows, both harnesses on randomised calls and on calls recorded from the Pydna replay, its 388 ticks identical off and on); on unless live.exe is given `--native 0`, which hands every call to the lifted function |
 
 `scripts/lift/live_verify.py` tests the extra and the hot functions with the
 same harness and rules as the ledger:
@@ -1421,7 +1421,7 @@ model), so two live runs with the same click can start the battle at
 different ticks; a replay is what repeats one battle exactly.
 
     python scripts/lift/battle_ticks.py run <label> --ticks N [--battle XML | --replay FILE] [--click F:X,Y]
-                                         [--input EVENTS] [--save-replay] [--native] [--max-frames N] [--limit S]
+                                         [--input EVENTS] [--save-replay] [--native [0|1]] [--max-frames N] [--limit S]
     python scripts/lift/battle_ticks.py compare <dir A> <dir B> [--record PATH]
     python scripts/lift/battle_ticks.py phases <dir>
 

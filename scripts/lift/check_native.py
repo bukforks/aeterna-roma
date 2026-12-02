@@ -48,22 +48,33 @@ def check_sse_compare() -> tuple[bool, str]:
     return run_exe(exe)
 
 
-def check_original(iterations: str | None) -> tuple[bool, str]:
+def build_original() -> Path:
+    """port/native/test_native32.c, built 32-bit; large-address-aware, so that recorded guest addresses up to 4 GiB
+    can be mapped (verify_native.py's cases)."""
     exe = OUT / "test_native32.exe"
     obj_dir = OUT / "x86"
     obj_dir.mkdir(exist_ok=True)
     toolchain.run_tool(["cl", *TEST_CFLAGS, f"/I{NATIVE_DIR}", f"/Fo{obj_dir}\\", f"/Fe{exe}",
-                        str(NATIVE_DIR / "test_native32.c")], cwd=OUT, arch="x86")
-    return run_exe(exe, str(flat_image_path()), *([iterations] if iterations else []))
+                        str(NATIVE_DIR / "test_native32.c"), "/link", "/LARGEADDRESSAWARE"], cwd=OUT, arch="x86")
+    return exe
 
 
-def check_lifted(iterations: str | None) -> tuple[bool, str]:
+def build_lifted() -> Path:
+    """port/native/test_native64.c, linked against this checkout's lifted.dll."""
     exe = OUT / "test_native64.exe"
     toolchain.run_tool(["cl", "/std:c17", *TEST_CFLAGS, f"/I{toolchain.RUNTIME_DIR}", f"/I{LIVE_DIR}", f"/I{NATIVE_DIR}",
                         f"/Fo{OUT}\\", f"/Fe{exe}", str(NATIVE_DIR / "test_native64.c"), "/link",
                         # loaded at the first call, after the test has mapped its guest addresses
                         "/DELAYLOAD:lifted.dll", "delayimp.lib", str(LIVE_OUT / "lifted.lib")], cwd=OUT)
-    return run_exe(exe, str(flat_image_path()), *([iterations] if iterations else []), path_extra=LIVE_OUT)
+    return exe
+
+
+def check_original(iterations: str | None) -> tuple[bool, str]:
+    return run_exe(build_original(), str(flat_image_path()), *([iterations] if iterations else []))
+
+
+def check_lifted(iterations: str | None) -> tuple[bool, str]:
+    return run_exe(build_lifted(), str(flat_image_path()), *([iterations] if iterations else []), path_extra=LIVE_OUT)
 
 
 def main(argv=None) -> int:
