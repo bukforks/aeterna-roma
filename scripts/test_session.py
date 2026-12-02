@@ -142,6 +142,26 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(args[args.index("--mode") + 1], "battle_logger")
         self.assertNotIn("--mode-arg", args)  # battle_ticks.switches' default words, 0 false and the battle
 
+    def test_campaign_battle(self) -> None:
+        """Two groups of events, each counted from its on: line in order; the run starts from t2_end_turn's profile and
+        stops 90 s after BattleCompleted, with on:-relative screenshots and the last frame."""
+        route = session.ROUTES["campaign_battle"]
+        events = session.events_of(route).split(";")
+        self.assertEqual([e for e in events if e.startswith("on:")], ["on:TIME TO FIRST FRAME", "on:Imposter quality"])
+        cut = events.index("on:Imposter quality")
+        for group in (events[1:cut], events[cut + 1:]):
+            frames = [int(e.split(":", 1)[0]) for e in group]
+            self.assertEqual(frames, sorted(frames))
+            self.assertTrue(all(e.endswith(session.CLIENT) for e in group))
+        args = session.command("c", route)
+        for flag, value in (("--mode", "campaign_load"), ("--mode-arg", "auto_save"), ("--profile-from", "t2_end_turn"),
+                            ("--stop-after", "10753e83+90")):
+            self.assertEqual(args[args.index(flag) + 1], value, flag)
+        self.assertIn("--last-frame", args)
+        self.assertIn("--no-force-exit", args)
+        self.assertTrue(all(s.startswith(("on1+", "on2+")) for s in route.screenshots.split(",")))
+        self.assertEqual([m.name for m in route.markers][-1], "campaign tick: BattleCompleted")
+
     def test_phases_are_checked(self) -> None:
         route = session.ROUTES["pydna_concede"]
         _, problems = session.check("", {"exit_code": 0, "phases": [{"value": "7"}, {"value": "C"}]}, route)
@@ -198,6 +218,19 @@ class KeptRunTests(unittest.TestCase):
         self.assertEqual(problems, [])
         self.assertEqual((run["mode"], run["source_commit"][:7], run["source_changed"]), ("front_end", "716c6b1", False))
         self.assertEqual(found[5], ("front end again: its Quit", "REACHED: guest address 11049c35, first at 514.990 s, thread 21812 (main)"))
+
+    @kept("cb7_route")
+    def test_cb7_route_is_a_whole_campaign_battle(self) -> None:
+        """cb7_route (2026-12-01, 08e6743, session.py run --route campaign_battle): the campaign map, the attack, the
+        battle fought to its conflict and conceded, back on the campaign map; BattleCompleted at 888.997 s, the run
+        stopped 90 s later."""
+        text, run = session.read_run(RUNS / "cb7_route")
+        found, problems = session.check(text, run, session.ROUTES["campaign_battle"])
+        self.assertEqual([name for name, line in found if line is None], [])
+        self.assertEqual(problems, [])
+        self.assertEqual((run["mode"], run["source_commit"][:7], run["source_changed"]), ("campaign_load", "08e6743", False))
+        self.assertEqual(found[-1], ("campaign tick: BattleCompleted",
+                                     "REACHED: guest address 10753e83, first at 888.997 s, thread 30036 (main)"))
 
     @kept("m_concede5")
     def test_m_concede5_ends_at_the_defeat_panel(self) -> None:

@@ -176,7 +176,9 @@ class SwitchTests(unittest.TestCase):
         self.assertEqual(battle_ticks.screenshot_paths("150, 300;500", folder),
                          {150: folder / "frame_150.bmp", 300: folder / "frame_300.bmp", 500: folder / "frame_500.bmp"})
         self.assertEqual(battle_ticks.screenshot_paths(None, folder), {})
-        for bad in ("0", "a", "1.5"):
+        self.assertEqual(battle_ticks.screenshot_paths("on2+300,40", folder),
+                         {"on2+300": folder / "frame_on2+300.bmp", 40: folder / "frame_40.bmp"})
+        for bad in ("0", "a", "1.5", "on0+5", "on2", "on1+x"):
             with self.assertRaises(SystemExit, msg=bad):
                 battle_ticks.screenshot_paths(bad, folder)
 

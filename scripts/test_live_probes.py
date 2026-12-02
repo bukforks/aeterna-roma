@@ -177,7 +177,7 @@ class ImageTests(unittest.TestCase):
                 self.assertEqual((ins.mnemonic, ins.op_str), ("push", f"0x{m.group(2)}"), key)
                 self.assertEqual(text(int(m.group(2), 16)), m.group(1).encode(), key)
                 phases += 1
-        self.assertEqual((events, phases), (15, 3))
+        self.assertEqual((events, phases), (17, 3))
         quit_test = {ins.address: ins for ins in meta.build_meta(functions[0x11049B70]).insns}
         self.assertEqual(quit_test[0x11049C1F].op_str, "0x11860068")
         self.assertEqual(text(0x11860068), b"button_quit")
@@ -190,6 +190,51 @@ class ImageTests(unittest.TestCase):
         self.assertEqual([text(int(dialog[a].op_str.split(", ")[1], 16)) for a in (0x112111A8, 0x112111B2, 0x112111B7)],
                          [b"quit_warning", b"quit_battle", b"quit_game_main"])
         self.assertEqual(text(0x1186022C), b"ui\\Common UI\\dialogue_box")
+
+    def test_the_campaign_battle_probes_are_what_probes_tsv_says(self) -> None:
+        """The pre-battle panel's Attack row: the instruction after 0x110e9ea0's button_attack test, which comes before its
+        button_autoresolve test. BattleCompleted (0x10753e83) is passed on inside the campaign tick only: 0x107503c0 is
+        reached by two direct calls in 0x1078d920 and 0x1078d920 by one in the tick 0x106c38f0 (gameplay_identity.md,
+        step 3), with no other call, jump or stored pointer to either in the image."""
+        image = load_image()
+        text = lambda a: image[a - IMAGE_BASE:].split(b"\0", 1)[0]  # noqa: E731
+        functions = {f.addr: f for f in load_functions()}
+        rows = dict(row.split("\t", 1) for row in live_probes.DEFAULTS.read_text(encoding="utf-8").splitlines()[1:])
+        self.assertIn("110e9f04", rows)
+        listener = meta.build_meta(functions[0x110E9EA0]).insns
+        at = {ins.address: ins for ins in listener}
+        self.assertEqual([(at[a].mnemonic, at[a].op_str) for a in (0x110E9EEE, 0x110E9EF4, 0x110E9EFE)],
+                         [("push", "0x1186d7d8"), ("call", "0x100f28e0"), ("je", "0x110e9f9a")])
+        self.assertEqual(listener[listener.index(at[0x110E9EFE]) + 1].address, 0x110E9F04)
+        self.assertEqual((at[0x110E9F9F].op_str, at[0x110E9FA5].op_str), ("0x1186d7e8", "0x100f28e0"))
+        self.assertEqual((text(0x1186D7D8), text(0x1186D7E8)), (b"button_attack", b"button_autoresolve"))
+        for addr in ("0x110e9ea0", "0x110e9ef4", "0x1186d7d8", "0x1186d7e8"):
+            self.assertIn(addr, rows["110e9f04"])
+
+        def reached_from(target: int) -> list[int]:
+            """Every rel32 call, jump or conditional jump to target, every rel8 jump to it, and every dword equal to it."""
+            out = []
+            for o in range(len(image) - 6):
+                op = image[o]
+                if op in (0xE8, 0xE9) and (IMAGE_BASE + o + 5 + struct.unpack_from("<i", image, o + 1)[0]) & 0xFFFFFFFF == target:
+                    out.append(IMAGE_BASE + o)
+                elif op == 0x0F and 0x80 <= image[o + 1] <= 0x8F and \
+                        (IMAGE_BASE + o + 6 + struct.unpack_from("<i", image, o + 2)[0]) & 0xFFFFFFFF == target:
+                    out.append(IMAGE_BASE + o)
+            for o in range(max(0, target - IMAGE_BASE - 130), target - IMAGE_BASE + 130):
+                if (image[o] == 0xEB or 0x70 <= image[o] <= 0x7F) and IMAGE_BASE + o + 2 + struct.unpack_from("<b", image, o + 1)[0] == target:
+                    out.append(IMAGE_BASE + o)
+            out += [IMAGE_BASE + m.start() for m in re.finditer(re.escape(struct.pack("<I", target)), image)]
+            return sorted(out)
+
+        self.assertEqual(reached_from(0x107503C0), [0x1078E345, 0x1078E8A4])
+        self.assertEqual(reached_from(0x1078D920), [0x106C3A2A])
+        tick = {ins.address: ins for ins in meta.build_meta(functions[0x106C38F0]).insns}
+        self.assertEqual((tick[0x106C3A2A].mnemonic, tick[0x106C3A2A].op_str), ("call", "0x1078d920"))
+        inner = {ins.address: ins for ins in meta.build_meta(functions[0x1078D920]).insns}
+        for site in (0x1078E345, 0x1078E8A4):
+            self.assertEqual((inner[site].mnemonic, inner[site].op_str), ("call", "0x107503c0"))
+        self.assertEqual([f.addr for f in live_probes.holders([0x10753E83], list(functions.values()))], [0x107503C0])
 
     SYNC_ROW = re.compile(r"^the sync logger call \(0x10c87f30, ecx 0x11f843f4\) in 0x([0-9a-f]{8}) with the label (\S+) "
                           r"\(push 0x([0-9a-f]{8})\) and LINE 0x([0-9a-f]+)$")
