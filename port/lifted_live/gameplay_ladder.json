@@ -2,7 +2,7 @@
   "tool": "scripts/lift/gameplay_ladder.py --record",
   "about": "what scripted sessions of the lifted x64 build have done in the game; compared with nothing (the start-up ladder is port/lifted_live/milestones.json)",
   "reached": 14,
-  "rungs": 14,
+  "rungs": 15,
   "rung": [
     {
       "id": "menu",
@@ -793,6 +793,26 @@
         ]
       },
       "recorded": "2026-12-02"
+    },
+    {
+      "id": "battle_results",
+      "name": "battle results",
+      "shows": "in a front_end run, a battle started from the front end (FrontendScreenTransition: probe 0x11056dba, then the conflict phase: 0x1018583f) is over (the battle script's Complete: 0x102224d8 or 0x10222516), its post-battle results screen is filled with the battle's results (0x110a47c9) and left by its Continue (0x110a4ca6), and the front end takes its Quit (0x11049c35), with no STOP",
+      "rule": [
+        "REACHED:\\ guest\\ address\\ 11056dba,\\ first\\ at\\ ",
+        "REACHED:\\ guest\\ address\\ 1018583f,\\ first\\ at\\ ",
+        "REACHED:\\ guest\\ address\\ 102224d8,\\ first\\ at\\ |REACHED:\\ guest\\ address\\ 10222516,\\ first\\ at\\ ",
+        "REACHED:\\ guest\\ address\\ 110a47c9,\\ first\\ at\\ ",
+        "REACHED:\\ guest\\ address\\ 110a4ca6,\\ first\\ at\\ ",
+        "REACHED:\\ guest\\ address\\ 11049c35,\\ first\\ at\\ "
+      ],
+      "absent": [
+        "STOP: "
+      ],
+      "run": [
+        "mode=front_end"
+      ],
+      "status": "not established"
     }
   ]
 }

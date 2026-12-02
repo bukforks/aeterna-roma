@@ -168,6 +168,18 @@ RUNGS = (
      "(FirstTickAfterWorldCreated: 0x106c3a92), with no NewCampaignStarted (0x106bc068) and no STOP",
      (probe(0x1125F65E), probe(0x107E4301), probe(0x106C3A92)), (STOP, probe(0x106BC068)),
      ("mode=front_end", "from=save_games")),
+    # End Battle on the defeat panel brings up the post-battle loading screen, a PostBattleLoadingScreenPanel
+    # (0x110a4e50) with both armies, the battle's duration and a Continue (m_fe_sess frame_2800); its set-up 0x110a4450
+    # fills it from the battle's results (0x110a47c9) and its Continue goes through 0x110a4c90 (0x110a4ca6) to the
+    # LoadingScreenDismissed event (port/lifted_live/probes.tsv). The probes report a first hit only, and the front
+    # end's own events are first passed at its start (11056dba, 10eba53b), so the front end again is its Quit taken
+    # after the results (0x11049c35, the frontend_quit rung's probe; the battle's concede dialog is built by 0x11211180).
+    ("battle_results", "battle results", "in a front_end run, a battle started from the front end (FrontendScreenTransition: "
+     "probe 0x11056dba, then the conflict phase: 0x1018583f) is over (the battle script's Complete: 0x102224d8 or "
+     "0x10222516), its post-battle results screen is filled with the battle's results (0x110a47c9) and left by its "
+     "Continue (0x110a4ca6), and the front end takes its Quit (0x11049c35), with no STOP",
+     (probe(0x11056DBA), probe(0x1018583F), probe(0x102224D8, 0x10222516), probe(0x110A47C9), probe(0x110A4CA6),
+      probe(0x11049C35)), (STOP,), ("mode=front_end",)),
 )
 WROTE_LINE = re.compile(r"^summary\.json: wrote (.+) \((\d+) bytes, sha256 [0-9a-f]{64}\)$")
 FROM_LINE = re.compile(r"^summary\.json: started from run (\S+)'s profile, whose one file in (\S+) is (.+) \(sha256 [0-9a-f]{64}\)$")

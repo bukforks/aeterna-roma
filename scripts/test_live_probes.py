@@ -5,7 +5,8 @@ The text tests need neither the game nor capstone nor a compiler. The lifter tes
 here (a test input, not code of the game) and are skipped without capstone. The image tests, skipped without
 capstone or the game's DLL, lift the functions that hold the default probes and read the code of the battle
 probes and of the gameplay probes (events, the battle script's phase names, the front end's Quit, the campaign turn's
-sync logger call and end-turn warning dialog). Building and running are not tested here: the commit that added this file records a short functional run.
+sync logger call and end-turn warning dialog, the save and load buttons, the post-battle results screen and its
+Continue). Building and running are not tested here: the commit that added this file records a short functional run.
 """
 from __future__ import annotations
 
@@ -308,6 +309,46 @@ class ImageTests(unittest.TestCase):
         self.assertIn(("mov", "dword ptr [0x1202f4dc], 0x11890178"), register.values())
         for addr in (0x11890178, 0x100BE6D1, 0x1125F652, 0x1188647C):
             self.assertIn(f"0x{addr:08x}", rows["1125f65e"])
+
+    def test_the_results_screen_probes_are_what_probes_tsv_says(self) -> None:
+        """110a47c9 and 110a4ca6: 0x110a4e50 makes a PostBattleLoadingScreenPanel with the vtables 0x118695a0 (at +0)
+        and 0x118696a4 (at +0x68), whose second slots are 0x110a4450 and 0x110a4c90. 110a47c9: the instruction after
+        0x110a4450's test of [edi+0x90] (0x10fa72c0's value), before the allies_results lookup. 110a4ca6: the instruction
+        after 0x110a4c90's test of the clicked component against the panel's button_continue (kept at [edi+0x44] by
+        0x110a4450; edi-0x24 is +0x44 of the panel from its +0x68), the call of 0x110c9810, which holds the
+        LoadingScreenDismissed probe 110c986c."""
+        image = load_image()
+        dword = lambda a: struct.unpack_from("<I", image, a - IMAGE_BASE)[0]  # noqa: E731
+        text = lambda a: image[a - IMAGE_BASE:].split(b"\0", 1)[0]  # noqa: E731
+        functions = {f.addr: f for f in load_functions()}
+        rows = dict(row.split("\t", 1) for row in live_probes.DEFAULTS.read_text(encoding="utf-8").splitlines()[1:])
+        at = lambda fn: {ins.address: (ins.mnemonic, ins.op_str) for ins in meta.build_meta(functions[fn]).insns}  # noqa: E731
+        make = at(0x110A4E50)
+        self.assertEqual([make[a] for a in (0x110A4E54, 0x110A4E76, 0x110A4EAF, 0x110A4ED7)],
+                         [("push", "0xac"), ("push", "0x118697a8"), ("mov", "dword ptr [ebp], 0x118695a0"),
+                          ("mov", "dword ptr [ebp + 0x68], 0x118696a4")])
+        self.assertEqual(text(0x118697A8), b"PostBattleLoadingScreenPanel")
+        self.assertEqual((dword(0x118695A0 + 4), dword(0x118696A4 + 4)), (0x110A4450, 0x110A4C90))
+        setup = at(0x110A4450)
+        self.assertEqual([setup[a] for a in (0x110A4484, 0x110A4489, 0x110A44A4, 0x110A44BE, 0x110A44D7, 0x110A44E4)],
+                         [("call", "0x10fa72c0"), ("mov", "dword ptr [edi + 0x90], eax"), ("push", "0x11867644"),
+                          ("mov", "dword ptr [edi + 0x44], eax"), ("lea", "eax, [edi + 0x68]"), ("call", "0x10ccc5a0")])
+        self.assertEqual([setup[a] for a in (0x110A47BB, 0x110A47C1, 0x110A47C3)],
+                         [("mov", "ecx, dword ptr [edi + 0x90]"), ("test", "ecx, ecx"), ("je", "0x110a49a1")])
+        self.assertIn(0x110A47C9, setup)
+        self.assertEqual([setup[a] for a in (0x110A483A, 0x110A484A, 0x110A4856)],
+                         [("call", "0x110d2e50"), ("call", "0x110d2e50"), ("push", "0x1186eea4")])
+        self.assertEqual([text(a) for a in (0x11867644, 0x1186EEA4)], [b"button_continue", b"allies_results"])
+        cont = at(0x110A4C90)
+        self.assertEqual([cont[a] for a in (0x110A4CA1, 0x110A4CA4, 0x110A4CA6, 0x110A4CA9)],
+                         [("cmp", "eax, dword ptr [edi - 0x24]"), ("jne", "0x110a4cb6"), ("lea", "ecx, [edi - 0x68]"),
+                          ("call", "0x110c9810")])
+        self.assertTrue(functions[0x110C9810].contains(0x110C986C))
+        self.assertIn("110c986c", rows)
+        for addr in (0x110A4E50, 0x118695A0, 0x118697A8, 0x110A4489, 0x110A47C3, 0x1186EEA4, 0x110A4856):
+            self.assertIn(f"0x{addr:08x}", rows["110a47c9"])
+        for addr in (0x118696A4, 0x11867644, 0x110A44BE, 0x10CCC5A0, 0x110A4CA1, 0x110C9810):
+            self.assertIn(f"0x{addr:08x}", rows["110a4ca6"])
 
 
 if __name__ == "__main__":

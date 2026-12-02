@@ -275,6 +275,34 @@ class RuleTests(unittest.TestCase):
             summary(log, mode="front_end", profile_from=start)
             self.assertNotIn("manual_load", gameplay_ladder.assess([log]), why)
 
+    def test_the_battle_results_screen_between_the_battle_and_the_front_end(self) -> None:
+        front, fought, over = hit(0x11056DBA), hit(0x1018583F), hit(0x10222516)
+        shown, cont, quit_ = hit(0x110A47C9), hit(0x110A4CA6), hit(0x11049C35)
+        text = front + fought + over + shown + cont + quit_
+        log = self.log("br/run.txt", text)
+        summary(log, mode="front_end")
+        found = gameplay_ladder.assess([log])
+        self.assertEqual(found["battle_results"]["evidence"], [*text.splitlines(), "summary.json: mode front_end"])
+        self.assertNotIn("battle_results", gameplay_ladder.assess([self.log("br2/run.txt", text)]),
+                         "no run record: the start-up mode is not known")
+        summary(log, mode="battle")
+        self.assertNotIn("battle_results", gameplay_ladder.assess([log]), "not a front_end run")
+        for body, why in (
+                (fought + over + shown + cont + quit_, "no front end before the battle"),
+                (front + over + shown + cont + quit_, "no conflict phase"),
+                (front + fought + shown + cont + quit_, "the battle not over"),
+                (front + fought + over + cont + quit_, "no results screen"),
+                (front + fought + over + shown + quit_, "the results screen not left by its Continue"),
+                (front + fought + over + shown + cont, "no front end after it"),
+                (front + fought + shown + over + cont + quit_, "the results screen before the battle's end"),
+                (front + fought + over + cont + shown + quit_, "the Continue before the results screen"),
+                (front + fought + over + shown + quit_ + cont, "the front end's Quit before the Continue"),
+                (front + fought + over + shown + hit(0x110C986C) + quit_, "another loading screen's dismissal (m_fe_sess's build had no 110a4ca6)"),
+                (text + "STOP: guest called TerminateProcess(ffffffff, 1) from 1168d295\n", "a STOP")):
+            log.write_text(body, encoding="utf-8", newline="\n")
+            summary(log, mode="front_end")
+            self.assertNotIn("battle_results", gameplay_ladder.assess([log]), why)
+
     def test_the_first_log_given_that_shows_a_rung(self) -> None:
         a, b = self.log("a.txt", "nothing\n"), self.log("b.txt", QUIT_LOG)
         c = self.log("c.txt", QUIT_LOG + hit(0x1018583F))
@@ -493,6 +521,18 @@ class CommittedRecordTests(unittest.TestCase):
         """Its logs are read again where the run archive of this machine has them (notes name those it has not)."""
         rec = json.loads(gameplay_ladder.RECORD.read_text(encoding="utf-8"))
         self.assertEqual(gameplay_ladder.check(rec, run_archive.DEFAULT_ROOT)[0], [])
+
+    @unittest.skipUnless(gameplay_ladder.RECORD.is_file(), "no committed record")
+    def test_the_battle_results_in_the_order_of_their_times(self) -> None:
+        """The battle_results rung's probe lines, in the order its rule asks, have rising first-hit times: the battle's
+        end, the results screen, its Continue and the front end's Quit came in that order in the run."""
+        rung = next(r for r in json.loads(gameplay_ladder.RECORD.read_text(encoding="utf-8"))["rung"] if r["id"] == "battle_results")
+        if rung["status"] != "REACHED":
+            self.skipTest("battle_results not established")
+        times = [float(m.group(1)) for line in rung["evidence"] if (m := re.search(r"guest address [0-9a-f]{8}, first at ([0-9.]+) s", line))]
+        self.assertEqual(len(times), len(rung["rule"]))
+        self.assertEqual(times, sorted(times))
+        self.assertEqual(len(set(times)), len(times))
 
     @unittest.skipUnless(gameplay_ladder.RECORD.is_file(), "no committed record")
     def test_the_readme_row(self) -> None:
