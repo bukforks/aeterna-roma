@@ -162,8 +162,8 @@ static RECT g_client_first; /* the game window's client area at the first Presen
 /* ---- the desktop's display mode ----
  * No run may change it. The guest's calls that could are answered without Windows: a full-screen swap chain, DXGI's
  * SetFullscreenState(TRUE) and ResizeTarget of one that is not windowed (d3d11_bridge.c, above b11_swap_desc_in), and
- * ChangeDisplaySettingsW (its shim). live.exe also declares itself DPI-aware before anything else
- * (SetProcessDPIAware, the declaration the HIGHDPIAWARE compatibility layer makes for a process), so the game sees
+ * ChangeDisplaySettingsW (its shim). live.exe also declares itself DPI-aware before anything else, unless given
+ * --dpi-aware 0 (SetProcessDPIAware, the declaration the HIGHDPIAWARE compatibility layer makes for a process), so the game sees
  * the desktop at its real size on every path: on the 3840x2160 desktop at 150% a path without that layer had a
  * 2560x1440 client area, a path with it 3840x2160. The modes of the displays attached to the desktop are read at the
  * start (display_start) and in the report, which says whether they changed; a change makes the exit status 1. */
@@ -196,10 +196,20 @@ static void display_modes(char *out, size_t cap) {
     }
 }
 
-/* First thing in main, before any window, metric or DXGI call. */
+/* First thing in main, before any window, metric or DXGI call. "--dpi-aware 0" (read here, before main reads its other
+ * options) leaves the declaration out: the original's condition. Rome2.exe declares nothing (it has no manifest, and no
+ * byte of it or of empire.retail.dll names SetProcessDPIAware or dpiAware), and the window of its run_original.py run of
+ * 2026-11-30 has DPI awareness 0 (X:\Sandbox\aeterna-k\records\original_windows.txt), its swap chain 2560x1440
+ * (original.txt) on the 3840x2160 desktop. g_dpi_declared is then -1. */
 static void display_start(void) {
+    int i, aware = 1;
+    for (i = 1; i + 1 < __argc; i += 2) {
+        if (strcmp(__argv[i], "--dpi-aware") == 0) {
+            aware = atoi(__argv[i + 1]);
+        }
+    }
     g_dpi_aware_before = IsProcessDPIAware();
-    g_dpi_declared = SetProcessDPIAware();
+    g_dpi_declared = aware ? SetProcessDPIAware() : -1;
     display_modes(g_display_at_start, sizeof g_display_at_start);
 }
 
@@ -3661,8 +3671,16 @@ SHIM(SetFocus) {
 }
 /* The game's first BringWindowToTop of its window is its own request for the foreground, right after it showed the
  * window (live_input.c, THE WINDOW IN FRONT): when Windows did not give it, the runner asks once with
- * SetForegroundWindow and prints what Windows did. */
+ * SetForegroundWindow and prints what Windows did. "--front 0" leaves that out: the original's condition. Its launcher
+ * could not pass Rome2.exe the right to take the foreground ("AllowSetForegroundWindow: Windows error 5",
+ * X:\Sandbox\aeterna-k\records\runs\20261130_210657\launch.txt), and its record of windows (original_windows.txt) has no
+ * "DIEmWin", the window DirectInput 8 makes on a device's first Acquire that succeeds. The game's devices ask for
+ * DISCL_FOREGROUND (live_input.c), and Acquire of such a device of a window that is not the foreground one is refused
+ * (80070005) and makes no window. "--front 0" does not keep the window behind: Windows may give it the foreground on
+ * the game's own BringWindowToTop, as it did in a watched menu run of 2026-12-01 02:20 ("window: the game's window has
+ * the foreground (the runner did not ask for it: --front 0)", and a DIEmWin in its record of windows). */
 static volatile LONG g_front_asked;
+static int g_front_ask = 1;
 SHIM(BringWindowToTop) {
     HWND hwnd = H32(HWND, a[0]);
     BOOL ok = BringWindowToTop(hwnd);
@@ -3671,8 +3689,14 @@ SHIM(BringWindowToTop) {
     if (hwnd == g_main_hwnd && hwnd != NULL && _InterlockedExchange(&g_front_asked, 1) == 0) {
         inp_front f;
         char text[512];
-        inp_bring_to_front(hwnd, &f);
-        inp_front_text(&f, text, sizeof text);
+        if (g_front_ask) {
+            inp_bring_to_front(hwnd, &f);
+            inp_front_text(&f, text, sizeof text);
+        } else {
+            snprintf(text, sizeof text, "%s (the runner did not ask for it: --front 0)",
+                     GetForegroundWindow() == hwnd ? "the game's window has the foreground"
+                                                   : "the foreground stays with another window");
+        }
         printf("window: %s\n", text);
     }
     wr32(FS_BASE + TEB_LAST_ERROR, err);
@@ -6360,6 +6384,10 @@ int main(int argc, char **argv) {
             g_log_exceptions = atoi(argv[i + 1]);
         } else if (strcmp(argv[i], "--allow-writes") == 0) {
             g_allow_writes = atoi(argv[i + 1]);
+        } else if (strcmp(argv[i], "--dpi-aware") == 0) {
+            /* read by display_start */
+        } else if (strcmp(argv[i], "--front") == 0) {
+            g_front_ask = atoi(argv[i + 1]);
         } else if (strcmp(argv[i], "--profile") == 0) {
             CreateDirectoryA(argv[i + 1], NULL);
             GetFullPathNameA(argv[i + 1], sizeof g_profile, g_profile, NULL);
@@ -6477,7 +6505,8 @@ int main(int argc, char **argv) {
     printf("image %s, %u lifted functions (%u in their atomic form), DLL entry %08x\n", image, g_core->n_fns,
            g_core->n_atomic, g_dll_entry);
     printf("display: %s at the start; DPI-aware: SetProcessDPIAware %s, the process %s DPI-aware before it\n",
-           g_display_at_start, g_dpi_declared ? "succeeded" : "failed", g_dpi_aware_before ? "was already" : "was not");
+           g_display_at_start, g_dpi_declared < 0 ? "not called (--dpi-aware 0)" : g_dpi_declared ? "succeeded" : "failed",
+           g_dpi_aware_before ? "was already" : "was not");
     printf("[thread] host thread %lu is the main thread\n", GetCurrentThreadId());
     if (record[0] != '\0') {
         snprintf(path, sizeof path, "%s.trace", record);

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "port/lifted_live/verify_rungs.schema.json",
   "title": "verify_rungs.json",
-  "description": "The form of port/lifted_live/verify_rungs.json, not yet written by any tool: the comparisons of the rungs checked by records watched from outside (scripts/lift/compare_rungs.py and milestones.d3d_check), each with the SHA-256 of the records it read and the builds those records are of (scripts/lift/provenance.py). The original side can only be the pinned 2023 build; a record of any other, the Steam install among them, is not compared and has no place here.",
+  "description": "The form of port/lifted_live/verify_rungs.json, written by scripts/lift/milestones.py whenever it writes the ladder (milestones.verify_rungs): the comparisons of the rungs checked by records watched from outside (scripts/lift/compare_rungs.py and milestones.d3d_check), each with the SHA-256 of the records it read and the builds those records are of (scripts/lift/provenance.py). The original side can only be the pinned 2023 build; a record of any other, the Steam install among them, is not compared and has no place here.",
   "type": "object",
   "required": ["written", "records", "original", "lifted", "rungs"],
   "additionalProperties": false,
@@ -10,7 +10,8 @@
     "written": {"type": "string", "format": "date-time"},
     "records": {"type": "string", "description": "The folder of the watched records (milestones.py --records)."},
     "original": {
-      "allOf": [{"$ref": "#/$defs/build"}],
+      "description": "null when no provenance in the folder names a process of the original.",
+      "anyOf": [{"type": "null"}, {"$ref": "#/$defs/build"}],
       "properties": {
         "sha256": {"const": "332de1aac9303ce71dbee82fe2f8fcb9d2f82766ebd2e6943db6fe9dac30519d"},
         "timestamp": {"const": 1686169427},
@@ -18,7 +19,7 @@
         "dll_timestamp": {"const": 1686169238}
       }
     },
-    "lifted": {"$ref": "#/$defs/build"},
+    "lifted": {"description": "null when no provenance in the folder names a lifted process.", "anyOf": [{"type": "null"}, {"$ref": "#/$defs/build"}]},
     "rungs": {
       "type": "object",
       "description": "Each rung checked by watched records, by its milestones.py id.",

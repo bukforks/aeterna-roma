@@ -130,6 +130,29 @@ class LadderTests(unittest.TestCase):
             if rule is None:
                 self.assertFalse(r["reached"] or r["compared"], key)
 
+    def test_a_rung_compared_by_records_has_its_evidence(self) -> None:
+        """A rung the committed ladder has compared by watched records has its entry in port/lifted_live/verify_rungs.json."""
+        evidence = json.loads(milestones.VERIFY_RUNGS.read_text(encoding="utf-8")) if milestones.VERIFY_RUNGS.exists() else None
+        self.assertEqual(milestones.missing_evidence(self.ladder, evidence), [])
+
+    def test_the_committed_evidence_has_its_schemas_form(self) -> None:
+        """port/lifted_live/verify_rungs.json, when there is one, has the keys, rung names, hashes and pinned original
+        verify_rungs.schema.json gives."""
+        if not milestones.VERIFY_RUNGS.exists():
+            self.skipTest("no verify_rungs.json")
+        schema = json.loads((milestones.VERIFY_RUNGS.parent / "verify_rungs.schema.json").read_text(encoding="utf-8"))
+        evidence = json.loads(milestones.VERIFY_RUNGS.read_text(encoding="utf-8"))
+        self.assertLessEqual(set(schema["required"]), set(evidence))
+        self.assertLessEqual(set(evidence), set(schema["properties"]))
+        self.assertLessEqual(set(evidence["rungs"]), set(schema["properties"]["rungs"]["propertyNames"]["enum"]))
+        for entry in [*evidence["rungs"].values(), *evidence.get("conditions", {}).values()]:
+            self.assertEqual(set(entry), {"compared", "comparison", "records"})
+            for sha in entry["records"].values():
+                self.assertRegex(sha, "^[0-9a-f]{64}$")
+        if evidence["original"] is not None:
+            for key, rule in schema["properties"]["original"]["properties"].items():
+                self.assertEqual(evidence["original"][key], rule["const"], key)
+
     def test_readme_row(self) -> None:
         found = milestones.ROW.search(milestones.README.read_text(encoding="utf-8"))
         self.assertIsNotNone(found, "README.md has no 'Live x64 run milestones' row")
@@ -517,6 +540,7 @@ class WriteTests(unittest.TestCase):
         self.readme.write_text("| Status | x |\n| Lifted C differential tests | x |\n", encoding="utf-8", newline="\n")
         self.enterContext(mock.patch.object(milestones, "LADDER", self.root / "milestones.json"))
         self.enterContext(mock.patch.object(milestones, "README", self.readme))
+        self.enterContext(mock.patch.object(milestones, "VERIFY_RUNGS", self.root / "verify_rungs.json"))
 
     def log(self, text: str) -> Path:
         path = self.live / "last_run.txt"
@@ -608,6 +632,37 @@ class WriteTests(unittest.TestCase):
         run = json.loads(milestones.LADDER.read_text(encoding="utf-8"))["run"]
         self.assertIsNone(run["command"])
         self.assertEqual({key: run[key] for key in milestones.RUN_CONDITIONS}, dict.fromkeys(milestones.RUN_CONDITIONS))
+
+    def test_the_evidence_of_the_rungs_compared_by_records(self) -> None:
+        """verify_rungs.json, written with the ladder: each rung checked by watched records with the ladder's result and
+        sentence, the SHA-256 of the records read, and the builds the provenances name."""
+        self.log(LOG)
+        (self.live / "live.exe").write_bytes(b"a live.exe")
+        (self.live / "lifted.dll").write_bytes(b"a lifted.dll")
+        for name, lines in (("original", TO_DEVICE), ("lifted", TO_DEVICE), ("original_gfx.log", GFX), ("lifted_gfx.log", GFX)):
+            (self.root / f"{name}.txt").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+        vouched(self.root, self.live)
+        self.assertEqual(self.main()[0], 0)
+        ladder = json.loads(milestones.LADDER.read_text(encoding="utf-8"))
+        evidence = json.loads(milestones.VERIFY_RUNGS.read_text(encoding="utf-8"))
+        rungs = {r["id"]: r for r in ladder["rungs"]}
+        self.assertEqual(set(evidence["rungs"]), set(milestones.RUNG_RECORDS))
+        for key, entry in evidence["rungs"].items():
+            self.assertEqual((entry["compared"], entry["comparison"]), (rungs[key]["compared"], rungs[key]["comparison"]), key)
+        self.assertEqual([key for key, entry in evidence["rungs"].items() if entry["compared"]], ["adapters", "device"])
+        sha = {name: hashlib.sha256((self.root / name).read_bytes()).hexdigest()
+               for name in ("original.txt", "lifted.txt", "original_gfx.log.txt", "lifted_gfx.log.txt")}
+        self.assertEqual(evidence["rungs"]["device"]["records"], sha)
+        self.assertEqual(evidence["rungs"]["menu"]["records"], {"last_run.txt": hashlib.sha256((self.live / "last_run.txt").read_bytes()).hexdigest()})
+        self.assertEqual((evidence["original"]["sha256"], evidence["original"]["dll_sha256"]), (provenance.PINNED_EXE_SHA256, provenance.PINNED_DLL_SHA256))
+        self.assertEqual((evidence["lifted"]["sha256"], evidence["lifted"]["dll_sha256"]),
+                         (provenance.sha256(self.live / "live.exe"), provenance.sha256(self.live / "lifted.dll")))
+        self.assertEqual(evidence["conditions"]["gfx"]["compared"], True)
+        self.assertEqual(milestones.missing_evidence(ladder, evidence), [])
+        self.assertEqual(milestones.missing_evidence(ladder, None), ["adapters", "device"])
+        del evidence["rungs"]["device"]
+        evidence["rungs"]["adapters"]["records"] = {"original.txt": "0" * 64}
+        self.assertEqual(milestones.missing_evidence(ladder, evidence), ["adapters", "device"], "a compared rung without both sides' records")
 
     def test_lost_and_gained(self) -> None:
         def ladder(*states: tuple[bool, bool]) -> dict:

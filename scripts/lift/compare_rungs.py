@@ -26,7 +26,13 @@ Direct3D ones:
           --game-dir, read alike. Later opens of a pack, other files and threads are left out (the record keeps them).
           The records hold no time, so the list is not cut at the game's "Finished VFS load_release" line; 0x11303e70
           opens every pack it is called for, so the first opens of the packs the VFS looks at are all in a record
-          that covers the VFS's start.
+          that covers the VFS's start. A run whose game folder is reached through a junction (a lane's worktree:
+          <checkout>\\Total War Rome II, a junction to the canonical install) has lines a run from the folder itself
+          has not: an open there is two lines, the junction's path and then the target's, and an attribute query
+          (GetFileAttributes) one line, the junction's path, where on a real folder it is none (measured 2026-12-01
+          with a probe of this machine, three times each). The lifted run's first line for data\\boot.pack is such
+          a query, GetFileAttributesA("data\\boot.pack") by 0x100ff880 called at 0x1011ff3c, so the order differs
+          from the original's record, made in X:\\decompilation\\Total War Rome II itself, at that file.
   window  <role>_windows.txt, written by scripts/lift/watch_rungs.py (`watch --windows`): the program's top-level
           windows as the window manager describes them to another program. Compared: each window's first state, in
           the order the windows were first seen: class, class style, style without WS_VISIBLE, extended style, the
@@ -54,6 +60,9 @@ Direct3D ones:
           are the image's format strings filled in: 'device_description = "%s"' at 0x118be5cc (referenced at
           0x1142b184), 'vendor_id = 0x%x' at 0x118be5e8 (0x1142b1d3), 'final_quality = %d' at 0x118be734 (0x1142baa6),
           'sixty_four_bit_OS = %s' at 0x118bea0c (0x114262c6). Compared line for line.
+
+What live.exe answers otherwise than the original's Windows and DLLs did, on purpose, and what each answer does to
+these rungs: docs/live_import_policy.md.
 
 entry_point is not compared here: what can be seen of the original from outside (its file opens, its windows, its
 log, its Direct3D calls) does not tell where DLL init ends and entry_point begins. It is compared from inside, by

@@ -19,10 +19,11 @@ lifting. Each kind is classed by what the two reduced records show, nothing else
 Noise is measured between two runs launched alike. The launch each run_original.py run writes into its provenances
 (provenance.LAUNCH: mode, arguments, switches, replay) is compared first, without the run's stamp: two runs whose
 launches differ (a run to the menu and a replay, say), or a folder whose provenances name different launches, are not
-compared. A folder whose provenances name no launch is compared, and its launch is said to be not recorded.
+compared. A folder whose provenances name no launch is compared, and its launch is said to be not recorded. Two folders whose provenances name the same process (its process
+id, start time and image hash) hold records of one run, not of two, and are not compared.
 
-Exit 0 when every record that both folders hold is the same, 1 otherwise, 2 when a folder holds none or the launches
-differ.
+Exit 0 when every record that both folders hold is the same, 1 otherwise, 2 when a folder holds none, the launches
+differ or the two hold records of one run.
 """
 from __future__ import annotations
 
@@ -70,6 +71,28 @@ def launch_refusal(a: Path, b: Path, role: str) -> str | None:
         return f"not compared: the provenances in {' and in '.join(mixed)} name different launches"
     if la and lb and la != lb:
         return f"not compared: the two runs were launched differently: A {described(la)} | B {described(lb)}"
+    return None
+
+
+def processes(folder: Path, role: str) -> set[tuple]:
+    """(process id, start, image SHA-256) of each process the folder's provenances name."""
+    out = set()
+    for name in sorted(set(provenance.SIDECARS.values())):
+        try:
+            listed = json.loads((folder / f"{role}_{name}.json").read_text(encoding="utf-8")).get("processes") or []
+        except (OSError, ValueError, AttributeError):
+            continue
+        out |= {(p.get("pid"), p.get("started"), (p.get("image") or {}).get("sha256")) for p in listed
+                if isinstance(p, dict) and p.get("pid") is not None}
+    return out
+
+
+def same_run_refusal(a: Path, b: Path, role: str) -> str | None:
+    """Why the two folders are not two runs: their provenances name the same process; None when they do not."""
+    shared = sorted(processes(a, role) & processes(b, role), key=str)
+    if shared:
+        pid, started, _ = shared[0]
+        return f"not compared: {a} and {b} hold records of the same run (pid {pid} started {started})"
     return None
 
 
@@ -175,7 +198,7 @@ def main(argv=None) -> int:
     ap.add_argument("--role", default="original", help="the records' role prefix (original or lifted)")
     ap.add_argument("--json", type=Path, help="also write the result here")
     args = ap.parse_args(argv)
-    refused = launch_refusal(args.a, args.b, args.role)
+    refused = launch_refusal(args.a, args.b, args.role) or same_run_refusal(args.a, args.b, args.role)
     if refused:
         print(refused)
         return 2
