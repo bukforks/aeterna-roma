@@ -118,15 +118,17 @@ def refusals(game: Path, mirror: Path) -> list[str]:
     if not game.is_dir():
         return [f"no game folder {game}"]
     real_mirror = Path(os.path.realpath(mirror))
-    if real_mirror != Path(os.path.abspath(mirror)):
-        out.append(f"{mirror} is reached through a reparse point (it is {real_mirror})")
-    for path in (mirror, *mirror.parents):
+    # Each folder on the way is asked whether it is a reparse point. Comparing realpath's answer with the path as
+    # given is no test: realpath also writes out 8.3 short names (C:\Users\RUNNER~1, a CI runner's temporary folder)
+    # and letter case, so a path with neither junction nor link differed from it.
+    for path in (Path(os.path.abspath(mirror)), *Path(os.path.abspath(mirror)).parents):
         if path.exists() and reparse(path):
             out.append(f"{path} is a reparse point")
-    if real_mirror == game or game in real_mirror.parents or real_mirror in game.parents:
-        out.append(f"the mirror {real_mirror} and the game folder {game} hold one another")
-    if real_mirror.drive.lower() != game.drive.lower():
-        out.append(f"the mirror ({real_mirror.drive}) is not on the game folder's volume ({game.drive}): no hard link can be made")
+    real_game = Path(os.path.realpath(game))  # both written out the same way (8.3 short names, case), or a test misses
+    if real_mirror == real_game or real_game in real_mirror.parents or real_mirror in real_game.parents:
+        out.append(f"the mirror {real_mirror} and the game folder {real_game} hold one another")
+    if real_mirror.drive.lower() != real_game.drive.lower():
+        out.append(f"the mirror ({real_mirror.drive}) is not on the game folder's volume ({real_game.drive}): no hard link can be made")
     return out
 
 
