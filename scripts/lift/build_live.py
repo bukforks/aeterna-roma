@@ -2,7 +2,8 @@
 
     python scripts/lift/build_live.py              lift everything, build lifted.dll and live.exe
     python scripts/lift/build_live.py --exe-only   rebuild live.exe (loader, dispatch loop, import shims)
-    python scripts/lift/build_live.py --run        build, then run once
+    python scripts/lift/build_live.py --run        build, then run once (in a shared live-run slot)
+    python scripts/lift/build_live.py --run --exclusive   the same with the machine to the run alone (a speed figure)
     python scripts/lift/build_live.py --run --run-only   run the live.exe and lifted.dll there are, building nothing
                                                    (gate.py builds before it takes the live-run slot)
     python scripts/lift/build_live.py --run --discover   code the run reaches outside the inventory is added to
@@ -52,8 +53,13 @@ recompile. Before anything is linked, core/functions.tsv must give every invento
 verified ledger (port/lifted/ledger_part*.tsv) has, and no function, inventory or extra, may have untranslated
 instructions (--allow-untranslated lets those through); --check-core shows that comparison without building. A core
 object is recompiled when its source, its flags (core/.live_cflags) or a header it includes (core/.live_deps.json,
-live_deps.py) changes. Each run holds the machine's live-run slot (live_lock.py) while it lasts, and a build or run
-holds the lock of this checkout (live_lock.checkout_lock) for all it does: a second one in the same checkout waits.
+live_deps.py) changes. Each run holds a live-run slot (live_lock.py) while it lasts, and a build or run holds the lock
+of this checkout (live_lock.checkout_lock) for all it does: a second one in the same checkout waits. The slot is a
+shared one: an ordinary functional run may share the machine with other ordinary runs (the owner's decision of
+2026-12-01). --exclusive, and --record, take the machine to the run alone (every slot): a run whose times are a speed
+figure, or whose status is recorded. status.json's live_slot says which the run had ("shared" or "exclusive"; a run
+started by a holder, such as gate.py's, has its holder's), and fps_report.py takes a shared run's rates as not valid
+for timing.
 """
 from __future__ import annotations
 
@@ -581,17 +587,18 @@ def dump_threads(pid: int) -> None:
 
 
 def run_live(extra_args, lock_wait: float | None = None, stall: float | None = None, exe: Path | None = None,
-             behind: bool = False) -> tuple[int, str, dict]:
+             exclusive: bool = False, behind: bool = False) -> tuple[int, str, dict]:
     """last_run.txt grows as live.exe prints (run_log.py) and is stdout then stderr once it ends; line_times.tsv
     beside it has each line's time (fps_report.py). live.exe is passed this launcher's right to take the foreground
     window, when it has one (run_log.allow_foreground). stall: no line for that long ends the run (dump_threads).
     Returns the exit code, the output and live.exe's compatibility layer when the run started (read in the slot, just
-    before it) and when it ended: the value can appear while a run goes on. An earlier run's stall_dump.txt is removed
-    only once this run has the slot. exe: a copy of live.exe at another path (--exe), OUT/live.exe by default.
+    before it) and when it ended: the value can appear while a run goes on, with the slot's mode (live_slot). An
+    earlier run's stall_dump.txt is removed only once this run has the slot. exe: a copy of live.exe at another path
+    (--exe), OUT/live.exe by default. exclusive: the machine to this run alone (module text), else a shared slot.
     behind (--behind): the original's foreground condition, run_log.behind, in place of allow_foreground; the returned
     dict then has its line as "foreground"."""
     exe = OUT / "live.exe" if exe is None else Path(exe)
-    with live_lock.acquire("live.exe (build_live.py --run)", timeout=lock_wait):
+    with live_lock.acquire("live.exe (build_live.py --run)", timeout=lock_wait, exclusive=exclusive) as slot:
         layer = run_log.compat_layer(exe)
         (OUT / "stall_dump.txt").unlink(missing_ok=True)
         print(run_log.launcher_line(exe, layer=layer), flush=True)
@@ -618,7 +625,8 @@ def run_live(extra_args, lock_wait: float | None = None, stall: float | None = N
         print(f"launcher: the compatibility layer of {exe} changed during the run: {layer or 'none'} when it started, "
               f"{at_end or 'none'} when it ended (status.json records both)", flush=True)
     return code, out + err, {"compat_layer": layer or "none", "compat_layer_at_end": at_end or "none",
-                             "display_mode_before": before, "display_mode_after": after, **({"foreground": foreground} if behind else {})}
+                             "display_mode_before": before, "display_mode_after": after, "live_slot": slot.mode,
+                             **({"foreground": foreground} if behind else {})}
 
 
 STATUS = LIVE_DIR / "status.json"  # the recorded status (--record); every run's is OUT/status.json
@@ -742,6 +750,9 @@ def main(argv=None) -> int:
     ap.add_argument("--lock-wait", type=float, default=None, metavar="SECONDS",
                     help="wait at most this long for this checkout's lock and for a live-run slot (exit 3 after); "
                          "default: no limit")
+    ap.add_argument("--exclusive", action="store_true",
+                    help="with --run: take every live-run slot, the machine to this run alone (a speed figure; --record "
+                         "does too); default: one shared slot")
     ap.add_argument("--stall", type=float, default=None, metavar="SECONDS",
                     help="with --run: when live.exe prints nothing for this long, dump its guest threads to "
                          "generated/lifted/live/stall_dump.txt and end the run (off by default; long silent load "
@@ -759,8 +770,8 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     if args.exe_only and args.log_at:
         ap.error("--log-at builds probes into lifted.dll; --exe-only does not build it")
-    if (args.record or args.discover or args.run_only) and not args.run:
-        ap.error("--record, --discover and --run-only are about a run: use them with --run")
+    if (args.record or args.discover or args.run_only or args.exclusive) and not args.run:
+        ap.error("--record, --discover, --run-only and --exclusive are about a run: use them with --run")
     if args.exe is not None and not (args.run_only and not args.discover):
         ap.error("--exe runs a copy of the last build as it is: use it with --run --run-only, without --discover")
     args.probes = live_probes.merge(live_probes.load_defaults(), args.log_at)
@@ -802,7 +813,8 @@ def build_and_run(args, argv) -> int:
             args.live_args += ["--survey", str(stack_bytes_table())]
         code, text, found, run, missing, layer = 0, "", [], {}, None, {}
         for _ in range(args.max_rounds if args.run else 0):
-            code, text, layer = run_live(args.live_args, args.lock_wait, args.stall, args.exe, **({"behind": True} if args.behind else {}))
+            code, text, layer = run_live(args.live_args, args.lock_wait, args.stall, args.exe, args.exclusive or args.record,
+                                         **({"behind": True} if args.behind else {}))
             if not args.survey:
                 run = {**run_record(sys.argv[1:] if argv is None else list(argv)), "live_args": list(args.live_args), **layer}
             hit = MISSING_CODE.search(text)

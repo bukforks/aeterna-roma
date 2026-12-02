@@ -18,12 +18,17 @@ Exit 1 when the run is not valid for timing: a Present was answered DXGI_STATUS_
 visible, so the game's frames were not all drawn); a Present was made while the game's window was not the foreground
 one ("frames in the background" line; in a log without it, live.exe's "window:" line saying that the foreground
 stayed with another window, or with none): the rate is then not comparable with a run in front (two menu runs of
-2026-11-30: 30.00 fps with the window behind another program's, 153.91 fps in front); or the log has no "frames
-presented" line (the run did not end with its report).
+2026-11-30: 30.00 fps with the window behind another program's, 153.91 fps in front); the log has no "frames
+presented" line (the run did not end with its report); or its launcher's record beside it, the one whose log_sha256 is
+the log's (build_live.py's status.json, battle_ticks.py run's summary.json), says the run had a shared live-run slot
+(live_slot: other runs may have shared the machine; scripts/lift/live_lock.py). A speed figure comes from a run that
+had the machine to itself: build_live.py --run --exclusive, battle_ticks.py run --exclusive, or a gate run.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import re
 import sys
 from pathlib import Path
@@ -75,8 +80,8 @@ def menu_start(text: str, pts, times: str | None) -> tuple[int | None, str]:
     return int(after.group(2)), "the first [fps] line after it (line_times.tsv)"
 
 
-def report(text: str, times: str | None = None) -> tuple[list[str], int]:
-    """The report's lines and the exit code."""
+def report(text: str, times: str | None = None, live_slot: str | None = None) -> tuple[list[str], int]:
+    """The report's lines and the exit code. live_slot: the run's slot mode, when its launcher recorded it."""
     lines = text.splitlines()
     pts = points(lines)
     out = [f"[fps] lines: {len(pts)}" + (f" (frames {pts[0][1]}-{pts[-1][1]})" if pts else "")]
@@ -126,9 +131,28 @@ def report(text: str, times: str | None = None) -> tuple[list[str], int]:
         out.append(f"NOT VALID FOR TIMING: the game's window did not get the foreground (\"window: {behind.group(1)[:90]}"
                    "...\"), and the log does not count the Presents made in the background")
         return out, 1
+    if live_slot == "shared":
+        out.append("NOT VALID FOR TIMING: the run had a shared live-run slot (its launcher's live_slot), so other runs may "
+                   "have shared the machine: a speed figure needs a run with every slot (--exclusive)")
+        return out, 1
     out.append(f"frames presented: {n}, none answered DXGI_STATUS_OCCLUDED"
-               + (", none made in the background" if background is not None else "") + ": valid for timing")
+               + (", none made in the background" if background is not None else "")
+               + (", the machine to itself (every live-run slot)" if live_slot == "exclusive" else "") + ": valid for timing")
     return out, 0
+
+
+def live_slot_of(log: Path) -> str | None:
+    """The live-run slot mode ("shared" or "exclusive") the launcher's record beside log gives, when that record is
+    log's (its log_sha256); None when none does (a launcher before slot modes, when one run at a time was the rule)."""
+    digest = hashlib.sha256(log.read_bytes()).hexdigest()
+    for name in ("status.json", "summary.json"):
+        try:
+            record = json.loads(log.with_name(name).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(record, dict) and record.get("log_sha256") == digest:
+            return record.get("live_slot")
+    return None
 
 
 def main(argv=None) -> int:
@@ -138,7 +162,8 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     times = args.times or args.log.with_name("line_times.tsv")
     text = args.log.read_text(encoding="utf-8", errors="replace")
-    lines, code = report(text, times.read_text(encoding="utf-8", errors="replace") if times.exists() else None)
+    lines, code = report(text, times.read_text(encoding="utf-8", errors="replace") if times.exists() else None,
+                         live_slot_of(args.log))
     print(f"fps_report: {args.log}")
     print("\n".join(lines))
     return code

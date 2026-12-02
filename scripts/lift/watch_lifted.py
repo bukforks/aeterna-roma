@@ -20,8 +20,9 @@ of 2026-11-30 (X:\Sandbox\aeterna-k\records\runs\20261130_210657\launch.json and
 The command line stays a condition of every lifted run (no -sptest; docs/live_import_policy.md, GetCommandLineA).
 What the run had is written to runs/<stamp>/conditions.json, and the launcher's lines to runs/<stamp>/launcher.txt.
 
-Needs an elevated prompt (watch_game.py's trace sessions). In this order, all inside the checkout's lock and one
-live-run slot (scripts/lift/live_lock.py), so that no other checkout's live.exe can be what the watchers see:
+Needs an elevated prompt (watch_game.py's trace sessions). In this order, all inside the checkout's lock and with the
+machine to itself (scripts/lift/live_lock.py: every live-run slot, exclusive), so that no other checkout's live.exe can
+be what the watchers see and the records compared with the original's are of a run alone on the machine:
 
   1. The original's records. The comparisons read both sides from one folder (compare_rungs.py, milestones.d3d_check,
      provenance.refusal), generated/lifted/d3d_watch/. When it holds no record of the original, the role files of
