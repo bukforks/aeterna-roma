@@ -59,6 +59,9 @@ REPORT_HEAD = "static imports with a shim:   379 of 615\n"
 REPORT_END = "imports called: RegOpenKeyExA=9\n"
 SURVEY_ARGS = ["--stop-after", "107b34ba+60", "--survey", "stack_bytes.tsv"]
 STALLED = "no output and no new tick for 900 s"  # battle_ticks.py's --stall kill
+# A status table in the README's form: the record's row goes under the start-up ladder's.
+README_TABLE = ("| Axis | Current state | What it means |\n| --- | ---: | --- |\n| Live x64 run milestones | 2 / 9 rungs (22.2%) | x |\n"
+                "| Playable/game-equivalent reconstruction | <1% (planning estimate) | y |\n")
 
 
 def hit(addr: int) -> str:
@@ -242,6 +245,9 @@ class RecordTests(unittest.TestCase):
         self.enterContext(unittest.mock.patch.object(gameplay_ladder, "ROOT", self.dir))
         self.record_path = self.dir / "port" / "gameplay_ladder.json"
         self.enterContext(unittest.mock.patch.object(gameplay_ladder, "RECORD", self.record_path))
+        self.readme = self.dir / "README.md"
+        self.readme.write_text(README_TABLE, encoding="utf-8", newline="\n")
+        self.enterContext(unittest.mock.patch.object(gameplay_ladder, "README", self.readme))
 
     def run_log(self, name: str, text: str, **fields) -> Path:
         log = self.dir / "generated" / name / "run.txt"
@@ -311,7 +317,48 @@ class RecordTests(unittest.TestCase):
         with unittest.mock.patch("sys.stdout"):
             self.assertEqual(gameplay_ladder.main([str(log), "--record", "--archive", str(self.archive)]), 0)
             self.assertEqual(gameplay_ladder.main(["--check", "--archive", str(self.archive)]), 0)
-        self.assertEqual(json.loads(self.record_path.read_text(encoding="utf-8"))["reached"], 2)
+        rec = json.loads(self.record_path.read_text(encoding="utf-8"))
+        self.assertEqual(rec["reached"], 2)
+        lines = self.readme.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(lines[3], gameplay_ladder.row(rec), "--record writes the row, under the start-up ladder's")
+        self.assertEqual(len(lines), 5)
+
+    def test_the_readme_row_and_its_check(self) -> None:
+        """--check fails while the README's row is not the record's (none, or another), and --readme writes it once."""
+        self.record_path.parent.mkdir()
+        self.record_path.write_text(json.dumps(self.recorded(self.run_log("a", QUIT_LOG))), encoding="utf-8")
+        rec = json.loads(self.record_path.read_text(encoding="utf-8"))
+        with unittest.mock.patch("sys.stdout") as out:
+            self.assertEqual(gameplay_ladder.main(["--check", "--archive", str(self.archive)]), 1)
+        self.assertIn("README.md has no 'Live gameplay record' row", str(out.mock_calls))
+        with unittest.mock.patch("sys.stdout"):
+            self.assertEqual(gameplay_ladder.main(["--readme"]), 0)
+            self.assertEqual(gameplay_ladder.main(["--readme"]), 0)
+            self.assertEqual(gameplay_ladder.main(["--check", "--archive", str(self.archive)]), 0)
+        text = self.readme.read_text(encoding="utf-8")
+        self.assertEqual(text.count("| Live gameplay record |"), 1)
+        self.assertEqual(text.splitlines()[3], gameplay_ladder.row(rec))
+        self.readme.write_text(text.replace("| 2 / 10 rungs |", "| 3 / 10 rungs |"), encoding="utf-8", newline="\n")
+        with unittest.mock.patch("sys.stdout") as out:
+            self.assertEqual(gameplay_ladder.main(["--check", "--archive", str(self.archive)]), 1)
+        self.assertIn("the 'Live gameplay record' row is not the one", str(out.mock_calls))
+        self.readme.write_text("| Axis | Current state | What it means |\n", encoding="utf-8", newline="\n")
+        with unittest.mock.patch("sys.stdout"):
+            self.assertEqual(gameplay_ladder.main(["--readme"]), 1, "no row and no start-up ladder's row to put it under")
+
+    def test_the_row(self) -> None:
+        """The counts, the reached rungs by the start-up mode of their run, and the rungs not established."""
+        rec = self.recorded(self.run_log("a", QUIT_LOG + hit(0x1018583F)),
+                            self.run_log("c", hit(0x106BC09B) + hit(0x106C3A92), mode="campaign"))
+        text = gameplay_ladder.row(rec)
+        self.assertTrue(text.startswith(f"| Live gameplay record | 4 / {len(gameplay_ladder.RUNGS)} rungs | "), text)
+        self.assertIn("Reached, by the start-up mode of the run that shows it: `front_end`: menu, the game's own quit, "
+                      "battle conflict; `campaign`: campaign world (2 run logs). ", text)
+        self.assertIn("Not established: the front end's Quit, battle over, BattleCompleted, campaign turn end, save, load. ", text)
+        self.assertNotIn("%", text.split(" | ")[1], "nothing is compared: no percentage")
+        self.assertTrue(gameplay_ladder.row(gameplay_ladder.record({}, None)).startswith(
+            f"| Live gameplay record | 0 / {len(gameplay_ladder.RUNGS)} rungs | "))
+        self.assertIn("Reached: none. ", gameplay_ladder.row(gameplay_ladder.record({}, None)))
 
     def test_only_the_rungs_named(self) -> None:
         """--only: a campaign start-up run's TIME TO FIRST FRAME (no front end) does not replace the menu rung's log."""
@@ -356,6 +403,12 @@ class CommittedRecordTests(unittest.TestCase):
         """Its logs are read again where the run archive of this machine has them (notes name those it has not)."""
         rec = json.loads(gameplay_ladder.RECORD.read_text(encoding="utf-8"))
         self.assertEqual(gameplay_ladder.check(rec, run_archive.DEFAULT_ROOT)[0], [])
+
+    @unittest.skipUnless(gameplay_ladder.RECORD.is_file(), "no committed record")
+    def test_the_readme_row(self) -> None:
+        """The README's 'Live gameplay record' row is the one the committed record gives (gameplay_ladder.py --readme)."""
+        rec = json.loads(gameplay_ladder.RECORD.read_text(encoding="utf-8"))
+        self.assertIsNone(gameplay_ladder.readme_problem(rec, gameplay_ladder.README.read_text(encoding="utf-8")))
 
 
 if __name__ == "__main__":

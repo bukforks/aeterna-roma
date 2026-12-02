@@ -8,6 +8,8 @@ Inputs (all tracked in Git, so the page needs no private exports):
 - port/recovered_types/contracts.json: current pinned counts, plus its Git
   history for the per-layer growth curve;
 - port/lifted/: the lifted tier's manifest and ledger (docs/lifted_tier.md);
+- port/lifted_live/gameplay_ladder.json: the live gameplay record, whose README
+  row ("Live gameplay record") scripts/lift/gameplay_ladder.py writes;
 - docs/x64_next_milestone_candidates.md: the next milestone and its status.
 
 Outputs in --out: index.html (copied from site/), status.json, and
@@ -26,6 +28,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 CONTRACTS = "port/recovered_types/contracts.json"
 LIFTED = "port/lifted"
+GAMEPLAY = "port/lifted_live/gameplay_ladder.json"
 NEXT_MILESTONE = "docs/x64_next_milestone_candidates.md"
 LAYER_KEY = re.compile(r"rea_layer(\d+)_evidence$")
 COUNTED = ("functions", "globals", "vtables", "instruction_witnesses")
@@ -148,6 +151,17 @@ def lifted_counts() -> dict:
     }
 
 
+def gameplay_counts() -> dict:
+    """The live gameplay record: rungs reached of all, and each rung's status. An axis of its own, compared with
+    nothing; never added to another."""
+    record = json.loads((ROOT / GAMEPLAY).read_text(encoding="utf-8"))
+    return {
+        "reached": record["reached"],
+        "rungs": record["rungs"],
+        "rung": [{"id": r["id"], "name": r["name"], "status": r["status"]} for r in record["rung"]],
+    }
+
+
 def contract_history() -> list[dict]:
     by_layer: dict[int, dict] = {}
     log = git("log", "--reverse", "--format=%H%x09%cs%x09%s", "--", CONTRACTS)
@@ -172,6 +186,7 @@ def build_status() -> dict:
         "tracker": tracker,
         "contracts": contract_counts(contracts),
         "lifted": lifted_counts(),
+        "gameplay": gameplay_counts(),
         "vtables_inventoried": num(vtables.group(1)) if vtables else None,
         "history": contract_history(),
         "open_work": parse_open_work(readme),

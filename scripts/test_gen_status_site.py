@@ -91,6 +91,17 @@ class RepositoryTests(unittest.TestCase):
         self.assertEqual(rows["Types pinned with tests"], f"{self.status['contracts']['functions']:,} / {total:,}")
         self.assertEqual(rows["Lifted C matching the original"], f"{lifted['verified']:,} / {total:,}")
 
+    def test_the_gameplay_row_is_the_record(self) -> None:
+        """The README's 'Live gameplay record' row (rungs reached of all, no percentage, so no bar on the card) states
+        port/lifted_live/gameplay_ladder.json's counts."""
+        record = json.loads((g.ROOT / g.GAMEPLAY).read_text(encoding="utf-8"))
+        gameplay = self.status["gameplay"]
+        self.assertEqual((gameplay["reached"], gameplay["rungs"]), (record["reached"], record["rungs"]))
+        self.assertEqual(gameplay["reached"], sum(r["status"] == "REACHED" for r in gameplay["rung"]))
+        row = next(r for r in self.status["tracker"] if r["axis"] == "Live gameplay record")
+        self.assertEqual((row["done"], row["total"], row["pct"]), (record["reached"], record["rungs"], None))
+        self.assertNotIn("Live gameplay record", [label for label, _, _ in g.card_rows(self.status)])
+
     def test_cards_are_well_formed_svg(self) -> None:
         for theme in g.THEMES:
             root = ET.fromstring(g.render_card(self.status, theme))

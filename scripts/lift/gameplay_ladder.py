@@ -2,7 +2,9 @@
 
     python scripts/lift/gameplay_ladder.py <run log> [<run log> ...]            each rung: REACHED in which log, or not
     python scripts/lift/gameplay_ladder.py <run log> [...] --record             and write port/lifted_live/gameplay_ladder.json
-    python scripts/lift/gameplay_ladder.py --check                              the record holds to its rules
+    python scripts/lift/gameplay_ladder.py --check                              the record holds to its rules, and the
+                                                                                README row is the one the record gives
+    python scripts/lift/gameplay_ladder.py --readme                             write the README row from the record
 
 It is a record of its own, beside the start-up ladder (scripts/lift/milestones.py, port/lifted_live/milestones.json),
 which it neither reads nor changes: that ladder ends at the battle's conflict phase and counts rungs compared with the
@@ -41,6 +43,13 @@ satisfy its rule in order (and its run conditions), it names its archive folder,
 commit, and the record holds no absolute path. When a rung's archive folder is on this machine, its log is read
 again: its SHA-256 must be the recorded one and the rung must be REACHED by it with the same evidence; a folder not on
 this machine is named in a note, not as a problem.
+
+The record is one row of the README status table, "Live gameplay record", under the start-up ladder's row: "N / M
+rungs" (rungs reached of all, no percentage: nothing is compared), the reached rungs by the start-up mode of the run
+that shows each, and the rungs not established (row). --record writes the row with the record, --readme writes it
+from the committed record, and --check fails while the README's row is not the one the record gives (as
+milestones.py --check does for its row); scripts/test_gameplay_ladder.py holds the row to the file, and
+scripts/gen_status_site.py reads both.
 """
 from __future__ import annotations
 
@@ -61,6 +70,9 @@ import run_archive  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 RECORD = ROOT / "port" / "lifted_live" / "gameplay_ladder.json"
+README = ROOT / "README.md"
+ROW = re.compile(r"(?m)^\| Live gameplay record \|.*$")
+AFTER = re.compile(r"(?m)^\| Live x64 run milestones \|.*$")  # the row goes under the start-up ladder's (milestones.py)
 RUN_RECORDS = ("status.json", "summary.json")  # build_live.py --run's, battle_ticks.py run's: beside the log
 BUILD_KEYS = ("live_exe_sha256", "lifted_dll_sha256", "source_commit", "source_changed", "mode", "switches")
 ABSOLUTE = re.compile(r"(?<![A-Za-z])[A-Za-z]:[\\/]|\\\\[^\\\s]")  # a drive path or a UNC path in a string
@@ -347,23 +359,81 @@ def ok_condition(condition: str, line: str) -> bool:
     return key == "wrote" and hit is not None and value in PureWindowsPath(hit.group(1)).parts[:-1] and int(hit.group(2)) > 0
 
 
+def row(rec: dict) -> str:
+    """The README status table's row for a record (module text)."""
+    rungs = rec["rung"]
+    reached = [r for r in rungs if r.get("status") == "REACHED"]
+    modes: dict[str, list[str]] = {}
+    for r in reached:
+        mode = (r.get("build") or {}).get("mode")
+        modes.setdefault(f"`{mode}`" if mode else "mode not recorded", []).append(r["name"])
+    logs = len({r.get("archive") for r in reached})
+    by_mode = "; ".join(mode + ": " + ", ".join(names) for mode, names in modes.items())
+    rest = [r["name"] for r in rungs if r.get("status") != "REACHED"]
+    return (
+        f"| Live gameplay record | {len(reached)} / {len(rungs)} rungs | "
+        "What scripted sessions of the lifted x64 build have done in the game, rung by rung: a record of its own beside "
+        "the start-up ladder above, compared with nothing. A rung counts when a run log kept in the run archive satisfies "
+        "its rule and the run record beside the log names the build and its source commit. "
+        + (f"Reached, by the start-up mode of the run that shows it: {by_mode} ({logs} run log{'' if logs == 1 else 's'}). "
+           if reached else "Reached: none. ")
+        + f"Not established: {', '.join(rest) if rest else 'none'}. "
+        "See `port/lifted_live/gameplay_ladder.json` and `scripts/lift/gameplay_ladder.py`. |"
+    )
+
+
+def with_row(text: str, rec: dict) -> str | None:
+    """README text with the record's row in place of the old one, or under the start-up ladder's row when it has none;
+    None when it has neither."""
+    new = row(rec)
+    if ROW.search(text):
+        return ROW.sub(lambda _: new, text, count=1)
+    under = AFTER.search(text)
+    return None if under is None else text[:under.end()] + "\n" + new + text[under.end():]
+
+
+def readme_problem(rec: dict, text: str) -> str | None:
+    """Why the README text's row is not the record's (None when it is)."""
+    found = ROW.search(text)
+    if found is None:
+        return "README.md has no 'Live gameplay record' row (python scripts/lift/gameplay_ladder.py --readme writes it)"
+    if found.group(0) != row(rec):
+        return ("README.md: the 'Live gameplay record' row is not the one port/lifted_live/gameplay_ladder.json gives "
+                "(python scripts/lift/gameplay_ladder.py --readme writes it)")
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("logs", nargs="*", type=Path)
     ap.add_argument("--record", action="store_true", help=f"write {RECORD.relative_to(ROOT)}")
-    ap.add_argument("--check", action="store_true", help="check the committed record against the rules")
+    ap.add_argument("--check", action="store_true",
+                    help="check the committed record against the rules, and the README row against the record")
+    ap.add_argument("--readme", action="store_true", help="write the README row from the committed record")
     ap.add_argument("--archive", type=Path, default=run_archive.DEFAULT_ROOT,
                     help="the run archive: where --record keeps the logs and --check reads them again (default: %(default)s)")
     ap.add_argument("--only", action="append", choices=[r[0] for r in RUNGS], metavar="RUNG",
                     help="--record only this rung from the logs (repeatable); the others stay as the record has them")
     args = ap.parse_args(argv)
     if args.check:
-        problems, notes = check(json.loads(RECORD.read_text(encoding="utf-8")), args.archive)
+        rec = json.loads(RECORD.read_text(encoding="utf-8"))
+        problems, notes = check(rec, args.archive)
+        said = readme_problem(rec, README.read_text(encoding="utf-8"))
+        problems += [said] if said else []
         for line in [f"gameplay_ladder: {p}" for p in problems] + [f"gameplay_ladder: note: {n}" for n in notes]:
             print(line)
         return 1 if problems else 0
+    if args.readme:
+        text = README.read_text(encoding="utf-8")
+        new = with_row(text, json.loads(RECORD.read_text(encoding="utf-8")))
+        if new is None:
+            print("README.md has no 'Live gameplay record' row and no 'Live x64 run milestones' row to put it under")
+            return 1
+        README.write_text(new, encoding="utf-8", newline="\n")
+        print("README.md row " + ("updated" if new != text else "already current"))
+        return 0
     if not args.logs:
-        ap.error("give run logs, or --check")
+        ap.error("give run logs, --check or --readme")
     found = assess(args.logs)
     for rung_id, name, *_ in RUNGS:
         hit = found.get(rung_id)
@@ -377,6 +447,10 @@ def main(argv: list[str] | None = None) -> int:
         if unbuilt:
             print(f"not written: no run record beside {', '.join(unbuilt)} names the build and its source commit")
             return 1
+        text = README.read_text(encoding="utf-8")
+        if not (ROW.search(text) or AFTER.search(text)):
+            print("not written: README.md has no 'Live gameplay record' row and no 'Live x64 run milestones' row to put it under")
+            return 1
         old = json.loads(RECORD.read_text(encoding="utf-8")) if RECORD.is_file() else None
         keep(found, args.archive, sys.argv[1:] if argv is None else list(argv))
         rec = record(found, old)
@@ -385,8 +459,9 @@ def main(argv: list[str] | None = None) -> int:
             print("not written: " + "; ".join(problems))
             return 1
         RECORD.write_text(json.dumps(rec, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
-        print(f"written {RECORD}: {rec['reached']} of {rec['rungs']} rungs reached; logs kept in {args.archive}: "
-              + ", ".join(sorted({h['archive'] for h in found.values()})))
+        README.write_text(with_row(text, rec), encoding="utf-8", newline="\n")
+        print(f"written {RECORD} and its README.md row: {rec['reached']} of {rec['rungs']} rungs reached; logs kept in "
+              f"{args.archive}: " + ", ".join(sorted({h['archive'] for h in found.values()})))
     return 0
 
 

@@ -234,7 +234,7 @@ footer { font-size: 13px; color: var(--muted); display: grid; gap: 4px; }
       return '<article class="card"><h3>' + esc(o.label) + '</h3><p>' + cap(o.html) + '</p></article>';
     }).join('');
 
-    $('foot').innerHTML = '<span>Rebuilt on every push to main from the README status table and open-work list, <code>progress.md</code>, <code>contracts.json</code> and its Git history, the lifted-tier ledger in <code>port/lifted</code>, and <code>docs/x64_next_milestone_candidates.md</code>.</span>' +
+    $('foot').innerHTML = '<span>Rebuilt on every push to main from the README status table and open-work list, <code>progress.md</code>, <code>contracts.json</code> and its Git history, the lifted-tier ledger in <code>port/lifted</code>, the gameplay record in <code>port/lifted_live/gameplay_ladder.json</code>, and <code>docs/x64_next_milestone_candidates.md</code>.</span>' +
       '<span>Latest commit: ' + esc(s.head.subject) + '</span>' +
       (s.repo ? '<span><a href="' + esc(s.repo) + '">Repository</a></span>' : '');
 
