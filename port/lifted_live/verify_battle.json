@@ -1,5 +1,5 @@
 {
-  "written": "2026-12-01T22:12:44",
+  "written": "2026-12-02T04:37:17",
   "tool": "scripts/lift/battle_ticks.py compare --record",
   "sides": {
     "original": {
@@ -86,42 +86,42 @@
       }
     },
     "lifted": {
-      "dir": "X:\\Sandbox\\aeterna-k\\records\\lifted\\pydna_replay_windowed_5d75d25_20261201_2125\\ticks",
+      "dir": "X:\\Sandbox\\aeterna-k\\records\\lifted\\pydna_replay_windowed_5f1e701_20261202_0437\\ticks",
       "ticks": 388,
       "first": 0,
       "last": 387,
       "desync": false,
       "provenance": {
         "role": "lifted",
-        "written": "2026-12-01T21:29:47",
+        "written": "2026-12-02T04:30:38",
         "processes": [
           {
-            "pid": 25000,
+            "pid": 17744,
             "image": {
-              "path": "X:\\Sandbox\\aeterna-p-orig\\generated\\lifted\\live\\live.exe",
-              "sha256": "211a20d2c3e9bc77203097c766c4d63dc0abe4780bde865985a6ef3ee67021f6",
-              "timestamp": 3862138624,
-              "size": 1108992
+              "path": "X:\\Sandbox\\aeterna-p-integ\\generated\\lifted\\live\\live.exe",
+              "sha256": "512af97399b7f7d1e32d929ddf3e52eb735cbfded597d735f2007c4da35c9851",
+              "timestamp": 3720198472,
+              "size": 1114624
             },
             "bits": 64,
             "started": null,
             "layer": "",
             "dll": {
-              "path": "X:\\Sandbox\\aeterna-p-orig\\generated\\lifted\\live\\lifted.dll",
-              "sha256": "7030701042d62b45d0adacdda8fed261e52469482d56120208ce5650883b1aaf",
-              "timestamp": 3502571397,
-              "size": 1296072192
+              "path": "X:\\Sandbox\\aeterna-p-integ\\generated\\lifted\\live\\lifted.dll",
+              "sha256": "5b0a503e3d7beab6802ac487dfde2680b9b922c8b8de3e7fb746f8c17553ffa0",
+              "timestamp": 1843024486,
+              "size": 1299248128
             }
           }
         ],
         "command": [
-          "X:\\Sandbox\\aeterna-p-orig\\generated\\lifted\\live\\live.exe",
+          "X:\\Sandbox\\aeterna-p-integ\\generated\\lifted\\live\\live.exe",
           "--image",
-          "X:\\Sandbox\\aeterna-p-orig\\generated\\lifted\\live\\image.bin",
+          "X:\\Sandbox\\aeterna-p-integ\\generated\\lifted\\live\\image.bin",
           "--game-dir",
-          "X:\\Sandbox\\aeterna-p-orig\\Total War Rome II",
+          "X:\\Sandbox\\aeterna-p-integ\\Total War Rome II",
           "--profile",
-          "X:\\Sandbox\\aeterna-p-orig\\generated\\lifted\\battle_ticks\\cmp_lifted_windowed\\profile",
+          "X:\\Sandbox\\aeterna-p-integ\\generated\\lifted\\battle_ticks\\integ_windowed\\profile",
           "--max-insns",
           "0",
           "--max-frames",
@@ -129,18 +129,20 @@
           "--max-seconds",
           "1500",
           "--stop-file",
-          "X:\\Sandbox\\aeterna-p-orig\\generated\\lifted\\battle_ticks\\cmp_lifted_windowed\\stop.request"
+          "X:\\Sandbox\\aeterna-p-integ\\generated\\lifted\\battle_ticks\\integ_windowed\\stop.request",
+          "--native",
+          "1"
         ],
         "game_arguments": [],
-        "native": false,
+        "native": true,
         "preferences_at_start": "sha256 ff9e95d4cef3c5b50f4297836cdf5919433b19222326ef2c38da7abe87de698a (gfx_fullscreen false)",
         "verdict": "reached tick 387",
-        "foreground": "live.exe's window in the foreground at 0 of 40 looks (every 3 s from the first tick log); behind from 129.2 s",
+        "foreground": "live.exe's window in the foreground at 18 of 25 looks (every 3 s from the first tick log); in front from 108.1 s, behind from 147.5 s, in front from 168.6 s",
         "records_vouched": 388
       },
       "unvouched": null,
       "conditions": {
-        "profile": "X:\\Sandbox\\aeterna-k\\records\\lifted\\pydna_replay_windowed_5d75d25_20261201_2125\\profile\\The Creative Assembly\\Rome2",
+        "profile": "X:\\Sandbox\\aeterna-k\\records\\lifted\\pydna_replay_windowed_5f1e701_20261202_0437\\profile\\The Creative Assembly\\Rome2",
         "replay": "9371485c6b4c1aca53802f814e739f13c2e332f1d2243f141cac8b7670b4eff8",
         "switches": [
           "constant_random_seed true",
