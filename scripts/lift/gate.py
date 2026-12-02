@@ -92,9 +92,10 @@ compare_orig.py then runs the lifted side from a path without one (compare_orig.
 path too makes the result not comparable. build, start-up, entry, first-thread, eh, re-entry and run need the game
 image and the built tier and are skipped, visibly, without them; openssl reads the game's files and is skipped
 under --quick and without them; fast-rt needs neither and is skipped the same way in a checkout that has no such
-header. start-up, entry, first-thread, eh, re-entry and run each hold the machine's
-live-run slot (scripts/lift/live_lock.py) while they last, waiting for it when another run has it. With more than one
-slot (AETERNA_LIVE_SLOTS), two runs of the same checkout still must not overlap: they share its last_run.txt and
+header. start-up, entry, first-thread, eh, re-entry and run each take the machine
+exclusively (scripts/lift/live_lock.py: every live-run slot) while they last, waiting for the slots when another run
+has one: they compare with the original's records and the ladder the run step writes is one, so no other run shares
+the machine with them. Two runs of the same checkout must not overlap either: they share its last_run.txt and
 profile, so the gate holds the lock of its checkout (live_lock.checkout_lock) for all its steps, and a build or run of
 the same checkout started meanwhile waits for it.
 

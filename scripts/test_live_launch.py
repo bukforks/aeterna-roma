@@ -302,6 +302,8 @@ class CompatLayerTest(unittest.TestCase):
 
 
 class FakeSlot:
+    mode = "shared"
+
     def __init__(self, events: list):
         self.events = events
 
@@ -617,6 +619,28 @@ class LockCoverageTest(unittest.TestCase):
                       "battle_ticks.py:run"):
             self.assertIn(known, found)  # the scan sees the launchers there are
 
+    def test_only_the_ordinary_launchers_can_take_a_shared_slot(self):
+        """live_lock.acquire is exclusive unless exclusive= says otherwise: only build_live.py --run, battle_ticks.py
+        run (and session.py run through it) and live_lock.py run pass it, each its --exclusive option's value. The
+        others (gate.py, compare_orig.py, profile_live.py, run_original.py, watch_lifted.py) take the machine."""
+        passing, exclusive_sites = {}, []
+        for path in sorted(LIFT.glob("*.py")):
+            for name, fn in self.units(ast.parse(path.read_text(encoding="utf-8"))):
+                for node in ast.walk(fn):
+                    own = path.name == "live_lock.py" and isinstance(node, ast.Call) and isinstance(node.func, ast.Name) \
+                        and node.func.id == "acquire"  # live_lock.py's run verb calls its own acquire
+                    if own or self.call_of(node, {("live_lock", "acquire")}):
+                        given = [k for k in node.keywords if k.arg == "exclusive"]
+                        if given:
+                            passing[f"{path.name}:{name}"] = ast.unparse(given[0].value)
+                        else:
+                            exclusive_sites.append(f"{path.name}:{name}")
+        self.assertEqual(passing, {"battle_ticks.py:run": "getattr(args, 'exclusive', False)", "build_live.py:run_live": "exclusive",
+                                   "live_lock.py:main": "args.exclusive"})
+        for known in ("gate.py:step_run", "gate.py:step_startup", "gate.py:selftest", "compare_orig.py:main", "profile_live.py:main",
+                      "run_original.py:Launch.go", "watch_lifted.py:watched_run"):
+            self.assertIn(known, exclusive_sites)
+
 
 class StallTest(unittest.TestCase):
     """run_log.run(stall=...): no line for that long calls on_stall once with the pid, ends the run, raises Stalled."""
@@ -751,6 +775,30 @@ class LockWaitOptionTest(unittest.TestCase):
         self.assertEqual(read(out / "stall_dump.txt"), "== dump 1 of 3\n")  # the stalled run's dump outlives a wait
         self.assertEqual(sorted(p.name for p in out.iterdir()), ["stall_dump.txt"])
 
+    def test_build_live_s_slot_mode(self):
+        """build_live.py --run takes a shared slot; --exclusive and --record the machine (every slot)."""
+        try:
+            import build_live
+        except ImportError as error:  # the lifter's packages (capstone) are not installed
+            self.skipTest(f"build_live does not import: {error}")
+        modes = []
+        out = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, out, ignore_errors=True)
+
+        def busy(what, timeout=None, exclusive=True, **kw):
+            modes.append(exclusive)
+            raise TimeoutError("no live-run slot free within 1.0 s")
+
+        with mock.patch.object(build_live, "OUT", out), mock.patch.object(build_live, "build_exe", lambda: None), \
+                mock.patch.object(build_live.live_lock, "acquire", busy), \
+                mock.patch.object(build_live.live_lock, "checkout_lock", lambda what, **kw: mock.MagicMock()), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            for extra in ([], ["--exclusive"], ["--record"]):
+                self.assertEqual(build_live.main(["--exe-only", "--run", "--lock-wait", "1", *extra]), 3)
+            with self.assertRaises(SystemExit):
+                build_live.main(["--exe-only", "--exclusive"])  # not without --run
+        self.assertEqual(modes, [False, True, True])
+
     def test_gate(self):
         import gate
 
@@ -815,7 +863,7 @@ class RunLiveTest(unittest.TestCase):
         self.assertEqual(self.events, ["acquire", "layer of live.exe", "display mode", "start live.exe, earlier stall dump removed",
                                        "layer of live.exe", "display mode", "release"])
         self.assertEqual(layers, {"compat_layer": "none", "compat_layer_at_end": layer, "display_mode_before": DESKTOP,
-                                  "display_mode_after": DESKTOP})
+                                  "display_mode_after": DESKTOP, "live_slot": "shared"})
         self.assertIn(f"launcher: compatibility layer of {self.out / 'live.exe'}: none; ", printed)
         self.assertIn(f"changed during the run: none when it started, {layer} when it ended", printed)
         self.assertIn(f"launcher: display mode before the run: {DESKTOP}\n", printed)
@@ -825,7 +873,7 @@ class RunLiveTest(unittest.TestCase):
         layer = r"HKCU AppCompatFlags\Layers: HIGHDPIAWARE"
         (_, _, layers), printed = self.run_live([layer, layer])
         self.assertEqual(layers, {"compat_layer": layer, "compat_layer_at_end": layer, "display_mode_before": DESKTOP,
-                                  "display_mode_after": DESKTOP})
+                                  "display_mode_after": DESKTOP, "live_slot": "shared"})
         self.assertIn(f"{layer}; ", printed)
         self.assertNotIn("changed during the run", printed)
 
@@ -955,6 +1003,30 @@ class FpsReportTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("none answered DXGI_STATUS_OCCLUDED, none made in the background: valid for timing", "\n".join(lines))
 
+    def test_a_run_with_a_shared_slot_is_not_valid(self):
+        """Other runs may have shared the machine: its launcher's record beside the log says so (live_slot)."""
+        lines, code = self.fps.report(fps_log(), live_slot="shared")
+        self.assertEqual(code, 1)
+        self.assertIn("NOT VALID FOR TIMING: the run had a shared live-run slot", "\n".join(lines))
+        lines, code = self.fps.report(fps_log(), live_slot="exclusive")
+        self.assertEqual(code, 0)
+        self.assertIn("none made in the background, the machine to itself (every live-run slot): valid for timing", lines[-1])
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        log = tmp / "last_run.txt"
+        log.write_text(fps_log(), encoding="utf-8", newline="\n")
+        self.assertIsNone(self.fps.live_slot_of(log))  # no record beside it
+        digest = hashlib.sha256(log.read_bytes()).hexdigest()
+        (tmp / "status.json").write_text(json.dumps({"log_sha256": "0" * 64, "live_slot": "shared"}), encoding="utf-8")
+        self.assertIsNone(self.fps.live_slot_of(log))  # another run's record
+        (tmp / "summary.json").write_text(json.dumps({"log_sha256": digest, "live_slot": "shared"}), encoding="utf-8")
+        self.assertEqual(self.fps.live_slot_of(log), "shared")
+        (tmp / "status.json").write_text(json.dumps({"log_sha256": digest, "live_slot": "exclusive"}), encoding="utf-8")
+        self.assertEqual(self.fps.live_slot_of(log), "exclusive")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.fps.main([str(log)]), 0)
+        self.assertIn("the machine to itself", out.getvalue())
+
     def test_without_the_count_the_window_line_decides(self):
         """A log of a live.exe that does not count the Presents made in the background (before 2026-11-30)."""
         old = "\n".join(line for line in fps_log().splitlines() if not line.startswith("frames in the background:")) + "\n"
@@ -1062,7 +1134,6 @@ class LiveLockTest(unittest.TestCase):
         patcher = mock.patch.dict(os.environ, env)
         patcher.start()
         self.addCleanup(patcher.stop)
-        os.environ.pop(live_lock.SLOTS_ENV, None)
         self.said: list[str] = []
 
     def holder(self, what: str = "test holder") -> Child:
@@ -1096,12 +1167,6 @@ class LiveLockTest(unittest.TestCase):
         self.assertEqual(second.line(), "got 0 own")
         second.proc.wait(30)
         self.assertNotIn("ended without releasing", "".join(second.err))
-
-    def test_more_slots(self):
-        os.environ[live_lock.SLOTS_ENV] = "2"
-        self.holder()
-        with live_lock.acquire("second", timeout=2, say=self.said.append) as slot:
-            self.assertEqual(slot.index, 1)
 
     def test_a_launcher_started_by_the_holder_runs_in_its_slot(self):
         parent = Child(HOLD_THEN_CHILD, NESTED)
@@ -1206,7 +1271,8 @@ class LiveLockTest(unittest.TestCase):
             with self.assertRaises(TimeoutError) as caught:
                 live_lock.acquire("next run", timeout=1, say=self.said.append)
             self.assertIn(f"{runner} pid {stray.pid} runs outside any slot", str(caught.exception))
-            self.assertIn(f"next run holds slot 0 and waits for {runner} pid {stray.pid}", "\n".join(self.said))
+            self.assertIn(f"next run holds every slot (exclusive) and waits for {runner} pid {stray.pid}", "\n".join(self.said))
+            self.assertEqual([live_lock.read_info(k) for k in range(live_lock.MAX_SLOTS)], [None] * live_lock.MAX_SLOTS)
             self.assertIsNone(live_lock.read_info(0))  # it gave the slot back
             self.assertTrue(self.free_for_another_process())
             with live_lock.acquire("forced run", timeout=1, say=self.said.append, ignore_strays=True):
@@ -1265,7 +1331,7 @@ class LiveLockTest(unittest.TestCase):
         record = self.tmp / "waiting" / f"{second.proc.pid}.json"
         self.assertTrue(wait_for(record.exists), "".join(second.err))
         listed = live_lock.status()
-        self.assertIn(f"waiting for a slot: pid {second.proc.pid}, second run, since ", listed)
+        self.assertIn(f"waiting for a slot: pid {second.proc.pid}, second run (exclusive), since ", listed)
         self.assertEqual([i["pid"] for i in live_lock.waiters()], [second.proc.pid])
         with self.assertRaises(TimeoutError):  # a waiter that gives up takes its record with it
             live_lock.acquire("third run", timeout=1, say=self.said.append)
@@ -1282,6 +1348,202 @@ class LiveLockTest(unittest.TestCase):
 
 def _waiting(folder: Path, pid: int) -> Path:
     return folder / "waiting" / f"{pid}.json"
+
+
+HOLD_SHARED = """
+slot = live_lock.acquire(sys.argv[1], exclusive=False)
+print("held", slot.index, flush=True)
+sys.stdin.read()
+"""
+# A holder as the live_lock.py of 3907fb5 and before took a slot: the mutex <name>-0 only (it knew no other slot with
+# AETERNA_LIVE_SLOTS unset) and a record with no mode, left behind when it ends without releasing.
+OLD_HOLD = """
+import json, os
+handle = live_lock._mutex(0)
+live_lock.k32.WaitForSingleObject(handle, 0xFFFFFFFF)
+live_lock._info_path(0).parent.mkdir(parents=True, exist_ok=True)
+live_lock._info_path(0).write_text(json.dumps({"pid": os.getpid(), "what": "old holder", "since": "2026-11-30 00:00:00",
+                                               "checkout": "X", "command": "python.exe old"}) + "\\n", encoding="utf-8")
+print("held", flush=True)
+sys.stdin.read()
+"""
+
+
+class SlotModesTest(unittest.TestCase):
+    """Shared and exclusive takers (the owner's decision of 2026-12-01), on a mutex name and a record folder of the
+    test's own (AETERNA_LIVE_LOCK_NAME, AETERNA_LIVE_LOCK_DIR), the slot count in slots.json in that folder. A taker in
+    this process is never one of a child's ancestors' slots: the children are its children, not its holders."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        env = {live_lock.NAME_ENV: rf"Global\aeterna-live-run-test-{uuid.uuid4().hex}", live_lock.DIR_ENV: str(self.tmp)}
+        patcher = mock.patch.dict(os.environ, env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.said: list[str] = []
+
+    def slots_json(self, text: str) -> None:
+        (self.tmp / live_lock.SLOTS_FILE).write_text(text, encoding="utf-8")
+
+    def child(self, code: str, *args: str, first: str | None = None) -> Child:
+        child = Child(code, *args)
+        self.addCleanup(child.kill)
+        if first is not None:
+            self.assertEqual(child.line(), first, "".join(child.err))
+        return child
+
+    def records(self) -> list:
+        return [live_lock.read_info(k) for k in range(live_lock.MAX_SLOTS)]
+
+    def pids(self) -> list:
+        return [(i or {}).get("pid") for i in self.records()]
+
+    def test_the_slot_count_comes_from_slots_json(self):
+        self.assertEqual(live_lock.slots_decision(), (1, f"no {self.tmp / 'slots.json'}: 1"))
+        with mock.patch.dict(os.environ, {"AETERNA_LIVE_SLOTS": "3"}):
+            self.assertEqual(live_lock.slots(), 1)  # no environment variable sets it
+        for text, n in (('{"slots": 1, "decided": "t"}', 1), ('{"slots": 3, "decided": "t"}', 3), ('{"slots": 2}', 2),
+                        ('\ufeff{"slots": 2}', 2), ("garbage", 1), ("", 1), ('{"slots": 4}', 1), ('{"slots": 0}', 1),
+                        ('{"slots": true}', 1), ('{"slots": "3"}', 1), ('{"slots": 2.0}', 1), ("[3]", 1)):
+            self.slots_json(text)
+            self.assertEqual(live_lock.slots(), n, text)
+        self.slots_json('{"slots": 3, "decided": "the owner, 2026-12-01"}')
+        self.assertTrue(live_lock.status().startswith(f"live-run slots: 3 ({self.tmp / 'slots.json'}, decided: the owner, "
+                                                      "2026-12-01); a shared holder takes one, an exclusive holder all 3\n"))
+        self.slots_json('{"slots": 9}')
+        self.assertIn('gives no "slots" from 1 to 3 ({"slots": 9}): 1', live_lock.status().splitlines()[0])
+
+    def test_shared_takers_share_up_to_n(self):
+        for n in (3, 2, 1):
+            self.slots_json(f'{{"slots": {n}, "decided": "test"}}')
+            holders = [self.child(HOLD_SHARED, f"shared {k}") for k in range(n)]
+            held = [int(h.line().split()[1]) for h in holders]
+            self.assertEqual(sorted(held), list(range(n)), [h.err for h in holders])
+            self.assertEqual(self.pids()[:n], [h.proc.pid for _, h in sorted(zip(held, holders))])
+            self.assertEqual([i["mode"] for i in self.records()[:n]], ["shared"] * n)
+            listed = live_lock.status()
+            for j, (k, h) in enumerate(zip(held, holders)):
+                self.assertIn(f"slot {k}: held by pid {h.proc.pid}, shared {j} (shared), since ", listed)
+            self.said.clear()
+            with self.assertRaises(TimeoutError):
+                live_lock.acquire("one more", timeout=1, say=self.said.append, exclusive=False)
+            self.assertIn(f"one more waits for a live-run slot (shared, {n} on this machine); held by", self.said[0])
+            freed = held[-1]
+            holders[-1].finish()
+            with live_lock.acquire("one more", timeout=10, say=self.said.append, exclusive=False) as slot:
+                self.assertEqual((slot.index, slot.mode, live_lock.read_info(freed)["mode"]), (freed, "shared", "shared"))
+            for h in holders:
+                h.finish()
+            self.assertEqual(self.records(), [None] * live_lock.MAX_SLOTS)
+
+    def test_exclusive_and_shared_wait_for_each_other(self):
+        self.slots_json('{"slots": 3, "decided": "test"}')
+        first = self.child(HOLD_SHARED, "shared A", first="held 0")
+        second = self.child(HOLD_SHARED, "shared B", first="held 1")
+        first.finish()  # slot 0 free, slot 1 held
+        with self.assertRaises(TimeoutError) as caught:
+            live_lock.acquire("measurement", timeout=1.5, say=self.said.append)
+        self.assertIn("for an exclusive holder (slot 1 not free; the 1 slot(s) taken before it are given back)", str(caught.exception))
+        self.assertIn("measurement waits for a live-run slot (exclusive: it takes all 3 in index order, holds 1 and waits for "
+                      "slot 1)", self.said[0])
+        self.assertEqual(self.pids(), [None, second.proc.pid, None])  # slot 0 given back, slot 2 never taken
+        self.assertEqual([k for k in live_lock._OWN if isinstance(k, int)], [])
+        with live_lock.acquire("ordinary run", timeout=2, say=self.said.append, exclusive=False) as slot:
+            self.assertEqual(slot.index, 0)
+        second.finish()
+        holder = self.child(HOLD, "measurement", first="held 0")
+        self.assertEqual(self.pids(), [holder.proc.pid] * 3)
+        self.assertEqual([i["mode"] for i in self.records()], ["exclusive"] * 3)
+        listed = live_lock.status()
+        for k in range(3):
+            self.assertIn(f"slot {k}: held by pid {holder.proc.pid}, measurement (exclusive), since ", listed)
+        with self.assertRaises(TimeoutError):  # shared waits for exclusive
+            live_lock.acquire("ordinary run", timeout=1, say=self.said.append, exclusive=False)
+        with self.assertRaises(TimeoutError):  # and so does exclusive
+            live_lock.acquire("another measurement", timeout=1, say=self.said.append)
+        holder.finish()
+        with live_lock.acquire("measurement", timeout=10, say=self.said.append) as slot:
+            self.assertEqual((slot.indices, slot.mode), ([0, 1, 2], "exclusive"))
+            self.assertEqual(self.pids(), [os.getpid()] * 3)
+        self.assertEqual(self.records(), [None] * 3)
+        self.assertEqual([k for k in live_lock._OWN if isinstance(k, int)], [])
+
+    def test_two_exclusive_takers_go_in_index_order(self):
+        """N=2: an exclusive taker still takes all three slots, one at a time from slot 0, so the second waits for
+        slot 0 holding nothing while the first, with slot 0, waits for slot 1."""
+        self.slots_json('{"slots": 2, "decided": "test"}')
+        first = self.child(HOLD_SHARED, "shared A", first="held 0")
+        second = self.child(HOLD_SHARED, "shared B", first="held 1")
+        first.finish()
+        a = self.child(HOLD, "exclusive A")
+        self.assertTrue(wait_for(lambda: self.pids()[0] == a.proc.pid and _waiting(self.tmp, a.proc.pid).exists()), "".join(a.err))
+        b = self.child(HOLD, "exclusive B")
+        self.assertTrue(wait_for(lambda: _waiting(self.tmp, b.proc.pid).exists()), "".join(b.err))
+        self.assertTrue(wait_for(lambda: any("waits for a live-run slot" in e for e in b.err)), "".join(b.err))
+        self.assertEqual(self.pids(), [a.proc.pid, second.proc.pid, None])  # A has slot 0 and waits for 1; B has none
+        self.assertEqual([i["pid"] for i in live_lock.waiters()], [a.proc.pid, b.proc.pid])
+        self.assertIn(f"waiting for a slot: pid {b.proc.pid}, exclusive B (exclusive), since ", live_lock.status())
+        second.finish()
+        self.assertEqual(a.line(), "held 0", "".join(a.err))
+        self.assertEqual(self.pids(), [a.proc.pid] * 3)
+        self.assertIsNone(b.line(1.0))
+        a.finish()
+        self.assertEqual(b.line(), "held 0", "".join(b.err))
+        self.assertEqual(self.pids(), [b.proc.pid] * 3)
+
+    def test_a_shared_taker_waits_behind_an_earlier_exclusive_waiter(self):
+        """Slots 1 and 2 are free, but an exclusive taker waits for slot 0: a new shared taker waits behind it."""
+        self.slots_json('{"slots": 3, "decided": "test"}')
+        ordinary = self.child(HOLD_SHARED, "ordinary run", first="held 0")
+        measurement = self.child(HOLD, "measurement")
+        record = _waiting(self.tmp, measurement.proc.pid)
+        self.assertTrue(wait_for(record.exists), "".join(measurement.err))
+        with self.assertRaises(TimeoutError) as caught:
+            live_lock.acquire("new run", timeout=1.5, say=self.said.append, exclusive=False)
+        self.assertIn(f"behind an exclusive taker that waits since ", str(caught.exception))
+        self.assertIn(f"(pid {measurement.proc.pid}, measurement (exclusive), since ", self.said[0])
+        self.assertEqual(self.pids(), [ordinary.proc.pid, None, None])  # it took no free slot
+        since = json.loads(record.read_text(encoding="utf-8"))["since_s"]
+        self.assertEqual([i["pid"] for i in live_lock.exclusive_ahead(time.time())], [measurement.proc.pid])
+        self.assertEqual(live_lock.exclusive_ahead(since - 1), [])  # a shared taker that came first is not held back
+        ordinary.finish()
+        self.assertEqual(measurement.line(), "held 0", "".join(measurement.err))
+        measurement.finish()
+        with live_lock.acquire("new run", timeout=10, say=self.said.append, exclusive=False) as slot:
+            self.assertEqual(slot.index, 0)
+
+    def test_an_older_live_lock_s_holder_of_slot_0(self):
+        """It knows slot 0 only: an exclusive taker waits for it, a shared one shares the machine with it."""
+        self.slots_json('{"slots": 3, "decided": "test"}')
+        old = self.child(OLD_HOLD, first="held")
+        with self.assertRaises(TimeoutError):
+            live_lock.acquire("measurement", timeout=1, say=self.said.append)
+        self.assertEqual(self.pids(), [old.proc.pid, None, None])
+        self.assertIn(f"slot 0: held by pid {old.proc.pid}, old holder, since 2026-11-30 00:00:00, checkout X: python.exe old "
+                      "(no mode recorded: an older live_lock.py, which knows slot 0 only)", live_lock.status())
+        with live_lock.acquire("ordinary run", timeout=2, say=self.said.append, exclusive=False) as slot:
+            self.assertEqual(slot.index, 1)  # the documented limit: an old holder shares the machine with shared runs
+        old.kill()
+        self.assertTrue(wait_for(lambda: not alive(old.proc.pid), 10))
+        self.said.clear()
+        with live_lock.acquire("measurement", timeout=10, say=self.said.append) as slot:
+            self.assertEqual(slot.indices, [0, 1, 2])
+        self.assertIn(f"the last holder of slot 0 ended without releasing it (pid {old.proc.pid}, old holder, ", self.said[0])
+
+    def test_nested_takers_run_in_their_holder_s_mode(self):
+        with live_lock.acquire("ordinary run", timeout=2, say=self.said.append, exclusive=False) as outer:
+            inner = live_lock.acquire("inner measurement", timeout=2, say=self.said.append)
+            self.assertEqual((inner.index, inner.mode, inner.nested_in["what"]), (outer.index, "shared", "ordinary run"))
+            self.assertIn("WARNING: inner measurement asks for the machine to itself but runs in slot 0 of its holder, "
+                          "held shared (pid", self.said[-1])
+        self.said.clear()
+        with live_lock.acquire("measurement", timeout=2, say=self.said.append) as outer:
+            inner = live_lock.acquire("inner run", timeout=2, say=self.said.append, exclusive=False)
+            self.assertEqual((inner.index, inner.mode, inner.nested_in["what"]), (0, "exclusive", "measurement"))
+            inner.release()  # nested: gives nothing back
+            self.assertEqual(self.pids(), [os.getpid()] * 3)
+        self.assertEqual(self.said, [])
 
 
 HOLD_CHECKOUT = """
@@ -1578,8 +1840,8 @@ class RunOutputsTest(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
 
-    def fake_run(self, extra_args, lock_wait=None, stall=None, exe=None):
-        self.runs.append(list(extra_args) + ([f"exe {exe}"] if exe is not None else []))
+    def fake_run(self, extra_args, lock_wait=None, stall=None, exe=None, exclusive=False):
+        self.runs.append(list(extra_args) + ([f"exe {exe}"] if exe is not None else []) + (["exclusive"] if exclusive else []))
         (self.out / "last_run.txt").write_text(self.LOG + f"run {len(self.runs)}\n", encoding="utf-8", newline="\n")
         return 3, self.LOG, dict(self.LAYERS)
 
@@ -1660,6 +1922,7 @@ class RunOutputsTest(unittest.TestCase):
         with mock.patch.object(self.build_live, "STATUS", recorded):
             code, printed = self.main("--run", "--record", "--archive", str(self.tmp / "runs"))
         self.assertEqual(code, 3)
+        self.assertEqual(self.runs, [["exclusive"]])  # a recorded run has the machine to itself
         status = json.loads(recorded.read_text(encoding="utf-8"))
         self.assertEqual(status, json.loads((self.out / "status.json").read_text(encoding="utf-8")))
         folder = self.tmp / "runs" / status["archive"]

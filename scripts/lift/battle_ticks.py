@@ -12,7 +12,7 @@ a difference in anything else shows once it moves a squad.
                                          [--set NAME=VALUE ...] [--click F:X,Y] [--input EVENTS] [--screenshots F,F,...]
                                          [--stop-on-line REGEX ...] [--stop-after SPEC[+S]] [--save-replay] [--native [0|1]]
                                          [--native-capture FILE]
-                                         [--max-frames N] [--limit S] [--lock-wait S] [--live-args ARGS] [--report]
+                                         [--max-frames N] [--limit S] [--lock-wait S] [--exclusive] [--live-args ARGS] [--report]
                                          [--exe PATH] [--last-frame] [--survey] [--profile-from LABEL]
     python scripts/lift/battle_ticks.py compare <dir A> <dir B> [--record PATH]
     python scripts/lift/battle_ticks.py phases <dir>
@@ -81,7 +81,10 @@ seconds after a probe built into lifted.dll is first executed or the game first 
 neither output nor a new tick log has come for --stall seconds, every guest thread is dumped (guest_threads.py) and
 the run killed; so is a run that the stop file has not ended in STOP_GRACE seconds, or that outlives --limit by
 KILL_GRACE seconds. The run waits for this checkout's lock and then for a live-run slot (scripts/lift/live_lock.py),
-each at most --lock-wait seconds when given: exit code 3, with nothing run, when one is not free in time.
+each at most --lock-wait seconds when given: exit code 3, with nothing run, when one is not free in time. The slot is a
+shared one (an ordinary run may share the machine with other ordinary runs, the owner's decision of 2026-12-01) unless
+--exclusive takes every slot: a run whose tick or frame rates are a speed figure (bench) has the machine to itself.
+summary.json's live_slot says which the run had.
 Output: generated/lifted/battle_ticks/<label>/ run.txt (run_log.py: as it comes, then stdout and stderr),
 line_times.tsv, summary.json (the verdict, live.exe's exit code, its REACHED, STOP, [exit], [launcher], [module] and
 display mode lines, each probe's first hit and count, the frames presented, the tick logs and their phase timeline, the
@@ -122,6 +125,8 @@ times of line_times.tsv; for a run.txt with times in front, the launcher's start
 last write) when tick 0, the first frame, the conflict phase (the first MANAGER::set_battle_phase
 of 6-A) and the last tick were logged (the tick logs' file times), the conflict phase's ticks a second and its tick
 to tick times, the frames a second over the same span from live.exe's [fps] lines, and whether the window was in front.
+A run whose summary.json says it had a shared live-run slot (live_slot) is NOT VALID FOR TIMING: other runs may have
+shared the machine (exit 1; battle_ticks.py run --exclusive for a speed figure).
 """
 from __future__ import annotations
 
@@ -443,7 +448,8 @@ def run(args: argparse.Namespace) -> int:
     env = None  # this process's environment, unchanged
     print(run_log.launcher_line(exe, env))
     try:
-        slot = live_lock.acquire(f"live.exe (battle_ticks.py run {args.label})", timeout=lock_wait)  # released after the run, or at exit
+        slot = live_lock.acquire(f"live.exe (battle_ticks.py run {args.label})", timeout=lock_wait,
+                                 exclusive=getattr(args, "exclusive", False))  # released after the run, or at exit
     except TimeoutError as error:
         return not_run(args.label, error)
     try:
@@ -469,7 +475,7 @@ def run(args: argparse.Namespace) -> int:
     summary.update(log_sha256=sha256(run_dir / "run.txt"), live_exe_sha256=provenance.sha256(exe),
                    lifted_dll_sha256=provenance.sha256(exe.with_name("lifted.dll")), source_commit=head if own else None,
                    source_changed=changed if own else None, exe=str(exe), started_at=result["started_at"],
-                   foreground=result["foreground"])
+                   foreground=result["foreground"], live_slot=slot.mode)
     if args.profile_from is not None:
         summary["profile_from"] = profile_from(args.profile_from, profile_before, left_out)
     (run_dir / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
@@ -949,6 +955,16 @@ def bench(args: argparse.Namespace) -> int:
     background = next((x for x in lines if "frames in the background:" in x), None)
     print("foreground: " + (found.get("foreground") or "not recorded by the launcher")
           + (f"; live.exe: {background.split(':', 1)[1].strip()}" if background else ""))
+    try:
+        live_slot = json.loads((run_dir / "summary.json").read_text(encoding="utf-8")).get("live_slot")
+    except (OSError, ValueError):
+        live_slot = None  # no summary, or one of a launcher before live-run slot modes (one run at a time)
+    if live_slot == "shared":
+        print("NOT VALID FOR TIMING: the run had a shared live-run slot (summary.json live_slot), so other runs may have "
+              "shared the machine: battle_ticks.py run --exclusive for a speed figure")
+        return 1
+    if live_slot == "exclusive":
+        print("machine: the run had every live-run slot (summary.json live_slot: exclusive)")
     return 0
 
 
@@ -975,6 +991,8 @@ def parser() -> argparse.ArgumentParser:
     r.add_argument("--stop-on-line", action="append", metavar="REGEX", help="stop the run cleanly at a matching output line (repeatable)")
     r.add_argument("--stop-after", metavar="SPEC[+S]", help="live.exe --stop-after: end cleanly S s after a probe's first hit (ADDR) or a game log line (log:TEXT)")
     r.add_argument("--lock-wait", type=float, metavar="S", help="wait at most S s for this checkout's lock and for a live-run slot (exit 3)")
+    r.add_argument("--exclusive", action="store_true", help="take every live-run slot, the machine to this run alone (a speed "
+                                                            "figure); default: one shared slot")
     r.add_argument("--save-replay", action="store_true")
     r.add_argument("--no-force-exit", action="store_true", help="no force_exit_after_battle line: the game shows its results screen after a battle")
     r.add_argument("--native", nargs="?", const="1", default="1", choices=("0", "1"),
