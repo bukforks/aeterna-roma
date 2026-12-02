@@ -138,6 +138,9 @@ class MirrorTests(unittest.TestCase):
         self.assertEqual(game_mirror.refusals(game_mirror.game_folder(self.game), mirror), [])
         code, said = game_mirror.build(self.game, mirror)
         self.assertEqual(code, 0, said)
+        short_game = short / "game"
+        self.assertEqual(game_mirror.build(short_game, short_game / "mirror")[0], 2, "not inside the game folder")
+        self.assertEqual(game_mirror.build(short_game, self.game / "mirror")[0], 2, "not inside it by its long name")
         elsewhere = self.base / "elsewhere"
         elsewhere.mkdir()
         _winapi.CreateJunction(str(elsewhere), str(self.base / "through"))

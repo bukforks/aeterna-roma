@@ -124,10 +124,11 @@ def refusals(game: Path, mirror: Path) -> list[str]:
     for path in (Path(os.path.abspath(mirror)), *Path(os.path.abspath(mirror)).parents):
         if path.exists() and reparse(path):
             out.append(f"{path} is a reparse point")
-    if real_mirror == game or game in real_mirror.parents or real_mirror in game.parents:
-        out.append(f"the mirror {real_mirror} and the game folder {game} hold one another")
-    if real_mirror.drive.lower() != game.drive.lower():
-        out.append(f"the mirror ({real_mirror.drive}) is not on the game folder's volume ({game.drive}): no hard link can be made")
+    real_game = Path(os.path.realpath(game))  # both written out the same way (8.3 short names, case), or a test misses
+    if real_mirror == real_game or real_game in real_mirror.parents or real_mirror in real_game.parents:
+        out.append(f"the mirror {real_mirror} and the game folder {real_game} hold one another")
+    if real_mirror.drive.lower() != real_game.drive.lower():
+        out.append(f"the mirror ({real_mirror.drive}) is not on the game folder's volume ({real_game.drive}): no hard link can be made")
     return out
 
 
