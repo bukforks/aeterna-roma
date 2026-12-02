@@ -256,13 +256,19 @@ layers.
   `entry_point` and its threads, the campaign past Rome's second turn,
   networking; then hot paths moved to native pointer width.
 - **Roadmap after this phase:** in this order.
-  1. **Playable by a person.** Speed: the lifted build's first frame comes
-     after the times "Live execution" gives above (117 to 201 s in the six
-     lifted runs to the front end that the run archive keeps,
-     `scripts/lift/run_archive.py`, from 2026-11-30 and 2026-12-01), the
-     original's after 9 s in its watched run of 2026-11-30; the Pydna
-     replay's ticks 280-387 run at 5.30 a second and its frames 200-350 at
-     10.62 (lane m-perf), and the original's rate on that replay is not
+  1. **Playable by a person.** Speed: the lifted build's "TIME TO FIRST
+     FRAME" line came after 114 to 118 s in the integration's four runs to
+     the menu of 2026-12-01, as "Live execution" says above: 117 and 116 s
+     in the runs of `b93b39a` and `3907fb5` with the ladder's recipe
+     (`milestones.LADDER_RUN_ARGS`), which the run archive
+     (`scripts/lift/run_archive.py`) keeps, and 118 and 114 s in the watched
+     runs of the same two builds.
+     The archive's five earlier runs to the front end took 132 to 201 s:
+     `5387eae` 133 and `54f73b1` 132 (the ladder's recipe), `72d6e1d` 135,
+     `11c8c69` 201 and `716c6b1` 139 (lanes' scripted front-end sessions).
+     The original's came after 9 s in its watched run of 2026-11-30. The
+     Pydna replay's ticks 280-387 run at 5.30 a second and its frames 200-350
+     at 10.62 (lane m-perf), and the original's rate on that replay is not
      measured.
      Hands-on play: every recorded session is scripted input. What the shims
      leave out (`docs/live_import_policy.md`): Bink videos (each Bink import
