@@ -588,6 +588,22 @@ evidence: `port/lifted_live/milestones.json`.
     names every gate step; the native CI jobs take `vcvars64.bat`'s
     environment from a script; capstone (and pefile for the OpenSSL check)
     named as the lifted tier's needs.
+  - The integration: `work/module_map/` regenerated for m-cov's ledger
+    (`c83f95a`). Every build gave `live.exe` and `lifted.dll` new SHA-256s, so
+    the gate, which builds before its run, refused a watched record of the
+    same commit made minutes before; both are now reproducible (`/Brepro`,
+    `live.pdb` removed before the link; `3907fb5`). A watched run to the menu
+    of that build (`watch_lifted.py --menu --dpi-aware 0 --front 0
+    --fresh-profile`, `live.exe` `580797ad...`), then `gate.py --record` at
+    `3907fb5`: all 19 steps passed in 462 s, every rung reached, 5 of 9
+    compared (DLL init, `entry_point`, adapters, device, window; start-up
+    10,922 import calls, `entry_point` 61,263, first thread 61,469, each
+    identical with 0 dwords unexplained). TIME TO FIRST FRAME 116 s, the
+    conflict probe at 281.271 s, 383 frames. The window rung is the same as
+    the original's because Windows kept this run's window behind another, as
+    it did the original's; for the same reason the run's frame rates (menu
+    30.00 a second) are not valid for timing. The display mode was the same
+    before and after.
 - Native migration plan (approved by the owner on 2026-11-25; the plan text is
   kept outside the repository), where each milestone stands:
   - M1, the identity-mapped 4 GiB guest space: done (`1fc6895`). Guest

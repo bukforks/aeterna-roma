@@ -1,12 +1,12 @@
 {
   "run": {
-    "instructions_executed": 266026233731,
+    "instructions_executed": 264875156968,
     "stopped_at": null,
-    "log_sha256": "a854a53d3e964dda89281d2e89ad4a875365610534e694d3dbf302241ad5a489",
-    "archive": "20261201-011138-54f73b1dff",
+    "log_sha256": "5d4e8ea53b47f3f1081383ebda65273f0c6c17a834fb62a8c7a63b9fbad47fb7",
+    "archive": "20261201-182908-3907fb5071",
     "command": "python scripts/lift/build_live.py --run --run-only -- --max-insns 0 --max-seconds 900 --stop-after 1018583f+10 --input \"on:TIME TO FIRST FRAME;250:click:1920,2118@3840x2160;300:click:1920,2118@3840x2160;350:click:1920,2118@3840x2160;400:click:1920,2118@3840x2160;450:click:1920,2118@3840x2160;500:click:1920,2118@3840x2160;550:click:1920,2118@3840x2160;600:click:1920,2118@3840x2160;650:click:1920,2118@3840x2160;700:click:1920,2118@3840x2160;750:click:1920,2118@3840x2160;800:click:1920,2118@3840x2160;850:click:1920,2118@3840x2160;900:click:1920,2118@3840x2160;950:click:1920,2118@3840x2160;1000:click:1920,2118@3840x2160;1050:click:1920,2118@3840x2160;1100:click:1920,2118@3840x2160;1150:click:1920,2118@3840x2160;1200:click:1920,2118@3840x2160;1250:click:1920,2118@3840x2160;1300:click:1920,2118@3840x2160;1350:click:1920,2118@3840x2160;1400:click:1920,2118@3840x2160;1450:click:1920,2118@3840x2160;1500:click:1920,2118@3840x2160\"",
-    "live_exe_sha256": "90c8dfe94dcfba59399bb4ba0f0a822d6f095a6693fff433d5d750f1895d5a47",
-    "lifted_dll_sha256": "db4e309d4c25acbac5cb39a4516c736d04ef31ea1e2e6469102b29b6e4b9b234",
+    "live_exe_sha256": "580797adc10600e366668d05cae3df6608fada31523f97570af995a0c4fb6e64",
+    "lifted_dll_sha256": "7030701042d62b45d0adacdda8fed261e52469482d56120208ce5650883b1aaf",
     "live_args": [
       "--max-insns",
       "0",
@@ -18,8 +18,8 @@
       "on:TIME TO FIRST FRAME;250:click:1920,2118@3840x2160;300:click:1920,2118@3840x2160;350:click:1920,2118@3840x2160;400:click:1920,2118@3840x2160;450:click:1920,2118@3840x2160;500:click:1920,2118@3840x2160;550:click:1920,2118@3840x2160;600:click:1920,2118@3840x2160;650:click:1920,2118@3840x2160;700:click:1920,2118@3840x2160;750:click:1920,2118@3840x2160;800:click:1920,2118@3840x2160;850:click:1920,2118@3840x2160;900:click:1920,2118@3840x2160;950:click:1920,2118@3840x2160;1000:click:1920,2118@3840x2160;1050:click:1920,2118@3840x2160;1100:click:1920,2118@3840x2160;1150:click:1920,2118@3840x2160;1200:click:1920,2118@3840x2160;1250:click:1920,2118@3840x2160;1300:click:1920,2118@3840x2160;1350:click:1920,2118@3840x2160;1400:click:1920,2118@3840x2160;1450:click:1920,2118@3840x2160;1500:click:1920,2118@3840x2160"
     ],
     "client_area": "3840x2160",
-    "compat_layer": "HKCU AppCompatFlags\\Layers: HIGHDPIAWARE",
-    "source_commit": "54f73b1dffb695bd2176bd00acf1712572e0ba51",
+    "compat_layer": "none",
+    "source_commit": "3907fb50712a4cb26c5f42e33b264799d79ca3ed",
     "source_changed": false
   },
   "rungs": [
@@ -31,7 +31,7 @@
       "reached": true,
       "evidence": "REACHED: DLL entry returned 1 for DLL_PROCESS_ATTACH (CRT start-up and static initializers ran)",
       "compared": true,
-      "comparison": "compare_orig.py: 10,916 import calls against the original's 10,916, identical; DLL entry result 1 against 1; 0 of 2,098,567 dwords of the writable sections differ unexplained"
+      "comparison": "compare_orig.py: 10,922 import calls against the original's 10,922, identical; DLL entry result 1 against 1; 0 of 2,098,567 dwords of the writable sections differ unexplained"
     },
     {
       "id": "entry_point",
@@ -41,7 +41,7 @@
       "reached": true,
       "evidence": "launcher: blocks 12240000 (0x14a00000 bytes), 26c40000 (0x392c0000 bytes)",
       "compared": true,
-      "comparison": "compare_orig.py --entry, to 0x100ed3c0 (called from 0x100edf2d) on both sides: 61,257 import calls against the original's 61,257, identical; 0 of 2,098,567 dwords of the writable sections and 0 of 966,656 of the VirtualAlloc regions differ unexplained; files written to the profile folder the same"
+      "comparison": "compare_orig.py --entry, to 0x100ed3c0 (called from 0x100edf2d) on both sides: 61,263 import calls against the original's 61,263, identical; 0 of 2,098,567 dwords of the writable sections and 0 of 966,656 of the VirtualAlloc regions differ unexplained; files written to the profile folder the same"
     },
     {
       "id": "vfs",
@@ -49,9 +49,9 @@
       "means": "the game logs \"Finished VFS load_release\" (its own wording)",
       "rule": "see scripts/lift/milestones.py",
       "reached": true,
-      "evidence": "guest: PRE_DB_APP_INIT: Done Finished VFS load_release (27287ms delta, 27319ms total, 0MB allocated total, 0 bytes delta allocated, total UniStrings:0)",
+      "evidence": "guest: PRE_DB_APP_INIT: Done Finished VFS load_release (25251ms delta, 25327ms total, 0MB allocated total, 0 bytes delta allocated, total UniStrings:0)",
       "compared": false,
-      "comparison": "not compared: no copy of the mods.log.txt of the lifted run (lifted_mods.log.txt); to make one, after a run: python scripts/lift/watch_rungs.py vfs-log --exe live.exe; no record of the files opened by the lifted run (lifted_files.txt); to make one, python scripts/lift/watch_game.py wait --exe live.exe"
+      "comparison": "the game's mods.log.txt: 108 lines of the lifted run against the original's 108, the same; the first opens of the data folder's .pack files: 36 files of the lifted run against the original's 36, the same for 0, then original: data\\blood_rome2.pack | lifted: data\\boot.pack"
     },
     {
       "id": "adapters",
@@ -60,8 +60,8 @@
       "rule": "see scripts/lift/milestones.py",
       "reached": true,
       "evidence": "IDXGIFactory1#12 called 16 times",
-      "compared": false,
-      "comparison": "not compared: no watched record of the lifted run (lifted.txt); to record one: python scripts/lift/watch_game.py"
+      "compared": true,
+      "comparison": "compare_d3d.py on the watched records before the first \"create Device(\" line: 73 lines of the lifted run against the original's 73, every thread's the same; the game's gfx.log.txt: 13 lines of the lifted run against the original's 13, the same"
     },
     {
       "id": "device",
@@ -70,8 +70,8 @@
       "rule": "see scripts/lift/milestones.py",
       "reached": true,
       "evidence": "ID3D11Device#10 called 40 times, ID3D11Device#11 called 328 times, ID3D11Device#12 called 328 times, ID3D11Device#13 called 3 times",
-      "compared": false,
-      "comparison": "not compared: no watched record of the lifted run (lifted.txt); to record one: python scripts/lift/watch_game.py"
+      "compared": true,
+      "comparison": "compare_d3d.py on the watched records through the first \"create Device(\" line: 74 lines of the lifted run against the original's 74, every thread's the same; the game's gfx.log.txt: 13 lines of the lifted run against the original's 13, the same"
     },
     {
       "id": "window",
@@ -80,8 +80,8 @@
       "rule": "see scripts/lift/milestones.py",
       "reached": true,
       "evidence": "CreateWindowExW called 1 times",
-      "compared": false,
-      "comparison": "not compared: no record of the windows of the lifted run (lifted_windows.txt); to record one: python scripts/lift/watch_rungs.py watch --windows"
+      "compared": true,
+      "comparison": "the program's windows as first seen: 1 in the lifted run against the original's 1, the same"
     },
     {
       "id": "present",
@@ -89,9 +89,9 @@
       "means": "the game presents a frame (IDXGISwapChain::Present, slot 8)",
       "rule": "see scripts/lift/milestones.py",
       "reached": true,
-      "evidence": "IDXGISwapChain#8 called 468 times",
+      "evidence": "IDXGISwapChain#8 called 383 times",
       "compared": false,
-      "comparison": "not compared: no watched record of the lifted run (lifted.txt); to record one: python scripts/lift/watch_game.py"
+      "comparison": "compare_d3d.py on the watched records through the first \"IDXGISwapChain::Present(\" line: 260 lines of the lifted run against the original's 267, threads that differ: 1; thread 1 is the same for 75 calls, then original: create Adapter(pIDXGIAdapter=* pIDXGIFactory=* KMTAdapterHandle=h ThunkDLLHandle=* SharedResources=true) | lifted: create Texture2D(pID3D11Resource=* pIDXGISurface=* pID3D11Device=* Dimension=3 Usage=0 Width=2560 Height=1440 Depth=1 MipLevels=1 ArraySize=1 Format=28 SampleCount=1 SampleQuality=0 BindFlags=32 CPUAccessFlags=0 MiscFlags=8 StructureByteStride=0 hKMResource=h hUMResource=* UMResourceMiscFlags=8)"
     },
     {
       "id": "menu",
@@ -99,7 +99,7 @@
       "means": "the front end is up",
       "rule": "see scripts/lift/milestones.py",
       "reached": true,
-      "evidence": "***  TIME TO FIRST FRAME: 132seconds",
+      "evidence": "***  TIME TO FIRST FRAME: 116seconds",
       "compared": false,
       "comparison": "the game's log through the first \"***  TIME TO FIRST FRAME:\" line: 1,403 lines of the lifted run against the original's 1,405, the same for 3 lines, then original: [S_API FAIL] SteamAPI_Init() failed; no appID found. | lifted: PRE_DB_APP_INIT: Done VFS started (#ms delta, #ms total, #MB allocated total, # bytes delta allocated, total UniStrings:#)"
     },
@@ -109,7 +109,7 @@
       "means": "the battle's conflict phase starts: 0x10185780 passes the game's BattleConflictPhaseCommenced event on (the call at 0x1018583f)",
       "rule": "see scripts/lift/milestones.py",
       "reached": true,
-      "evidence": "REACHED: guest address 1018583f, first at 319.983 s, thread 22580",
+      "evidence": "REACHED: guest address 1018583f, first at 281.271 s, thread 20876",
       "compared": false,
       "comparison": "not compared: no record of one replay played by both the original game and the lifted build (port/lifted_live/verify_battle.json: python scripts/lift/battle_ticks.py compare <original ticks> <lifted ticks> --record)"
     }
