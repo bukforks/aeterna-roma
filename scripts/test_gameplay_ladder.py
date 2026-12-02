@@ -338,7 +338,10 @@ class RecordTests(unittest.TestCase):
         text = self.readme.read_text(encoding="utf-8")
         self.assertEqual(text.count("| Live gameplay record |"), 1)
         self.assertEqual(text.splitlines()[3], gameplay_ladder.row(rec))
-        self.readme.write_text(text.replace("| 2 / 10 rungs |", "| 3 / 10 rungs |"), encoding="utf-8", newline="\n")
+        total = len(gameplay_ladder.RUNGS)
+        wrong = text.replace(f"| {rec['reached']} / {total} rungs |", f"| {rec['reached'] + 1} / {total} rungs |")
+        self.assertNotEqual(wrong, text, "the row's count is changed")
+        self.readme.write_text(wrong, encoding="utf-8", newline="\n")
         with unittest.mock.patch("sys.stdout") as out:
             self.assertEqual(gameplay_ladder.main(["--check", "--archive", str(self.archive)]), 1)
         self.assertIn("the 'Live gameplay record' row is not the one", str(out.mock_calls))
@@ -354,7 +357,9 @@ class RecordTests(unittest.TestCase):
         self.assertTrue(text.startswith(f"| Live gameplay record | 4 / {len(gameplay_ladder.RUNGS)} rungs | "), text)
         self.assertIn("Reached, by the start-up mode of the run that shows it: `front_end`: menu, the game's own quit, "
                       "battle conflict; `campaign`: campaign world (2 run logs). ", text)
-        self.assertIn("Not established: the front end's Quit, battle over, BattleCompleted, campaign turn end, save, load. ", text)
+        rest = [name for rung, name, *_ in gameplay_ladder.RUNGS if rung not in {"menu", "quit", "battle", "campaign"}]
+        self.assertEqual(rest[:6], ["the front end's Quit", "battle over", "BattleCompleted", "campaign turn end", "save", "load"])
+        self.assertIn(f"Not established: {', '.join(rest)}. ", text)
         self.assertNotIn("%", text.split(" | ")[1], "nothing is compared: no percentage")
         self.assertTrue(gameplay_ladder.row(gameplay_ladder.record({}, None)).startswith(
             f"| Live gameplay record | 0 / {len(gameplay_ladder.RUNGS)} rungs | "))
