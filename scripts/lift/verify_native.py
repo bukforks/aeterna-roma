@@ -42,7 +42,8 @@ measure  an admitted stand-in's speed effect: builds, then with this checkout's 
          never in an off run, and the window in front at every look of every run or behind at every look of every
          run (rates behind another window are not comparable with rates in front). Writes
          generated/lifted/native_check/measure_<entry>.json, and when the rules hold the entry's block of
-         port/native/measured.json (the others kept); else exit 1 and measured.json untouched. --no-run writes the
+         port/native/measured.json (the others kept), each run's log kept by run_archive.py in
+         %LOCALAPPDATA%\\aeterna\\runs; else exit 1 and measured.json untouched. --no-run writes the
          record from the runs already on disk (labels measure_<entry>_<on|off>_<k>).
 """
 from __future__ import annotations
@@ -829,6 +830,15 @@ def cmd_measure(args) -> int:
     if record["problems"]:
         print(f"measure: {MEASURED.relative_to(ROOT).as_posix()} not written")
         return 1
+    import run_archive  # noqa: PLC0415
+    for row in record["runs"]:  # each run's log kept outside the checkout (run_archive.py), named in the record
+        summary = json.loads((Path(row["run"]) / "summary.json").read_text(encoding="utf-8"))
+        row["kept"] = str(run_archive.keep(
+            Path(row["run"]) / "run.txt", run_archive.DEFAULT_ROOT, ROOT,
+            f"run: {subprocess.list2cmdline(summary.get('command') or [])}\nrecorded by: verify_native.py measure {hexa(entry)} "
+            f"(the {row['side']} run of pair {row['pair']})",
+            {"live.exe": row.get("live_exe_sha256"), "lifted.dll": row.get("lifted_dll_sha256")}))
+        print(f"  {row['side']:3} {row['pair']}: log kept in {row['kept']}")
     measured = json.loads(MEASURED.read_text(encoding="utf-8")) if MEASURED.is_file() else {}
     block = {k: v for k, v in record.items() if k not in ("problems", "written", "tool")}
     block["written"] = record["written"]
