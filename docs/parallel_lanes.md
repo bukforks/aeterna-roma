@@ -1,7 +1,7 @@
 # Parallel lanes
 
 How several engineer agents change, build, run and merge the lifted tier at the same time without
-breaking the one-run rule, the game install, the desktop, the owner's own game, or each other's
+breaking the run-slot rule, the game install, the desktop, the owner's own game, or each other's
 builds and evidence. Paste the steps into an engineer's prompt; they bind it. A lane is a git
 worktree of this repository at `X:\Sandbox\aeterna-<name>` on the branch `lane/<name>`; the
 integrator merges the lanes and is the only one who pushes.
@@ -66,15 +66,23 @@ Every tool named here is in `scripts/lift/`; each one's docstring has the detail
    `ops/*.py`, `port/lifted_runtime/*`, `tests/lift_ref/*`) unless your task is the lifter and you
    re-verify the ledger.
 
-6. **One run on the machine.** At most one `live.exe` or `orig32.exe` runs at a time, from any
-   worktree or session (the owner's rule of 2026-11-28). `python scripts/lift/live_lock.py` shows
-   the slot, who holds it, who waits, and which `live.exe` / `orig32.exe` run. Start runs only
-   through launchers that take the slot: `build_live.py --run`, `gate.py`, `compare_orig.py`
-   (start-up and `--entry`), `profile_live.py`, `battle_ticks.py run`, or
-   `python scripts/lift/live_lock.py run -- <command>`. What a slot holder starts ends with it (a
-   kill-on-close job), and a new holder waits for a `live.exe` or `orig32.exe` no holder started.
-   Never set `AETERNA_LIVE_SLOTS`. Never start `live.exe` by hand. Do not start a run while
-   `Rome2.exe` (the owner's game) runs: the game allows one instance.
+6. **Run slots.** Up to N ordinary functional runs of `live.exe` share the machine, from any
+   worktree or session; speed measurements, records compared with the original, full gate runs and
+   launches of the original have it to themselves (the owner's decision of 2026-12-01; before it,
+   one run at a time). N is the `slots` of `%LOCALAPPDATA%\aeterna\live_lock\slots.json`
+   (`{"slots": N, "decided": "..."}`, N 1 to 3; absent or unreadable: 1); only the orchestrator
+   writes it. Exclusive (every slot) is the mode of `gate.py`, `compare_orig.py`,
+   `profile_live.py`, `run_original.py` and `watch_lifted.py`; `build_live.py --run`,
+   `battle_ticks.py run`, `session.py run` and `python scripts/lift/live_lock.py run -- <command>`
+   take one shared slot unless given `--exclusive` (`build_live.py --record` is exclusive too).
+   Measure only in an exclusive run: `fps_report.py` and `battle_ticks.py bench` call a shared
+   run's rates NOT VALID FOR TIMING. `python scripts/lift/live_lock.py` shows N, the slots, each
+   holder's mode, who waits, and which `live.exe` / `orig32.exe` run. Start runs only through these
+   launchers. What a slot holder starts ends with it (a kill-on-close job), and a new holder waits
+   for a `live.exe` or `orig32.exe` no holder started. A checkout without this `live_lock.py`
+   knows slot 0 only and can share the machine with shared runs: merge it before measuring. Never
+   start `live.exe` by hand. Do not start a run while `Rome2.exe` (the owner's game) runs: the game
+   allows one instance.
 
 7. **The checkout lock.** One checkout's builds and runs share `generated\lifted\live`, so
    `build_live.py`, `gate.py`, `compare_orig.py` and `battle_ticks.py run` hold that checkout's
@@ -159,7 +167,7 @@ Every tool named here is in `scripts/lift/`; each one's docstring has the detail
         python scripts/lift/gate.py --quick
 
     The full `gate.py` builds, compares start-up and entry_point with the original, runs the
-    self-tests and the battle recipe of step 11 under the slot, and fails when a recorded rung is
+    self-tests and the battle recipe of step 11 with the machine to itself, and fails when a recorded rung is
     lost or the display mode changed. The 2026-11-28 protocol gave a baseline for
     `python scripts/run_public_tests.py` with the game image linked (1206 tests, 9 failures and 2
     errors, all in `test_gen_startup_audit`); it was not re-run in this run: report any change.

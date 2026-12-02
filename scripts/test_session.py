@@ -48,6 +48,8 @@ class CommandTests(unittest.TestCase):
         self.assertIn("--no-force-exit", args)
         self.assertNotIn("--mode-arg", args)
         self.assertEqual(session.command("s1", TEST_ROUTE, limit=7)[session.command("s1", TEST_ROUTE, limit=7).index("--limit") + 1], "7")
+        self.assertNotIn("--exclusive", args)  # a shared live-run slot, as battle_ticks.py run's
+        self.assertEqual(session.command("s1", TEST_ROUTE, exclusive=True)[-1], "--exclusive")
 
 
 class CheckTests(unittest.TestCase):
