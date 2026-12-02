@@ -1960,9 +1960,17 @@ static void test_swapchain(void) {
     CHECK_HR(CALL(dev, ID3D11Device, CreateRenderTargetView, back, 0u, G(g_out)));
     rtv = *g_out;
     CALL(ctx, ID3D11DeviceContext, ClearRenderTargetView, rtv, gput((float[4]){0.0f, 1.0f, 0.0f, 1.0f}, 16u));
-    CHECK((int32_t)CALL(swap, IDXGISwapChain, Present, 0u, 0u) >= 0);
-    CHECK_HR(CALL(swap, IDXGISwapChain, GetLastPresentCount, G(got)));
-    CHECK(*got >= 1u);
+    {
+        /* DXGI_STATUS_OCCLUDED is a success code: with the display off, the workstation locked or another program
+         * in front, DXGI presents nothing and the count stays 0, through the bridge or not. */
+        int32_t hr_present = (int32_t)CALL(swap, IDXGISwapChain, Present, 0u, 0u);
+        CHECK(hr_present >= 0);
+        CHECK_HR(CALL(swap, IDXGISwapChain, GetLastPresentCount, G(got)));
+        if (hr_present == DXGI_STATUS_OCCLUDED)
+            printf("note: Present answered DXGI_STATUS_OCCLUDED (the window is not visible); its count is not checked\n");
+        else
+            CHECK(*got >= 1u);
+    }
 
     /* ResizeBuffers needs every reference to the back buffer gone: the bridge holds none of its own. */
     CHECK(RELEASE(rtv) == 0u && RELEASE(back) == 0u);
