@@ -797,6 +797,7 @@ class RunLiveTest(unittest.TestCase):
         def run(command, log, **kw):
             kept = (self.out / "stall_dump.txt").exists()
             self.events.append(f"start {Path(command[0]).name}, earlier stall dump {'kept' if kept else 'removed'}")
+            self.command, self.cov_kept = command, (self.out / "live_cov.txt").exists()
             return 0, "out\n", "err\n"
 
         bl, printed = self.build_live, io.StringIO()
@@ -835,15 +836,25 @@ class RunLiveTest(unittest.TestCase):
         self.assertEqual(self.build_live.run_log.display_mode_change("", DESKTOP, OTHER),
                          f"the launcher read {DESKTOP} before the run and {OTHER} after it")
 
+    def test_the_run_writes_its_coverage_file_in_place_of_an_earlier_one(self):
+        """live.exe --cov-out: what live_verify.py live-gaps reads; an earlier run's file is gone once the slot is held."""
+        (self.out / "live_cov.txt").write_text("an earlier run's coverage\n", encoding="utf-8")
+        self.run_live(["", ""])
+        at = [str(a) for a in self.command].index("--cov-out")
+        self.assertEqual(Path(self.command[at + 1]), self.out / "live_cov.txt")
+        self.assertFalse(self.cov_kept)
+
     def test_no_slot_no_change(self):
         def busy(what, timeout=None, **kw):
             raise TimeoutError("no live-run slot free within 1 s")
 
+        (self.out / "live_cov.txt").write_text("an earlier run's coverage\n", encoding="utf-8")
         with mock.patch.object(self.build_live, "OUT", self.out), mock.patch.object(self.build_live.live_lock, "acquire", busy), \
                 mock.patch.object(self.build_live.run_log, "compat_layer", lambda exe: self.fail("read without a slot")):
             with self.assertRaises(TimeoutError):
                 self.build_live.run_live([], lock_wait=1)
         self.assertEqual(read(self.out / "stall_dump.txt"), "an earlier run's dump\n")
+        self.assertEqual(read(self.out / "live_cov.txt"), "an earlier run's coverage\n")
 
     def test_gate_start_up_does_the_same(self):
         """gate.py's start-up step: the layer it reports and the removal of the last verify_init.json are in its slot."""

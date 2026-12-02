@@ -886,6 +886,33 @@ errors; 50,875 found trials run on the reference, 50,854 matched, 21 excluded
 50,854 of them with overrides. Of the 6,570,415 instructions 6,570,284 are
 statically reachable (outside: 2 padding, 129 without a static path).
 
+Trials from a longer search (2026-12-01). The 1,768 inventory functions a
+battle run executed in part where no matching trial reached
+(`live_verify.py live-gaps`, below) were run again with
+`--search-rounds 64 --search-trials 16384 --search-max 1024
+--explore-seeds 32768 --extra-max 256`, batches of their own: all verified,
+none mismatching (5,102 further seeds and 4,889 directed trials run on the
+reference; 21 excluded, 15 `ref_harness` and 6 `lift_foreign`). Their
+matching trials reached 421,899 of the 651,113 instructions of those
+functions; the ledger's rows had 403,996. More rounds and proposals alone
+changed little: a pilot on the 24 largest gaps with only the first two
+options reached 22,837 instructions against the ledger's 22,466; raising the
+reference caps gave 23,362, and 32,768 explored seeds 24,225. The search
+of a function ends when a round reaches nothing new or the planner proposes
+nothing, here after at most 1,487 proposals, far from 16,384.
+`scripts/lift/merge_trials.py` appends the trials such a run used to the
+trials files (6,495 trials of 1,102 functions, and 66 of 2 functions from the
+pilot), skipping any function that run did not verify, and the ledger is then
+made as always: `driver.py run --all --replay` with the default parameters,
+which the manifest's `trial_parameters` state, and `driver.py ledger`. The
+result: 5,605,036 of 6,570,415 instructions (85.3%) reached, 67,215 functions
+in full, 0 mismatching; 117,773 trials of 36,031 functions, 50,897 with
+overrides. Five functions reach less than before (10107ca0 371 to 306,
+1011c450 313 to 169, 1012b9e0 222 to 123, 10bb6a60 230 to 105, 116cef80 276
+to 269): the old rows were in step mode, because fewer than 8 first trials
+finished within the reference's 50 ms; in this replay 8 or 9 did, so no
+step-mode round ran. Replaying them again with 8 and 4 workers gave the same.
+
 ### Static reachability
 
 `insn_total` counts every instruction of the body ranges, including padding
@@ -974,8 +1001,8 @@ than that into `lifted.dll`:
 
 | Code | Functions | What differs from the verified C |
 | --- | ---: | --- |
-| inventory, cold (`core/batch*.c`) | 80,418 | nothing: the same lifter and flags; `live_rt.c` replaces `lift_leave`, `lift_stub_insn` and the page-validity rule of `lift_rt.c` |
-| inventory with atomic forms (`core/atomic.tsv`), cold | 464 | lifted again under `live_ops.atomic()`: LOCK-prefixed instructions and XCHG with memory call `live_lock_*`, VEX and x87-environment instructions `live_v*`/`live_x87_*` (all in `live_rt.c`), and calls to the four `live_ops.INLINE_LEAFS` are replaced by C |
+| inventory, cold (`core/batch*.c`) | 80,426 | nothing: the same lifter and flags; `live_rt.c` replaces `lift_leave`, `lift_stub_insn` and the page-validity rules of `lift_rt.c` (`lm_access_fault`, `lm_env_access_fault`) |
+| inventory with atomic forms (`core/atomic.tsv`), cold | 456 | lifted again under `live_ops.atomic()`: LOCK-prefixed instructions and XCHG with memory call `live_lock_*` (in `live_rt.c`), and calls to the four `live_ops.INLINE_LEAFS` are replaced by C. VEX-encoded and x87-environment instructions keep the trial tier's forms (`LM_F_YMM`, `LM_F_X87_ENV`) |
 | hot (`hot_functions.tsv`) | 400 (398 inventory, 17 of them in `atomic.tsv` and 2 the native stand-ins' fallbacks; 2 extra) | lifted under `atomic()` and `fast_sse()` (common SSE forms as `live_sse.h` intrinsics instead of thunks) and compiled `/O2` against `port/lifted_live/fast_inc/lift_rt.h` |
 | extra (`extra_functions.tsv`) | 11,827 | not in the inventory, so not in the ledger; lifted under `atomic()` |
 | native stand-ins (`live_ops.NATIVE`) | 2 | hand-written C, checked by `check_native.py` against the original bytes |
@@ -1074,15 +1101,110 @@ native stand-ins and the battle-load rows of `hot_functions.tsv` run, is not
 in it. The `steps` column of `hot_functions.tsv` comes from a `--profile-top`
 run whose total the file does not keep, so it gives no share.
 
-Not covered by either ledger: the atomic forms themselves (`live_lock_*`,
-`live_v*`, `live_x87_*` in `live_rt.c` and the four `INLINE_LEAFS` snippets of
-`live_ops.py`), `live_rt.c`'s replacements of `lift_leave`, `lift_stub_insn`
-and the page-validity rule, and the runner's dispatch between functions.
+Not covered by either ledger: the atomic forms themselves (`live_lock_*` in
+`live_rt.c` and the four `INLINE_LEAFS` snippets of `live_ops.py`),
+`live_rt.c`'s replacements of `lift_leave`, `lift_stub_insn` and the two
+page-validity rules, and the runner's dispatch between functions.
+`scripts/lift/check_live_rt.py` (gate step live-rt) holds all but the dispatch
+to what they stand in for, outside the ledgers: `live_lock_*` against the
+host's LOCK instructions, `lift_leave`, `lift_stub_insn`, `live_access_fault`
+and `live_env_access_fault`, and each `INLINE_LEAFS` snippet against its lifted
+callee (not under `--quick`); mutants of `live_rt.c` must each be caught. The
+dispatch stays uncovered.
+
+Until 2026-12-01 the live build had forms of its own for the VEX-encoded
+instructions (`live_v*`, AVX2 intrinsics on a YMM image) and for FNSTENV and
+FLDENV (`live_x87_*`) in 8 inventory functions; they are gone, and those
+functions run the C the ledger verified. Two things the trial form needed in
+the live build: `lift_mptr_env` checks an environment image with
+`lm_env_access_fault`, whose page rule is the trial model's (image, arena
+`0x20000000`-`0x60000000`, TEB page), so the live build replaces it as it does
+`lm_access_fault` (`live_env_access_fault`: the runner's pages, the image's
+last byte checked first). Without that, the first menu run stopped at the
+FNSTENV at `0x116b89e7` with its image on the stack at `0x6fffc854`.
+
+`lift_leave` goes back to the dispatch loop through `live_jump`, a thunk that
+loads the registers the jump buffer holds and jumps, where the CRT's `longjmp`
+also reloads the MXCSR and the x87 control word setjmp saved and runs FNCLEX.
+The x87 status word (exception flags, condition codes, TOP) now stays the
+guest's across a transfer, as on the processor. The guest reads it there: the
+C runtime's math exits jump from the acos, asin and log10 cores (`0x116a0c88`,
+`0x116a0d98`, `0x116b8348`) to `0x116b327b`, which, when the saved control word
+is not `0x27f` and masks the precision exception, reads FNSTSW at `0x116b328c`
+and calls `0x116b3187` with EAX 8 when the precision flag is set
+(`0x116b3294`). In the battle run of 2026-12-01 (built with `longjmp`)
+`0x116b3285` and `0x116b328c` ran and `0x116b3294` never did; in a menu run
+with `live_jump` (180 frames) all three ran 128 times. What the original does
+there is not measured. `check_live_rt.py` tests five status words across
+`lift_leave` (an inexact FDIV's precision flag, C0, C3, TOP 7, C0 with TOP 6)
+and the registers where it lands against a jump buffer filled by hand, with
+the CRT's `longjmp` as the control; a `lift_leave` built on `longjmp` fails it.
+
+What a live run executed that no trial reached: `live.exe --cov-out <file>`
+(build_live.py's runs write `generated/lifted/live/live_cov.txt`) writes the
+run's coverage bitmaps in the trial runner's bit order, and
+`live_verify.py live-gaps` holds them against the bitmaps of the ledgers'
+winning trials (replayed: `driver.py run --list ... --replay`,
+`live_verify.py extra --replay --list ...`, `live_verify.py hot`) by module and
+cause, into `generated/lifted/live_gaps.{tsv,json}`.
+
+The battle run of 2026-12-01 (`--stop-after 1018583f+10`) executed 1,500,698
+distinct instructions in 28,269 functions. Against the ledgers of that day,
+142,794 of them (9.5%, in 1,787 functions) were reached by no matching trial,
+725 ran in a live-only form. With the trials of the longer search (see
+"Directed search"), the VEX and x87-environment instructions in the ledger's
+form (above) and the hot functions checked again on the new trials (68,866 of their 85,224 instructions reached, 65,927 before):
+124,708 (8.3%, in 1,559 functions), no function more than before, and 711
+live-only. Of what is left, 43.9% lies behind a fault on a null or small
+pointer (30.1% such a pointer from a stack local), 23.4% behind a conditional
+branch and 18.7% behind a loop.
 
     python scripts/lift/live_verify.py extra && python scripts/lift/live_verify.py hot
     python scripts/lift/live_verify.py ledger
     python scripts/lift/live_verify.py coverage
     python scripts/lift/live_verify.py coverage --samples generated/lifted/live_profile/samples.tsv --write-profile --note "run: ..."
+
+#### What a live-state capture would need (not built)
+
+A trial's memory is the image, the arena `0x20000000`-`0x60000000` (the seed's
+fill and `m` overrides; the stack below `0x5ff00000`) and the TEB page; any
+other address faults on both sides (`lm_valid_page`). A live run's data is
+mostly elsewhere: the process heap at `0x60000000`-`0x6f000000`
+(`live_main.c`, `HEAP_LO`/`HEAP_HI`), the main thread's stack below
+`0x70000000`, the TEB, PEB and TLS array at `0x7fff0000`-`0x7fff4fff`, and
+VirtualAlloc blocks anywhere in `0x10000`-`0xfffe0000` (the menu run of
+2026-12-01 ended with 29,469 heap blocks, 31.6 MB live, and 1,143 MiB of guest
+memory committed). So a trial cannot start from what the live run had at a
+function's entry, and the directed search reaches only what seed values and
+dword overrides can steer to. Starting trials from captured live state would
+take:
+
+- **The capture**: at an entry the gap list names (a `--log-at` probe), the
+  thread's registers, flags and x87/SSE state, and the guest pages the
+  function then reads. Those pages are known only after a run: a lifted-only
+  pass against the frozen memory gives them (`page_in` already traces each
+  page it materialises).
+- **A model change**: captured pages have to be valid and materialise from the
+  capture rather than the seed's fill. That is a new input kind in
+  `lift_model.h`, `lift_rt.c`, `ref_child.c` and `ref_dbg.c`, all tool
+  sources: a new `LM_MODEL_VERSION`, a new tool hash and a full re-run of the
+  ledger. Moving the captured data into the arena instead would mean rewriting
+  every pointer in it without knowing which dwords are pointers.
+- **The reference side**: the 32-bit child must map the pages at the same
+  addresses. The heap and stack ranges are ordinary 32-bit user addresses; the
+  TEB, PEB and TLS pages at `0x7fff0000` lie in the no-access block below
+  2 GiB that no 32-bit process can map (`HOLE_LO`/`HOLE_HI`), so they would
+  have to come in through the model's own TEB page; blocks above 2 GiB need a
+  large-address-aware child.
+- **Calls**: callees stay stubs. A captured trial follows the live path only
+  until the first call whose result matters; the live results of the callees
+  could become `c` overrides, but what a callee writes to memory has no
+  override kind.
+- **Threads**: a capture is one moment of memory that other guest threads
+  write too (31 worker threads ran and ended in that menu run); a trial is
+  single-threaded.
+- **Storage**: the pages per captured trial, beside `trials_part*.tsv`, and a
+  token that names the capture, since a token is now a seed and overrides.
 
 ### The original's records (the baseline)
 

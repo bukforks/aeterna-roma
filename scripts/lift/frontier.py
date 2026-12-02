@@ -368,7 +368,7 @@ def classify_function(meta, covered: int, excluded: dict[str, int], terminals: d
             put(k, ("detached", "padding", ""))
         else:
             put(k, ("detached", "no static path from the entry", ""))
-    return {"classes": classes, "frontier": frontier_count, "examples": examples}
+    return {"classes": classes, "frontier": frontier_count, "examples": examples, "assigned": assigned}
 
 
 # ---- batch results -----------------------------------------------------------------------
@@ -417,10 +417,11 @@ def probe(directory: Path, wanted: dict[int, list[int]]) -> dict[tuple[int, int]
             for e, seeds in wanted.items() for s in seeds if (e, s, bv.STEP) in lines}
 
 
-def analyse_batch(task) -> dict:
-    directory, entries, do_probe, first_only = task
-    directory = Path(directory)
-    index = function_index()
+def batch_trials(directory: Path, entries, first_only: bool = False) -> dict[int, dict]:
+    """What the trials of one batch directory say about each of entries: the union of the bitmaps of its matching
+    trials ("covered"), the bitmaps of its excluded trials by reason ("excluded"), where its matching trials faulted
+    or raised ({address: [(tkind, a, b)]}, "terminals"), where one hit its step budget ("cut"), and its fast first
+    trials the reference gave up ([(seed, reason)], "given_up"). first_only: the first trials alone."""
     tags = sorted(path.name[4:-4] for path in directory.glob("ref_*.out"))
     data = {tag: read_tag(directory, tag) for tag in tags if tag in FIRST_TAGS or not first_only}
     per_fn: dict[int, dict] = {e: {"covered": 0, "excluded": collections.Counter(), "terminals": {}, "cut": set(),
@@ -445,17 +446,32 @@ def analyse_batch(task) -> dict:
                 fn["excluded"][outcome] |= bitmap
                 if outcome.startswith("ref_") and mode == bv.FAST and len(key) == 3:
                     fn["given_up"].append((seed, outcome))
+    return per_fn
+
+
+def probe_given_up(directory: Path, per_fn: dict[int, dict]) -> int:
+    """Adds what the trials the reference gave up reach on the lifted side alone (probe) to per_fn's "excluded"
+    bitmaps (batch_trials). Inventory functions only: the probe's runner is built from the inventory. Returns the
+    number of trials probed."""
     probed = 0
-    if do_probe:
-        todo = {e: sorted({s for s, _ in fn["given_up"]}) for e, fn in per_fn.items() if fn["given_up"]}
-        if todo:
-            got = probe(directory, todo)
-            for e, fn in per_fn.items():
-                for seed, outcome in fn["given_up"]:
-                    hit = got.get((e, seed))
-                    if hit is not None:
-                        fn["excluded"][outcome] |= hit[0]
-                        probed += 1
+    todo = {e: sorted({s for s, _ in fn["given_up"]}) for e, fn in per_fn.items() if fn["given_up"]}
+    if todo:
+        got = probe(directory, todo)
+        for e, fn in per_fn.items():
+            for seed, outcome in fn["given_up"]:
+                hit = got.get((e, seed))
+                if hit is not None:
+                    fn["excluded"][outcome] |= hit[0]
+                    probed += 1
+    return probed
+
+
+def analyse_batch(task) -> dict:
+    directory, entries, do_probe, first_only = task
+    directory = Path(directory)
+    index = function_index()
+    per_fn = batch_trials(directory, entries, first_only)
+    probed = probe_given_up(directory, per_fn) if do_probe else 0
     out = {"classes": collections.Counter(), "frontier": collections.Counter(), "examples": {}, "functions": 0,
            "uncovered": 0, "probed_trials": probed, "check_failed": []}
     for e in entries:

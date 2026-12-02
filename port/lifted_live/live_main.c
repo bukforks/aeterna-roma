@@ -4408,6 +4408,7 @@ static void load_signatures(const char *path) {
 static uint8_t *g_cov;       /* one byte per instruction of every function, set when executed */
 static uint32_t *g_cov_off;  /* first coverage byte of each function */
 static uint32_t *g_entered;  /* times control entered each function at any address */
+static char g_cov_out[MAX_PATH]; /* --cov-out: report() writes g_cov and g_entered of the functions that ran there */
 static volatile LONG64 *g_fn_steps; /* total steps executed per function when --profile-top > 0 */
 static uint64_t g_cache[1u << 18]; /* address << 32 | function index: one word, so threads see whole entries */
 static void record_end(uint32_t at);
@@ -5519,9 +5520,59 @@ static void report_memory(void) {
     printf("\n");
 }
 
+/* --cov-out: for every function control entered or that has a reached instruction, in table order,
+ *   F <entry> <n_insn> <n_reached> <bitmap hex>
+ *   E <entry> <times entered>
+ * with the bitmap as the trial runner's coverage file writes it (docs/lifted_tier.md): bit k (byte k / 8, bit k % 8) is
+ * the function's k-th instruction in ascending address order, "-" for a function without instructions. cov and entered
+ * are the snapshot report() counted, so the F lines' reached sum to its "distinct instructions reached" and the E lines
+ * with a count other than 0 number its "functions executed". Times entered are not exact: threads add to them
+ * unlocked, and a count wraps at 2^32 (the F line still lists the function). */
+static void cov_write(const uint8_t *cov, const uint32_t *entered, uint32_t fns, uint64_t insns) {
+    FILE *f = fopen(g_cov_out, "wb");
+    uint32_t i, k;
+    if (f == NULL) {
+        printf("coverage file:                cannot write %s\n", g_cov_out);
+        return;
+    }
+    setvbuf(f, NULL, _IOFBF, 1u << 20);
+    fprintf(f, "# live.exe --cov-out; bitmaps as the trial runner's coverage file (docs/lifted_tier.md)\n"
+               "# functions executed %u of %u; distinct instructions reached %llu of %llu\n",
+            fns, g_core->n_fns, (unsigned long long)insns, (unsigned long long)g_cov_off[g_core->n_fns]);
+    for (i = 0u; i < g_core->n_fns; ++i) {
+        const uint8_t *c = cov + g_cov_off[i];
+        uint32_t n = g_cov_off[i + 1u] - g_cov_off[i], reached = 0u;
+        for (k = 0u; k < n; ++k) {
+            reached += c[k];
+        }
+        if (entered[i] == 0u && reached == 0u) {
+            continue;
+        }
+        fprintf(f, "F %08x %u %u ", g_core->fns[i].entry, n, reached);
+        for (k = 0u; k < n; k += 8u) {
+            uint32_t byte = 0u, bit;
+            for (bit = 0u; bit < 8u && k + bit < n; ++bit) {
+                byte |= (uint32_t)(c[k + bit] != 0u) << bit;
+            }
+            fprintf(f, "%02x", byte);
+        }
+        fprintf(f, "%s\nE %08x %u\n", n == 0u ? "-" : "", g_core->fns[i].entry, entered[i]);
+    }
+    if (fclose(f) != 0) {
+        printf("coverage file:                cannot write %s\n", g_cov_out);
+        return;
+    }
+    printf("coverage file:                %s\n", g_cov_out);
+}
+
 static void report(int stopped) {
     uint32_t i, fns = 0u, shimmed = 0u, running = 0u;
     uint64_t insns = 0u, total = g_cov_off[g_core->n_fns], ended_steps, running_steps = 0u, workers_ended;
+    /* With --cov-out the counts and the file come from one copy: guest threads can still be running. */
+    uint8_t *cov_copy = g_cov_out[0] != '\0' ? malloc((size_t)total + 1u) : NULL;
+    uint32_t *entered_copy = cov_copy != NULL ? malloc((size_t)g_core->n_fns * sizeof *entered_copy) : NULL;
+    const uint8_t *cov = g_cov;
+    const uint32_t *entered = g_entered;
     uint64_t main_steps = g_main_ctx != NULL ? g_main_ctx->steps : 0ull, total_steps;
     uint64_t total_transfers = g_thread_transfers + (uint64_t)g_other_transfers;
     AcquireSRWLockShared(&g_workers_lock); /* a worker that ends meanwhile is counted once */
@@ -5532,11 +5583,17 @@ static void report(int stopped) {
     workers_ended = g_workers_ended;
     ReleaseSRWLockShared(&g_workers_lock);
     total_steps = main_steps + ended_steps + running_steps;
+    if (entered_copy != NULL) {
+        memcpy(cov_copy, g_cov, (size_t)total);
+        memcpy(entered_copy, g_entered, (size_t)g_core->n_fns * sizeof *entered_copy);
+        cov = cov_copy;
+        entered = entered_copy;
+    }
     for (i = 0u; i < g_core->n_fns; ++i) {
-        fns += g_entered[i] != 0u;
+        fns += entered[i] != 0u;
     }
     for (i = 0u; i < total; ++i) {
-        insns += g_cov[i];
+        insns += cov[i];
     }
     for (i = 0u; i < g_static_imports; ++i) {
         shimmed += g_imp[i].sh != NULL;
@@ -5583,6 +5640,15 @@ static void report(int stopped) {
     printf("control transfers:            %llu\n", (unsigned long long)total_transfers);
     printf("functions executed:           %u of %u\n", fns, g_core->n_fns);
     printf("distinct instructions reached: %llu of %llu\n", (unsigned long long)insns, (unsigned long long)total);
+    if (g_cov_out[0] != '\0') {
+        if (entered_copy != NULL) {
+            cov_write(cov, entered, fns, insns);
+        } else {
+            printf("coverage file:                not written, out of memory\n");
+        }
+    }
+    free(cov_copy);
+    free(entered_copy);
     printf("static imports with a shim:   %u of %u\n", shimmed, g_static_imports);
     printf("frames presented:             %llu, %llu of them answered DXGI_STATUS_OCCLUDED (the window's content not "
            "visible)\n", (unsigned long long)g_present_count, (unsigned long long)g_present_occluded);
@@ -5758,6 +5824,8 @@ int main(int argc, char **argv) {
             g_log_d3d_fail = atoi(argv[i + 1]);
         } else if (strcmp(argv[i], "--profile-top") == 0) {
             g_profile_top = (uint32_t)strtoul(argv[i + 1], NULL, 0);
+        } else if (strcmp(argv[i], "--cov-out") == 0) {
+            GetFullPathNameA(argv[i + 1], sizeof g_cov_out, g_cov_out, NULL); /* before the game directory is entered */
         } else if (strcmp(argv[i], "--trace") == 0) {
             g_trace = strtoull(argv[i + 1], NULL, 0);
         } else if (strcmp(argv[i], "--survey") == 0) {
@@ -5808,7 +5876,7 @@ int main(int argc, char **argv) {
     }
     if (image == NULL) {
         die("usage: live --image <image.bin> [--game-dir <dir>] [--max-insns <n>] [--max-frames <n>] [--max-seconds <s>]\n"
-            "            [--stop-after SPEC[+S]] [--trace <n>] [--input <events>]\n"
+            "            [--stop-after SPEC[+S]] [--trace <n>] [--input <events>] [--cov-out <file>]\n"
             INP_STOP_USAGE
             INP_USAGE);
     }

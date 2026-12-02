@@ -17,17 +17,20 @@
 /* A guest page is valid when the runner has mapped it (lift_ctx.pt), not
  * when the trial model's fixed image and arena ranges say so. */
 static int live_access_fault(const lm_env *env, uint32_t addr, uint32_t len, uint32_t *fault_addr);
+static int live_env_access_fault(const lm_env *env, uint32_t addr, uint32_t len, uint32_t *fault_addr);
 
 /* lift_rt.c keeps the context its host-fault handler serves in one static, `g_ctx`. Each guest thread has its
  * own context, so here the name stands for a per-thread slot: its declaration in lift_rt.c then declares the
  * accessor below, and every use reads or writes the calling thread's slot. */
 #define g_ctx (*live_ctx_slot())
 #define lm_access_fault live_access_fault
+#define lm_env_access_fault live_env_access_fault
 #define lift_leave lift_leave_trial
 #define lift_stub_insn lift_stub_insn_trial
 #include "../lifted_runtime/lift_rt.c"
 #undef g_ctx
 #undef lm_access_fault
+#undef lm_env_access_fault
 #undef lift_leave
 #undef lift_stub_insn
 
@@ -50,6 +53,18 @@ static int live_access_fault(const lm_env *env, uint32_t addr, uint32_t len, uin
     return 0;
 }
 
+/* lm_env_access_fault's rule for an x87 environment or state image (lift_mptr_env: FNSTENV, FLDENV, FNSAVE,
+ * FRSTOR), the image's last byte checked first, on the runner's pages. */
+static int live_env_access_fault(const lm_env *env, uint32_t addr, uint32_t len, uint32_t *fault_addr) {
+    const lift_ctx *c = (const lift_ctx *)((const char *)env - offsetof(lift_ctx, env));
+    uint32_t last = addr + (len - 1u);
+    if (c->pt[addr >> 12] != NULL && c->pt[last >> 12] == NULL) {
+        *fault_addr = last;
+        return 1;
+    }
+    return live_access_fault(env, addr, len, fault_addr);
+}
+
 #include "live.h"
 
 #include <intrin.h>
@@ -57,14 +72,51 @@ static int live_access_fault(const lm_env *env, uint32_t addr, uint32_t len, uin
 /* fnstcw word ptr [rcx]; ret */
 LIFT_THUNK(live_fnstcw) = {0xd9, 0x39, 0xc3};
 
+/* live_jump(jb, value): setjmp returns value where it saved jb, as longjmp makes it with a zero Frame (no
+ * unwinding), without longjmp's LDMXCSR, FNCLEX and FLDCW: the MXCSR, the x87 control word and the x87 status
+ * word (exception flags, condition codes, TOP) stay the guest's. The CRT's math exits read the precision flag
+ * right after a transfer (fnstsw at 0x116b328c, after the jmp from 0x116a0c88, 0x116a0d98 and 0x116b8348).
+ * The binaries are not /CETCOMPAT: there is no shadow stack to unwind. */
+_Static_assert(offsetof(_JUMP_BUFFER, Rbx) == 0x08 && offsetof(_JUMP_BUFFER, Rsp) == 0x10 &&
+                   offsetof(_JUMP_BUFFER, Rbp) == 0x18 && offsetof(_JUMP_BUFFER, Rsi) == 0x20 &&
+                   offsetof(_JUMP_BUFFER, Rdi) == 0x28 && offsetof(_JUMP_BUFFER, R12) == 0x30 &&
+                   offsetof(_JUMP_BUFFER, R15) == 0x48 && offsetof(_JUMP_BUFFER, Rip) == 0x50 &&
+                   offsetof(_JUMP_BUFFER, Xmm6) == 0x60 && offsetof(_JUMP_BUFFER, Xmm15) == 0xf0,
+               "live_jump reads _JUMP_BUFFER at these offsets");
+LIFT_THUNK(live_jump) = {
+    0x89, 0xd0,                                           /* mov eax, edx */
+    0x48, 0x8b, 0x59, 0x08,                               /* mov rbx, [rcx+08h] */
+    0x48, 0x8b, 0x69, 0x18,                               /* mov rbp, [rcx+18h] */
+    0x48, 0x8b, 0x71, 0x20,                               /* mov rsi, [rcx+20h] */
+    0x48, 0x8b, 0x79, 0x28,                               /* mov rdi, [rcx+28h] */
+    0x4c, 0x8b, 0x61, 0x30,                               /* mov r12, [rcx+30h] */
+    0x4c, 0x8b, 0x69, 0x38,                               /* mov r13, [rcx+38h] */
+    0x4c, 0x8b, 0x71, 0x40,                               /* mov r14, [rcx+40h] */
+    0x4c, 0x8b, 0x79, 0x48,                               /* mov r15, [rcx+48h] */
+    0xf3, 0x0f, 0x6f, 0x71, 0x60,                         /* movdqu xmm6, [rcx+60h] */
+    0xf3, 0x0f, 0x6f, 0x79, 0x70,                         /* movdqu xmm7, [rcx+70h] */
+    0xf3, 0x44, 0x0f, 0x6f, 0x81, 0x80, 0x00, 0x00, 0x00, /* movdqu xmm8, [rcx+80h] */
+    0xf3, 0x44, 0x0f, 0x6f, 0x89, 0x90, 0x00, 0x00, 0x00, /* movdqu xmm9, [rcx+90h] */
+    0xf3, 0x44, 0x0f, 0x6f, 0x91, 0xa0, 0x00, 0x00, 0x00, /* movdqu xmm10, [rcx+0a0h] */
+    0xf3, 0x44, 0x0f, 0x6f, 0x99, 0xb0, 0x00, 0x00, 0x00, /* movdqu xmm11, [rcx+0b0h] */
+    0xf3, 0x44, 0x0f, 0x6f, 0xa1, 0xc0, 0x00, 0x00, 0x00, /* movdqu xmm12, [rcx+0c0h] */
+    0xf3, 0x44, 0x0f, 0x6f, 0xa9, 0xd0, 0x00, 0x00, 0x00, /* movdqu xmm13, [rcx+0d0h] */
+    0xf3, 0x44, 0x0f, 0x6f, 0xb1, 0xe0, 0x00, 0x00, 0x00, /* movdqu xmm14, [rcx+0e0h] */
+    0xf3, 0x44, 0x0f, 0x6f, 0xb9, 0xf0, 0x00, 0x00, 0x00, /* movdqu xmm15, [rcx+0f0h] */
+    0x48, 0x8b, 0x51, 0x50,                               /* mov rdx, [rcx+50h] */
+    0x48, 0x8b, 0x61, 0x10,                               /* mov rsp, [rcx+10h] */
+    0xff, 0xe2,                                           /* jmp rdx */
+};
+typedef void (*live_jump_fn)(void *jb, int value);
+
 void lift_leave(lift_ctx *c) {
-    /* longjmp reloads MXCSR and the x87 control word from the buffer; they
-     * are the guest's and must survive the transfer. (It also executes
-     * FNCLEX, so pending x87 exception flags do not survive a transfer.) */
+    /* The MXCSR and x87 control word stay live through live_jump. The buffer gets them too, for a
+     * LIVE_JMP_STOP longjmp from this level, which reloads them. */
     _JUMP_BUFFER *jb = (_JUMP_BUFFER *)c->jb;
     jb->MxCsr = _mm_getcsr();
     LIFT_TX(live_fnstcw)(&jb->FpCsr);
-    longjmp(c->jb, LIVE_JMP_TRANSFER);
+    ((live_jump_fn)(void *)live_jump)(c->jb, LIVE_JMP_TRANSFER);
+    __assume(0);
 }
 
 void lift_stub_insn(lift_ctx *c, uint32_t kind) {
@@ -139,172 +191,6 @@ static void *lock_ptr(lift_ctx *c, uint32_t addr, uint32_t len) {
 LIVE_LOCK(8, char, uint8_t, 8)
 LIVE_LOCK(16, short, uint16_t, 16)
 LIVE_LOCK(32, long, uint32_t, )
-
-/* ---- live-only VEX/AVX2 helpers ------------------------------------------------------------
- * Low 128 bits live in c->xmm[0..7]; high 128 bits live per-thread in live_ymm_hi[0..7]. */
-static __declspec(thread) uint8_t live_ymm_hi[8][16];
-
-static void vmem_read(lift_ctx *c, uint32_t addr, uint8_t *dst, uint32_t len) {
-    uint32_t off = addr & (LM_PAGE - 1u), first = LM_PAGE - off;
-    lift_probe(c, addr, len);
-    if (len <= first) {
-        memcpy(dst, c->pt[addr >> 12] + off, len);
-    } else {
-        memcpy(dst, c->pt[addr >> 12] + off, first);
-        memcpy(dst + first, c->pt[(addr + first) >> 12], len - first);
-    }
-}
-
-static void vmem_write(lift_ctx *c, uint32_t addr, const uint8_t *src, uint32_t len) {
-    uint32_t off = addr & (LM_PAGE - 1u), first = LM_PAGE - off;
-    lift_probe(c, addr, len);
-    if (len <= first) {
-        memcpy(c->pt[addr >> 12] + off, src, len);
-    } else {
-        memcpy(c->pt[addr >> 12] + off, src, first);
-        memcpy(c->pt[(addr + first) >> 12], src + first, len - first);
-    }
-}
-
-static void ymm_get(const lift_ctx *c, uint32_t r, uint8_t out[32], uint32_t size) {
-    memcpy(out, c->xmm[r], 16u);
-    if (size > 16u) {
-        memcpy(out + 16, live_ymm_hi[r], 16u);
-    } else {
-        memset(out + 16, 0, 16u);
-    }
-}
-
-static void ymm_set(lift_ctx *c, uint32_t r, const uint8_t in[32], uint32_t size) {
-    memcpy(c->xmm[r], in, 16u);
-    if (size > 16u) {
-        memcpy(live_ymm_hi[r], in + 16, 16u);
-    } else {
-        memset(live_ymm_hi[r], 0, 16u); /* VEX 128-bit instructions zero the upper lane */
-    }
-}
-
-void live_vpxor(lift_ctx *c, uint32_t d, uint32_t a, uint32_t b, uint32_t size) {
-    uint8_t va[32], vb[32], out[32];
-    uint32_t k;
-    ymm_get(c, a, va, size);
-    ymm_get(c, b, vb, size);
-    for (k = 0u; k < size; ++k) {
-        out[k] = va[k] ^ vb[k];
-    }
-    ymm_set(c, d, out, size);
-}
-
-void live_vpxor_m(lift_ctx *c, uint32_t d, uint32_t a, uint32_t addr, uint32_t size) {
-    uint8_t va[32], vb[32], out[32];
-    uint32_t k;
-    ymm_get(c, a, va, size);
-    vmem_read(c, addr, vb, size);
-    for (k = 0u; k < size; ++k) {
-        out[k] = va[k] ^ vb[k];
-    }
-    ymm_set(c, d, out, size);
-}
-
-void live_vpcmpeq(lift_ctx *c, uint32_t d, uint32_t a, uint32_t b, uint32_t addr, int is_mem, uint32_t elem_bytes,
-                  uint32_t size) {
-    uint8_t va[32], vb[32], out[32];
-    uint32_t k;
-    ymm_get(c, a, va, size);
-    if (is_mem) {
-        vmem_read(c, addr, vb, size);
-    } else {
-        ymm_get(c, b, vb, size);
-    }
-    for (k = 0u; k < size; k += elem_bytes) {
-        int eq = memcmp(va + k, vb + k, elem_bytes) == 0;
-        memset(out + k, eq ? 0xff : 0x00, elem_bytes);
-    }
-    ymm_set(c, d, out, size);
-}
-
-uint32_t live_vpmovmskb(lift_ctx *c, uint32_t s, uint32_t size) {
-    uint8_t vs[32];
-    uint32_t k, mask = 0u;
-    ymm_get(c, s, vs, size);
-    for (k = 0u; k < size; ++k) {
-        mask |= (uint32_t)(vs[k] >> 7) << k;
-    }
-    return mask;
-}
-
-void live_vzeroupper(lift_ctx *c) {
-    (void)c;
-    memset(live_ymm_hi, 0, sizeof live_ymm_hi);
-}
-
-void live_vpermq(lift_ctx *c, uint32_t d, uint32_t s, uint32_t addr, int is_mem, uint32_t imm) {
-    uint64_t src[4], dst[4];
-    uint32_t k;
-    if (is_mem) {
-        vmem_read(c, addr, (uint8_t *)src, 32u);
-    } else {
-        ymm_get(c, s, (uint8_t *)src, 32u);
-    }
-    for (k = 0u; k < 4u; ++k) {
-        dst[k] = src[(imm >> (2u * k)) & 3u];
-    }
-    ymm_set(c, d, (const uint8_t *)dst, 32u);
-}
-
-void live_vpshufd(lift_ctx *c, uint32_t d, uint32_t s, uint32_t addr, int is_mem, uint32_t imm, uint32_t size) {
-    uint32_t src[8], dst[8];
-    uint32_t lane, k;
-    if (is_mem) {
-        vmem_read(c, addr, (uint8_t *)src, size);
-    } else {
-        ymm_get(c, s, (uint8_t *)src, size);
-    }
-    for (lane = 0u; lane < size / 16u; ++lane) {
-        uint32_t base = lane * 4u;
-        for (k = 0u; k < 4u; ++k) {
-            dst[base + k] = src[base + ((imm >> (2u * k)) & 3u)];
-        }
-    }
-    ymm_set(c, d, (const uint8_t *)dst, size);
-}
-
-void live_vmovdqu_store(lift_ctx *c, uint32_t addr, uint32_t s, uint32_t size) {
-    uint8_t buf[32];
-    ymm_get(c, s, buf, size);
-    vmem_write(c, addr, buf, size);
-}
-
-void live_vmovdqu_load(lift_ctx *c, uint32_t d, uint32_t addr, uint32_t size) {
-    uint8_t buf[32];
-    vmem_read(c, addr, buf, size);
-    ymm_set(c, d, buf, size);
-}
-
-void live_vmovdqu_rr(lift_ctx *c, uint32_t d, uint32_t s, uint32_t size) {
-    uint8_t buf[32];
-    ymm_get(c, s, buf, size);
-    ymm_set(c, d, buf, size);
-}
-
-/* fnstenv [rcx]; ret  and  fldenv [rcx]; ret */
-LIFT_THUNK(live_fnstenv) = {0xd9, 0x31, 0xc3};
-LIFT_THUNK(live_fldenv) = {0xd9, 0x21, 0xc3};
-
-void live_x87_fnstenv(lift_ctx *c, uint32_t addr) {
-    uint8_t env[28];
-    memset(env, 0, sizeof env);
-    LIFT_TX(live_fnstenv)(env);
-    memset(env + 0x0cu, 0, 6u);
-    memset(env + 0x14u, 0, 8u);
-    vmem_write(c, addr, env, 28u);
-}
-
-void live_x87_fldenv(lift_ctx *c, uint32_t addr) {
-    uint8_t env[28];
-    vmem_read(c, addr, env, 28u);
-    LIFT_TX(live_fldenv)(env);
-}
 
 const live_core *live_core_get(void) {
     static live_core core;
