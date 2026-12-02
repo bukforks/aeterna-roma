@@ -3,6 +3,22 @@ next to the original's, so that compare_rungs.py and milestones.py compare the t
 
     python scripts/lift/watch_lifted.py [--lock-wait S] [--fresh-profile] -- <live.exe arguments>
     python scripts/lift/watch_lifted.py --menu [--dpi-aware 0] [--front 0] [--fresh-profile]     a run to the menu (MENU_ARGS)
+    python scripts/lift/watch_lifted.py --menu --original-conditions                             the same, in the original's conditions
+
+--original-conditions is --dpi-aware 0 --behind --game-mirror --fresh-profile: the conditions of the original's record
+of 2026-11-30 (X:\Sandbox\aeterna-k\records\runs\20261130_210657\launch.json and launch.txt) that a lifted run can take:
+  - no DPI declaration (Rome2.exe makes none; its window has DPI awareness 0): live.exe --dpi-aware 0;
+  - the window behind the foreground one (its launcher could not pass the right to take the foreground window,
+    "AllowSetForegroundWindow: Windows error 5"): --behind, build_live.py --run --behind (run_log.behind) and live.exe
+    --front 0;
+  - the game folder itself, not a junction to it (launch.json "cwd"): --game-mirror, live.exe --game-dir of the
+    mirror scripts/lift/game_mirror.py makes, which must pass its check first; --allow-writes is refused with it. The
+    game folder (X:\decompilation\Total War Rome II, whose files the mirror's hard links are) is listed before and after
+    the run as run_original.py lists it (size and modification time of every file and folder, its digest is launch.json's
+    "game_folder_before"): a change fails the run;
+  - an empty profile (run_original.py moves Rome2_autotest away first): --fresh-profile.
+The command line stays a condition of every lifted run (no -sptest; docs/live_import_policy.md, GetCommandLineA).
+What the run had is written to runs/<stamp>/conditions.json, and the launcher's lines to runs/<stamp>/launcher.txt.
 
 Needs an elevated prompt (watch_game.py's trace sessions). In this order, all inside the checkout's lock and one
 live-run slot (scripts/lift/live_lock.py), so that no other checkout's live.exe can be what the watchers see:
@@ -54,9 +70,11 @@ from pathlib import Path
 
 import compare_rungs
 import etw_scope as etw
+import game_mirror
 import live_lock
 import milestones
 import provenance
+import run_original
 import watch_d3d
 import watch_game
 import watch_rungs
@@ -189,7 +207,27 @@ def wait_records(monitor: subprocess.Popen, log: Path, start: int, seconds: floa
         time.sleep(2)
 
 
-def watched_run(live_args: list[str], records: Path, fresh_profile: bool, lock_wait: float | None) -> int:
+def tee(command: list[str], path: Path) -> int:
+    """Runs command with its output printed and written to path as it comes. Returns its exit code."""
+    with open(path, "w", encoding="utf-8", newline="\n") as kept:
+        proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", bufsize=1)
+        for line in proc.stdout:
+            print(line, end="", flush=True)
+            kept.write(line)
+            kept.flush()
+        return proc.wait()
+
+
+def read_status(path: Path, since: float) -> dict:
+    """status.json of this run (build_live.py --run writes it), {} when this run wrote none."""
+    try:
+        return json.loads(path.read_text(encoding="utf-8")) if written_since(path, since) else {}
+    except ValueError:
+        return {}
+
+
+def watched_run(live_args: list[str], records: Path, fresh_profile: bool, lock_wait: float | None, behind: bool = False,
+                mirror: Path | None = None) -> int:
     w = watch_game.Watch(EXE)
     stamp = time.strftime("%Y%m%d_%H%M%S")
     run_dir = records / "runs" / stamp
@@ -199,6 +237,17 @@ def watched_run(live_args: list[str], records: Path, fresh_profile: bool, lock_w
             say(f"REFUSED: the session {w.session} or a monitor of {EXE} is open; end it (`python scripts/lift/watch_game.py "
                 f"disarm --exe {EXE}`) and start again")
             return 2
+        game, mirror_said = game_mirror.game_folder(), []
+        if mirror is not None:
+            ok, mirror_said = game_mirror.check(game, mirror)
+            for line in mirror_said:
+                say(f"game_mirror.py check: {line}")
+            if not ok:
+                say("REFUSED: the game mirror does not pass its check (python scripts/lift/game_mirror.py build); nothing was run")
+                return 2
+            live_args = [*live_args, "--game-dir", str(mirror)]  # live.exe takes the last --game-dir: after build_live.py's
+        game_before = run_original.snapshot(game)
+        say(f"the game folder {game}: {len(game_before):,} files and folders, digest {run_original.snapshot_digest(game_before)}")
         since = time.time()  # what this run's watchers and runner write is newer than this (keep_run)
         profile = LIVE / "profile"
         if fresh_profile and profile.exists():
@@ -231,9 +280,9 @@ def watched_run(live_args: list[str], records: Path, fresh_profile: bool, lock_w
             recorder.start()
             time.sleep(1.0)
             say(f"watchers armed: {w.session} with its monitor, the window recorder; records in {records}")
-            command = [sys.executable, str(LIFT / "build_live.py"), "--run", "--run-only", "--", *live_args]
+            command = [sys.executable, str(LIFT / "build_live.py"), "--run", "--run-only", *(("--behind",) if behind else ()), "--", *live_args]
             say("run: " + subprocess.list2cmdline(command))
-            code = subprocess.run(command).returncode
+            code = tee(command, run_dir / "launcher.txt")
             say(f"build_live.py --run: exit code {code}")
             say(f"watch_game.py's monitor: {wait_records(monitor, log, start, MONITOR_SECONDS)}")
             if monitor.poll() is None:
@@ -253,6 +302,18 @@ def watched_run(live_args: list[str], records: Path, fresh_profile: bool, lock_w
         else:
             say(f"no window record: {held.get('error', 'the recorder did not end')}")
         say(f"watch_rungs.py vfs-log: exit code {watch_rungs.vfs_log(EXE, None, records, image=LIVE / EXE)}")
+        game_after = run_original.snapshot(game)
+    changed = run_original.snapshot_diff(game_before, game_after)
+    say(f"the game folder {game}: " + (f"unchanged by the run" if not changed else f"FAILED: CHANGED during the run, {len(changed)} difference(s): {changed[:10]}"))
+    status = read_status(LIVE / "status.json", since)
+    game_dir = mirror if mirror is not None else game_mirror.CHECKOUT_GAME
+    conditions = {"stamp": stamp, "live_args": live_args, "behind": behind, "foreground": status.get("foreground"),
+                  "game_dir": str(game_dir), "game_dir_reparse_point": any(game_mirror.reparse(p) for p in (game_dir, *game_dir.parents)),
+                  "game_mirror_check": mirror_said, "game_folder": str(game),
+                  "game_folder_before": {"files": len(game_before), "digest": run_original.snapshot_digest(game_before)},
+                  "game_folder_differences": changed,
+                  **{key: status.get(key) for key in ("compat_layer", "compat_layer_at_end", "display_mode_before", "display_mode_after")}}
+    (run_dir / "conditions.json").write_text(json.dumps(conditions, indent=2) + "\n", encoding="utf-8", newline="\n")
     (run_dir / "monitor_lines.txt").write_text(log.read_text(encoding="utf-8", errors="replace")[start:] if log.exists() else "",
                                                encoding="utf-8", newline="\n")
     folder, missing = keep_run(records, stamp, since)
@@ -261,7 +322,7 @@ def watched_run(live_args: list[str], records: Path, fresh_profile: bool, lock_w
         say(f"MISSING: {line}")
     if exit_code(code, missing) != code:
         say(f"exit code 1: {len(missing)} record(s) of this run missing")
-    return exit_code(code, missing)
+    return exit_code(code, missing) or (1 if changed else 0)
 
 
 def main(argv=None) -> int:
@@ -271,22 +332,37 @@ def main(argv=None) -> int:
     ap.add_argument("--front", choices=("0", "1"), default=None,
                     help="passed to live.exe (0: the runner does not ask for the foreground, the original's condition)")
     ap.add_argument("--fresh-profile", action="store_true", help="start on an empty profile (the one there is renamed)")
+    ap.add_argument("--behind", action="store_true",
+                    help="the original's foreground condition: build_live.py --run --behind (run_log.behind) and live.exe --front 0")
+    ap.add_argument("--game-mirror", type=Path, nargs="?", const=game_mirror.MIRROR, default=None, metavar="DIR",
+                    help="run from the game mirror (default %(const)s), which must pass game_mirror.py check; --allow-writes is refused")
+    ap.add_argument("--original-conditions", action="store_true",
+                    help="--dpi-aware 0 --behind --game-mirror --fresh-profile (the module text)")
     ap.add_argument("--original", type=Path, default=milestones.CANONICAL_RECORDS,
                     help="where the original's records are copied from when the checkout has none (default: %(default)s)")
     ap.add_argument("--lock-wait", type=float, default=None, metavar="SECONDS", help="give up waiting for the lock or a slot after this long")
     ap.add_argument("live_args", nargs="*", help="live.exe's arguments (after --)")
     args = ap.parse_args(argv)
+    if args.original_conditions:
+        args.dpi_aware, args.behind, args.fresh_profile = "0", True, True
+        args.game_mirror = args.game_mirror or game_mirror.MIRROR
+    if args.behind and args.front == "1":
+        ap.error("--behind gives live.exe --front 0")
     live_args = [*(MENU_ARGS if args.menu else ()), *args.live_args, *(("--dpi-aware", args.dpi_aware) if args.dpi_aware else ()),
-                 *(("--front", args.front) if args.front else ())]
+                 *(("--front", "0") if args.behind else ("--front", args.front) if args.front else ())]
     if not live_args:
         ap.error("give live.exe's arguments after --, or --menu")
+    if args.game_mirror is not None and "--allow-writes" in live_args:
+        say("REFUSED: --allow-writes with --game-mirror: the mirror's files are the game folder's (game_mirror.py)")
+        return 2
     if not elevated():
         say("REFUSED: watch_game.py's trace sessions need an elevated prompt")
         return 2
     for line in copy_original(args.original, RECORDS):
         say(line)
     try:
-        return watched_run(live_args, RECORDS, args.fresh_profile, args.lock_wait)
+        return watched_run(live_args, RECORDS, args.fresh_profile, args.lock_wait, args.behind,
+                           None if args.game_mirror is None else Path(args.game_mirror).absolute())
     except TimeoutError as error:
         say(f"gave up waiting: {error}")
         return 3

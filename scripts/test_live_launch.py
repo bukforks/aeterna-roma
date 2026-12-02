@@ -175,6 +175,34 @@ class RunLogTest(unittest.TestCase):
         line = run_log.allow_foreground(child.pid)  # the real call
         self.assertTrue(line.startswith("launcher: ") and str(child.pid) in line)
 
+    def test_behind_passes_no_right_and_locks_only_when_it_could_set_the_foreground(self):
+        """run_log.behind (build_live.py --run --behind): a launcher that may not set the foreground window is the
+        original's condition and locks nothing; one that may holds LockSetForegroundWindow(LSFW_LOCK) for the run and
+        unlocks it at the end, also when the run fails; a refused lock is said."""
+        with mock.patch("ctypes.WinDLL") as dll, mock.patch("ctypes.get_last_error", return_value=5):
+            user32 = dll.return_value
+            user32.AllowSetForegroundWindow.return_value = 0
+            with run_log.behind() as line:
+                self.assertIn("this launcher may not set it either (AllowSetForegroundWindow of its own process: Windows error 5), "
+                              "the original's condition", line)
+            user32.AllowSetForegroundWindow.assert_called_once()
+            self.assertEqual(user32.AllowSetForegroundWindow.call_args.args[0].value, os.getpid(), "asked for itself, not for the run")
+            user32.LockSetForegroundWindow.assert_not_called()
+            user32.AllowSetForegroundWindow.return_value = 1
+            user32.LockSetForegroundWindow.return_value = 1
+            with self.assertRaises(RuntimeError):
+                with run_log.behind() as line:
+                    self.assertIn("it holds LockSetForegroundWindow(LSFW_LOCK) until the run has ended", line)
+                    self.assertEqual([c.args for c in user32.LockSetForegroundWindow.call_args_list], [(run_log.LSFW_LOCK,)])
+                    raise RuntimeError("the run failed")
+            self.assertEqual([c.args for c in user32.LockSetForegroundWindow.call_args_list], [(run_log.LSFW_LOCK,), (run_log.LSFW_UNLOCK,)])
+            user32.LockSetForegroundWindow.reset_mock()
+            user32.LockSetForegroundWindow.return_value = 0
+            with run_log.behind() as line:
+                self.assertIn("which Windows refused (error 5): the game's window may come to the front", line)
+            self.assertEqual([c.args for c in user32.LockSetForegroundWindow.call_args_list], [(run_log.LSFW_LOCK,)], "nothing to unlock")
+        self.assertIsInstance(run_log.can_set_foreground()[0], bool)  # the real call
+
 
 class DisplayModeTest(unittest.TestCase):
     """No run may change the desktop's display mode: run_log.desktop_modes reads it in live.exe's form, and
@@ -820,6 +848,32 @@ class RunLiveTest(unittest.TestCase):
         self.assertIn(f"changed during the run: none when it started, {layer} when it ended", printed)
         self.assertIn(f"launcher: display mode before the run: {DESKTOP}\n", printed)
         self.assertIn(f"launcher: display mode after the run: {DESKTOP}\n", printed)
+
+    def test_behind_passes_no_right_and_says_so(self):
+        """--behind: run_log.behind in place of allow_foreground (no started callback), its line printed and returned."""
+        kept: dict = {}
+
+        @contextlib.contextmanager
+        def behind():
+            self.events.append("behind")
+            yield "launcher: the right to take the foreground window is not passed on (--behind); a test"
+            self.events.append("behind ended")
+
+        def run(command, log, **kw):
+            kept.update(kw)
+            self.events.append("start live.exe")
+            return 0, "", ""
+
+        bl, printed = self.build_live, io.StringIO()
+        with mock.patch.object(bl, "OUT", self.out), mock.patch.object(bl.live_lock, "acquire", self.acquire), \
+                mock.patch.object(bl.run_log, "compat_layer", lambda exe: ""), mock.patch.object(bl.run_log, "run", run), \
+                mock.patch.object(bl.run_log, "desktop_modes", lambda: DESKTOP), mock.patch.object(bl.run_log, "behind", behind), \
+                contextlib.redirect_stdout(printed):
+            _, _, layers = bl.run_live(["--front", "0"], behind=True)
+        self.assertIsNone(kept["started"])
+        self.assertEqual(self.events, ["acquire", "behind", "start live.exe", "behind ended", "release"])
+        self.assertEqual(layers["foreground"], "launcher: the right to take the foreground window is not passed on (--behind); a test")
+        self.assertIn("(--behind); a test\n", printed.getvalue())
 
     def test_a_layer_that_stays_is_not_remarked(self):
         layer = r"HKCU AppCompatFlags\Layers: HIGHDPIAWARE"

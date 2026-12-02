@@ -8,17 +8,21 @@ copied, refused and written.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import io
 import json
 import os
 import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts" / "lift"))
+import game_mirror  # noqa: E402
 import rung_noise  # noqa: E402
 import watch_lifted  # noqa: E402
 
@@ -174,6 +178,47 @@ class ArgumentTests(unittest.TestCase):
         main = (ROOT / "port" / "lifted_live" / "live_main.c").read_text(encoding="utf-8")
         self.assertIn('strcmp(argv[i], "--front") == 0', main)
         self.assertIn("if (g_front_ask) {", main)
+        self.assertIn('strcmp(argv[i], "--game-dir") == 0', main, "the mirror reaches live.exe as its last --game-dir")
+
+    def run_main(self, argv: list[str]) -> tuple[int, dict, str]:
+        seen: dict = {}
+
+        def watched_run(live_args, records, fresh_profile, lock_wait, behind=False, mirror=None):
+            seen.update(live_args=live_args, fresh_profile=fresh_profile, behind=behind, mirror=mirror)
+            return 0
+
+        with mock.patch.object(watch_lifted, "watched_run", watched_run), mock.patch.object(watch_lifted, "elevated", lambda: True), \
+                mock.patch.object(watch_lifted, "copy_original", lambda source, records: []), contextlib.redirect_stdout(io.StringIO()) as out:
+            code = watch_lifted.main(argv)
+        return code, seen, out.getvalue()
+
+    def test_the_original_s_conditions(self):
+        """--original-conditions: no DPI declaration, the window behind (the launcher's --behind and live.exe --front 0),
+        the game mirror, an empty profile."""
+        code, seen, _ = self.run_main(["--menu", "--original-conditions"])
+        self.assertEqual(code, 0)
+        self.assertEqual(seen, {"live_args": [*watch_lifted.MENU_ARGS, "--dpi-aware", "0", "--front", "0"], "fresh_profile": True,
+                                "behind": True, "mirror": game_mirror.MIRROR.absolute()})
+        code, seen, _ = self.run_main(["--menu", "--behind", "--game-mirror", r"X:\elsewhere\Total War Rome II"])
+        self.assertEqual((seen["live_args"][-2:], seen["behind"], seen["mirror"], seen["fresh_profile"]),
+                         (["--front", "0"], True, Path(r"X:\elsewhere\Total War Rome II"), False))
+        code, seen, _ = self.run_main(["--menu"])
+        self.assertEqual((seen["live_args"], seen["behind"], seen["mirror"]), (list(watch_lifted.MENU_ARGS), False, None), "as before")
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.run_main(["--menu", "--behind", "--front", "1"])
+
+    def test_no_writes_from_the_mirror(self):
+        code, seen, out = self.run_main(["--game-mirror", "--", "--max-frames", "1", "--allow-writes", "1"])
+        self.assertEqual((code, seen), (2, {}))
+        self.assertIn("REFUSED: --allow-writes with --game-mirror", out)
+
+    def test_tee_keeps_what_it_prints(self):
+        with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()) as out:
+            path = Path(folder) / "launcher.txt"
+            code = watch_lifted.tee([sys.executable, "-c", "import sys; print('one'); print('two', file=sys.stderr); sys.exit(3)"], path)
+            self.assertEqual(code, 3)
+            self.assertEqual(sorted(path.read_text(encoding="utf-8").splitlines()), ["one", "two"])
+        self.assertEqual(sorted(out.getvalue().splitlines()), ["one", "two"])
 
 
 if __name__ == "__main__":
