@@ -71,7 +71,7 @@ SetFullscreenState(bFullscreen=1) = 887a0022; its window record has dpiawareness
 So that no launch can change the desktop's display mode, each launch's own -sptest profile (Rome2_autotest, never the
 owner's) gets, just before the start, scripts\preferences.script.txt holding the one line (WINDOWED)
     gfx_fullscreen false;
-The name and its words are the game's: the static initializer 0x100072e0 registers the preference "gfx_fullscreen"
+The name and its words are the game's: the static initializer 0x100072d0 registers the preference "gfx_fullscreen"
 (0x11739e18) with the default true (the byte 1 stored at 0x100072f2), the variable 0x119f29b0 (its bool at +0x48),
 preference 0x46 of the table 0x119f2f10; the file the game wrote at that run's exit
 (runs/20261130_210657/profile/scripts/preferences.script.txt) has "gfx_fullscreen true; # gfx_fullscreen <bool>, Run

@@ -870,6 +870,8 @@ class WindowedTests(StandInProfile):
     def test_the_image_bytes_the_module_text_cites(self) -> None:
         dll = run_original.EXE.with_name("empire.retail.dll")
         self.assertEqual(image_bytes(dll, 0x11739E18, 15), b"gfx_fullscreen\0", "the preference's name")
+        self.assertEqual(image_bytes(dll, 0x100072C8, 11), bytes.fromhex("cc" * 8 + "83ec20"),
+                         "int3 padding, then sub esp, 0x20: the static initializer's entry 0x100072d0")
         self.assertEqual(image_bytes(dll, 0x100072F2, 5), bytes.fromhex("c644241b01"), "mov byte ptr [esp+0x1b], 1: the default true")
         self.assertEqual(image_bytes(dll, 0x100072F8, 5), bytes.fromhex("68189e7311"), "push 0x11739e18: its registration")
         self.assertEqual(image_bytes(dll, 0x100E96A5, 2), bytes.fromhex("6a46"), "push 0x46: the start-up handler's read")
