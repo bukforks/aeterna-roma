@@ -15,6 +15,7 @@ import argparse
 import contextlib
 import io
 import json
+import os
 import struct
 import sys
 import tempfile
@@ -290,6 +291,72 @@ class ProvenanceTests(unittest.TestCase):
         older = self.side("lifted", {"path": "live.exe", "sha256": "1" * 64}, provenance.sha256(live / "lifted.dll"))
         self.assertTrue(battle_ticks.side_refusal(older, "lifted", live).endswith("not this checkout's build"))
         self.assertIsNone(battle_ticks.side_refusal(older, "lifted", None), "without a build to tie it to, any lifted build")
+
+
+class BenchTests(unittest.TestCase):
+    """bench on a made-up run folder: tick logs whose times are set, and run.txt lines in the launcher's form."""
+    STARTED = 1_000_000.0
+
+    def run_dir(self, start_line: bool) -> Path:
+        d = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        write_ticks(d / "ticks", battle(21, {3: 1, 5: 2, 7: 3, 10: 7}))
+        for tick in range(21):  # tick k logged 100 + k/2 s after the start: the conflict (tick 10) at 105 s, tick 20 at 110 s
+            t = self.STARTED + 100.0 + 0.5 * tick
+            os.utime(d / "ticks" / f"sync_logger_tick_{tick}_replay.txt", (t, t))
+        lines = ["  104.000 [fps] frames 1-50: 1.00 fps, run 104.000 s", "  104.500 guest: TIME TO FIRST FRAME 4500",
+                 "  106.000 [fps] frames 50-100: 25.00 fps, run 106.000 s", "  109.000 [fps] frames 100-130: 10.00 fps, run 109.000 s",
+                 "  111.000 [fps] frames 130-150: 10.00 fps, run 111.000 s",
+                 "  112.000 frames in the background:     2 of them made while the game's window was not the foreground one"]
+        if start_line:
+            lines.insert(0, f"launcher: live.exe started at {self.STARTED + 0.0:.3f} (an ISO time), the 0 of this file's times")
+        (d / "run.txt").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+        os.utime(d / "run.txt", (self.STARTED + 112.0, self.STARTED + 112.0))
+        return d
+
+    def bench(self, d: Path, from_tick: int | None = None) -> tuple[int, list[str]]:
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = battle_ticks.bench(argparse.Namespace(dir=str(d), from_tick=from_tick))
+        return code, out.getvalue().splitlines()
+
+    def test_exe_needs_its_dll_and_image(self) -> None:
+        d = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (d / "live.exe").write_bytes(b"")
+        (d / "lifted.dll").write_bytes(b"")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = battle_ticks.run(argparse.Namespace(exe=str(d / "live.exe"), label="unused"))
+        self.assertEqual(code, 2)
+        self.assertTrue(out.getvalue().strip().endswith("not a live.exe beside its lifted.dll and image.bin (image.bin absent)"))
+        self.assertFalse((battle_ticks.OUT / "unused").exists(), "refused before the lock and the run folder")
+
+    def test_from_a_later_tick(self) -> None:
+        d = self.run_dir(True)
+        code, text = self.bench(d, 13)  # tick 13 at 106.5 s, tick 20 at 110 s: of the [fps] lines only the one at 109 s inside
+        self.assertEqual(code, 0)
+        self.assertEqual(text[2:5], ["  conflict phase: MANAGER::set_battle_phase 7 at tick 10, logged at 105.0 s",
+                                     "ticks (--from-tick) 13-20: 7 ticks in 3.5 s, 2.000 ticks a second; tick to tick: median 0.500 s, longest 0.500 s",
+                                     "frames: 1 [fps] line(s) in that span, too few to time"])
+        self.assertEqual(self.bench(d, 5)[1][3][:15], "conflict ticks ", "a tick before the conflict phase changes nothing")
+        self.assertEqual(self.bench(d, 20), (2, self.bench(d, 20)[1]))
+        self.assertTrue(self.bench(d, 20)[1][-1].startswith("  --from-tick 20: no tick log of it, or not before tick 20"))
+
+    def test_the_conflict_span(self) -> None:
+        for start_line in (True, False):
+            code, text = self.bench(self.run_dir(start_line))
+            self.assertEqual(code, 0)
+            self.assertEqual(text[1:], [
+                "  tick 0 logged at 100.0 s; first frame (TIME TO FIRST FRAME line) at 104.5 s; tick 20 logged at 110.0 s",
+                "  conflict phase: MANAGER::set_battle_phase 7 at tick 10, logged at 105.0 s",
+                "conflict ticks 10-20: 10 ticks in 5.0 s, 2.000 ticks a second; tick to tick: median 0.500 s, longest 0.500 s",
+                "frames 100-130 (the [fps] lines in that span): 10.00 frames a second over 3.0 s",
+                "foreground: not recorded by the launcher; live.exe: 2 of them made while the game's window was not the foreground one"])
+            self.assertIn("the launcher's start line" if start_line else "run.txt's last write", text[0])
+
+    def test_no_conflict_phase(self) -> None:
+        d = self.run_dir(True)
+        for tick in range(10, 21):
+            (d / "ticks" / f"sync_logger_tick_{tick}_replay.txt").unlink()
+        code, text = self.bench(d)
+        self.assertEqual((code, text[-1]), (2, "  no conflict phase (MANAGER::set_battle_phase 6-A) in the tick logs"))
 
 
 @unittest.skipIf(capstone is None or not IMAGE_PATH.exists(), f"needs capstone and the game's DLL {IMPORT_ERROR}")

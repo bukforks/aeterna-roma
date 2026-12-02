@@ -27,8 +27,10 @@ LIFT_NORETURN void atomic_1018ce70(lift_ctx *c);
 /* ---- on/off ---------------------------------------------------------------------------------------------
  * The stand-ins are off unless the environment has LIVE_NATIVE=1: every stand-in hands its calls to the
  * lifted function, so one build can be timed both ways. Off by default since 2026-11-28, when two of four
- * battle-load runs with LIVE_NATIVE=1 hung during the database load (no lifted-only run did), cause not yet
- * found. live_native_set switches them for a test harness. */
+ * battle-load runs with LIVE_NATIVE=1 hung during the database load. The cause was not the stand-ins: the
+ * PeekMessage shims gave Windows a host MSG for the null lpMsg of the game's message drains, so with a
+ * WM_PAINT pending a drain never ended (commit 6f0559d; the hang was seen with and without the stand-ins).
+ * The default stays off until the owner decides it. live_native_set switches them for a test harness. */
 static volatile long native_mode = -1;
 
 static int native_on(void) {
@@ -45,6 +47,21 @@ int live_native_set(int on) {
     int prev = native_on();
     native_mode = on != 0;
     return prev;
+}
+
+/* Calls at a stand-in's entry while the stand-ins are on: [2k] ran natively, [2k+1] handed to the lifted
+ * function by a check, for k = 0 (0x1156a650) and 1 (0x1018ce70). live.exe prints them in its report. */
+static volatile __int64 native_counts[4];
+
+static void native_count(unsigned k) {
+    _InterlockedIncrement64(&native_counts[k]);
+}
+
+void live_native_counts(uint64_t out[4]) {
+    unsigned k;
+    for (k = 0u; k < 4u; ++k) {
+        out[k] = (uint64_t)native_counts[k];
+    }
 }
 
 /* ---- x87 -------------------------------------------------------------------------------------------------
@@ -81,14 +98,20 @@ void live_native_1156a650(lift_ctx *c) {
     native_dxt1_plan p;
     uint8_t row3[16];
     uint32_t esp0 = c->r[LM_ESP], ctx = c->r[LM_ECX], range, ret;
-    if (c->eip != 0x1156a650u || !native_on() || !native_mapped(c->pt, esp0 - 0xa8u, 0xb0u)) {
+    if (c->eip != 0x1156a650u || !native_on()) {
+        atomic_1156a650(c);
+    }
+    if (!native_mapped(c->pt, esp0 - 0xa8u, 0xb0u)) {
+        native_count(1u);
         atomic_1156a650(c);
     }
     range = native_rd32(esp0 + 4u);
     if (!native_mapped(c->pt, ctx, 0x14u) || !native_mapped(c->pt, range, 8u) ||
         !native_dxt1_plan_make(ctx, range, &p) || !native_dxt1_check(c->pt, &p, ctx, range, esp0)) {
+        native_count(1u);
         atomic_1156a650(c);
     }
+    native_count(0u);
     if (native_dxt1_run(&p, row3)) {
         memcpy(c->xmm[0], row3, 16u); /* 1156a6e5 movups xmm0, the last block's fourth row */
     }
@@ -106,10 +129,14 @@ void live_native_1156a650(lift_ctx *c) {
 void live_native_1018ce70(lift_ctx *c) {
     native_cells_out o;
     uint32_t esp0 = c->r[LM_ESP], ret, i;
-    if (c->eip != 0x1018ce70u || !native_on() || !native_fp_default() ||
-        !native_cells(c->pt, c->r[LM_ECX], esp0, &o)) {
+    if (c->eip != 0x1018ce70u || !native_on()) {
         atomic_1018ce70(c); /* also every return into the function from the allocator or free */
     }
+    if (!native_fp_default() || !native_cells(c->pt, c->r[LM_ECX], esp0, &o)) {
+        native_count(3u);
+        atomic_1018ce70(c);
+    }
+    native_count(2u);
     c->r[LM_EAX] = o.eax;
     c->r[LM_ECX] = o.ecx;
     c->r[LM_EDX] = o.edx;

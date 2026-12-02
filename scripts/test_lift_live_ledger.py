@@ -155,6 +155,41 @@ class LiveLedgerTests(unittest.TestCase):
         self.assertEqual(sum(cycles), kinds["G"] + kinds["H"])
         self.assertEqual(len({entry for entry, _ in rows}), len(rows))
 
+    def test_battle_profile_is_well_formed(self) -> None:
+        """port/lifted_live/battle_profile.tsv and battle_profile_hot.tsv (scripts/lift/profile_live.py
+        --write-window): a header naming the run and the build, at least 1,000 look rounds in its window, and tables
+        that add up: a thread's kinds to its cycles, the threads to the categories, the lifted functions to the
+        categories of lifted code, helpers and lift_leave's transfers, heaviest function first."""
+        for name in ("battle_profile.tsv", "battle_profile_hot.tsv"):
+            with self.subTest(name):
+                self.check_window_profile(LIVE / name)
+
+    def check_window_profile(self, path: Path) -> None:
+        lines = path.read_text(encoding="ascii").splitlines()
+        head = "\n".join(line for line in lines if line.startswith("#"))
+        self.assertRegex(head, r"(?m)^# run: live_profile\.exe started live\.exe at \d{4}-\d\d-\d\d \d\d:\d\d:\d\d")
+        self.assertRegex(head, r"(?m)^# build: live\.exe sha256 [0-9a-f]{64} .*, lifted\.dll sha256 [0-9a-f]{64} ")
+        self.assertNotIn("WRITTEN AFTER THE RUN STARTED", head)
+        window = re.search(r"(?m)^# window: .*; (\d+) looks at threads in (\d+) look rounds", head)
+        self.assertGreaterEqual(int(window.group(2)), 1000)
+        tables: dict[str, list[list[str]]] = {}
+        for line in lines:
+            if not line.startswith("#"):
+                fields = line.split("\t")
+                tables.setdefault(fields[0], []).append(fields[1:])
+        for thread in tables["thread"]:
+            self.assertEqual(int(thread[2]), sum(int(n) for n in thread[4:9]))
+        everything = {r[1]: int(r[2]) for r in tables["category"] if r[0] == "all"}
+        self.assertEqual(sum(int(r[2]) for r in tables["thread"]), sum(everything.values()))
+        main = next(int(r[2]) for r in tables["thread"] if r[1] == "main thread")
+        self.assertEqual(main, sum(int(r[2]) for r in tables["category"] if r[0] == "main"))
+        functions = [int(r[1]) for r in tables["function"]]
+        self.assertEqual(functions, sorted(functions, reverse=True))
+        self.assertEqual(sum(functions), sum(n for cat, n in everything.items()
+                                             if cat.startswith(("lifted code", "runtime helpers", "helpers",
+                                                                "transfers: lift_leave"))))
+        self.assertEqual(len({r[0] for r in tables["function"]}), len(functions))
+
 
 if __name__ == "__main__":
     unittest.main()

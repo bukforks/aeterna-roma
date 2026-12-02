@@ -3049,6 +3049,33 @@ B11_FN(ID3D11DeviceContext, GetData) {
 #define B11_WATCH_MIN (128u << 10)
 #define B11_PAGE 4096u
 
+/* (copies, bytes) of the Map fills, the whole Unmap copies and the written-page Unmap copies (d3d11_bridge.h). */
+static volatile LONG64 b11_copied[D3D11_BRIDGE_COPY_STATS];
+static void b11_count_copy(unsigned kind, size_t bytes) {
+    InterlockedIncrement64(&b11_copied[2u * kind]);
+    InterlockedExchangeAdd64(&b11_copied[2u * kind + 1u], (LONG64)bytes);
+}
+void d3d11_bridge_copy_stats(uint64_t out[D3D11_BRIDGE_COPY_STATS]) {
+    unsigned k;
+    for (k = 0u; k < D3D11_BRIDGE_COPY_STATS; ++k) {
+        out[k] = (uint64_t)b11_copied[k];
+    }
+}
+
+/* Unmap's time by part (d3d11_bridge.h): GetWriteWatch, the copies, the host's Unmap. */
+static volatile LONG64 b11_unmap_qpc[D3D11_BRIDGE_UNMAP_TIMES];
+static LONG64 b11_qpc(void) {
+    LARGE_INTEGER t;
+    QueryPerformanceCounter(&t);
+    return t.QuadPart;
+}
+void d3d11_bridge_unmap_times(uint64_t out[D3D11_BRIDGE_UNMAP_TIMES]) {
+    unsigned k;
+    for (k = 0u; k < D3D11_BRIDGE_UNMAP_TIMES; ++k) {
+        out[k] = (uint64_t)b11_unmap_qpc[k];
+    }
+}
+
 typedef struct b11_mapping {
     struct b11_mapping *next;
     ID3D11DeviceContext *ctx;
@@ -3195,13 +3222,16 @@ static void b11_watch_reset(b11_mirror *m) {
 
 /* A WRITE_NO_OVERWRITE Unmap of a watched mirror: the shadow's parts of the pages at either end, which the
  * record leaves out, and the pages written since the record's last reset, the reset done first, copied to
- * the host mapping in runs. 0 (nothing copied) when the host cannot say. */
-static int b11_copy_written(b11_mirror *m, void *host) {
+ * the host mapping in runs. 0 (nothing copied) when the host cannot say. *watch: the ticks GetWriteWatch took. */
+static int b11_copy_written(b11_mirror *m, void *host, LONG64 *watch) {
     const uintptr_t lo = (uintptr_t)B11_GP(m->shadow), hi = lo + m->size;
     const uintptr_t in_lo = (uintptr_t)m->page0, in_hi = in_lo + m->span;
     ULONG_PTR count = m->span / B11_PAGE, i, j;
     ULONG page = 0u;
-    if (GetWriteWatch(WRITE_WATCH_FLAG_RESET, m->page0, m->span, m->pages, &count, &page) != 0u || page != B11_PAGE) {
+    const LONG64 t0 = b11_qpc();
+    const UINT listed = GetWriteWatch(WRITE_WATCH_FLAG_RESET, m->page0, m->span, m->pages, &count, &page);
+    *watch = b11_qpc() - t0;
+    if (listed != 0u || page != B11_PAGE) {
         free(m->pages);
         m->pages = NULL;
         return 0;
@@ -3214,6 +3244,7 @@ static int b11_copy_written(b11_mirror *m, void *host) {
         }
         memcpy((uint8_t *)host + (from - lo), (const void *)from, (j - i) * B11_PAGE);
     }
+    b11_count_copy(2u, (in_lo - lo) + (hi - in_hi) + (size_t)count * B11_PAGE);
     return 1;
 }
 static b11_mapping *b11_maps;
@@ -3320,11 +3351,13 @@ B11_FN(ID3D11DeviceContext, Map) {
     if (mir != NULL) {
         if (!mir->filled && a[3] != D3D11_MAP_WRITE_DISCARD) {
             memcpy(B11_GP(shadow), m.pData, size); /* the initial data, once */
+            b11_count_copy(0u, size);
             b11_watch_reset(mir);
         }
         mir->filled = 1;
     } else if (a[3] != D3D11_MAP_WRITE_DISCARD) {
         memcpy(B11_GP(shadow), m.pData, size);
+        b11_count_copy(0u, size);
     }
     map->ctx = self;
     map->res = res;
@@ -3349,6 +3382,7 @@ B11_FN(ID3D11DeviceContext, Map) {
 B11_FN(ID3D11DeviceContext, Unmap) {
     ID3D11Resource *res;
     b11_mapping *map, **link;
+    LONG64 t0, t1, watch = 0;
     int bad = 0;
     B11_SELF(ID3D11DeviceContext)
     res = b11_arg(a[1], K_ID3D11Resource, &bad);
@@ -3364,9 +3398,11 @@ B11_FN(ID3D11DeviceContext, Unmap) {
         }
     }
     LeaveCriticalSection(&b11_lock);
+    t0 = b11_qpc();
     if (map != NULL) {
-        if (map->write && (map->written == NULL || map->written->pages == NULL || !b11_copy_written(map->written, map->host))) {
+        if (map->write && (map->written == NULL || map->written->pages == NULL || !b11_copy_written(map->written, map->host, &watch))) {
             memcpy(map->host, B11_GP(map->shadow), map->size);
+            b11_count_copy(1u, map->size);
         }
         if (!map->mirrored) {
             b11_host.gfree(map->shadow);
@@ -3374,7 +3410,11 @@ B11_FN(ID3D11DeviceContext, Unmap) {
         }
         free(map);
     }
+    t1 = b11_qpc();
     ID3D11DeviceContext_Unmap(self, res, a[2]);
+    InterlockedExchangeAdd64(&b11_unmap_qpc[0], watch);
+    InterlockedExchangeAdd64(&b11_unmap_qpc[1], t1 - t0 - watch);
+    InterlockedExchangeAdd64(&b11_unmap_qpc[2], b11_qpc() - t1);
     return 0u;
 }
 

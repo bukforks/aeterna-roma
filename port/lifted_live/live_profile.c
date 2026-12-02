@@ -20,6 +20,27 @@
  *     R  the runner: the function of live.exe nearest the top of the stack (a
  *        shim with everything it calls, the dispatch loop)
  *     M  anything else; name is the module the thread was in
+ *     W  the thread was blocked in a wait at the look (its user context is at
+ *        the return of one of the system calls of g_wait: a wait, a sleep, a
+ *        message wait, a GPU wait); name is that call. Its cycles were used
+ *        before it blocked, at a place the look cannot see, so they are not
+ *        charged to the wait (a look sees a thread that runs short bursts
+ *        between waits almost only while it waits)
+ *
+ * R and W lines have two more fields: the runner function's caller in
+ * live.exe (R) or the runner function nearest the top (W), "-" when there is
+ * none, and the guest address of the lifted function below them, 0 when
+ * none. H lines have two more fields too: where the helper is, as
+ * lifted.dll!<rva of its function> (from the unwind tables; lifted.dll@<rva
+ * of the address> for code without them) or the name of another module, and
+ * "-". The first line is "#" and the start as a FILETIME; the last, when the
+ * run ends, "#" and the milliseconds, the time-stamp counter's ticks and the
+ * performance counter's ticks between the start and the end, and its
+ * frequency: the cycles of the lines are the time-stamp counter's
+ * (QueryThreadCycleTime), so the two give them in seconds.
+ *
+ * Looks come every INTERVAL_MS: this program asks Windows for a 1 ms timer
+ * (timeBeginPeriod), without which a 4 ms wait lasts a timer tick, 15.6 ms.
  *
  * The lifted functions are found by their host addresses: this program loads
  * the same lifted.dll and reads the table it exports (live_core_get), and a
@@ -41,9 +62,13 @@
 
 #include "live.h"
 
+#include <intrin.h>
+#include <mmsystem.h>
+
 #pragma comment(lib, "dbghelp.lib")
 #pragma comment(lib, "psapi.lib")
 #pragma comment(lib, "user32.lib")
+#pragma comment(lib, "winmm.lib")
 
 #define INTERVAL_MS 4u
 #define MIN_CYCLES 200000u
@@ -69,6 +94,50 @@ static host_fn *g_fn;          /* ascending by rva */
 static uint32_t g_nfn;
 static uint64_t g_lifted_lo, g_lifted_hi, g_exe_lo, g_exe_hi; /* in the child */
 static FILE *g_out;
+
+/* System calls a blocked thread waits in. ntdll.dll and win32u.dll are at the same address in every process of the
+ * session, so their addresses here are the child's. A stub is "mov r10, rcx; mov eax, n; test; jne; syscall; ret":
+ * a thread blocked in it has its user context at the ret after the syscall. */
+static const struct {
+    const char *dll, *name;
+} g_wait[] = {
+    {"ntdll.dll", "NtWaitForSingleObject"},         {"ntdll.dll", "NtWaitForMultipleObjects"},
+    {"ntdll.dll", "NtDelayExecution"},              {"ntdll.dll", "NtWaitForAlertByThreadId"},
+    {"ntdll.dll", "NtRemoveIoCompletion"},          {"ntdll.dll", "NtRemoveIoCompletionEx"},
+    {"ntdll.dll", "NtWaitForKeyedEvent"},           {"ntdll.dll", "NtSignalAndWaitForSingleObject"},
+    {"ntdll.dll", "NtWaitForWorkViaWorkerFactory"}, {"win32u.dll", "NtUserMsgWaitForMultipleObjectsEx"},
+    {"win32u.dll", "NtUserGetMessage"},             {"win32u.dll", "NtUserWaitMessage"},
+    {"win32u.dll", "NtUserRealWaitMessageEx"},      {"win32u.dll", "NtGdiDdDDIWaitForSynchronizationObjectFromCpu"},
+    {"win32u.dll", "NtGdiDdDDIWaitForSynchronizationObject"}, {"win32u.dll", "NtGdiDdDDIWaitForVerticalBlankEvent"},
+    {"win32u.dll", "NtGdiDdDDIWaitForVerticalBlankEvent2"},
+};
+#define N_WAITS (sizeof g_wait / sizeof g_wait[0])
+static uint64_t g_wait_ret[N_WAITS]; /* the address after each one's syscall; 0 when not found */
+
+static void find_waits(void) {
+    uint32_t i;
+    for (i = 0u; i < N_WAITS; ++i) {
+        const HMODULE m = LoadLibraryA(g_wait[i].dll);
+        const uint8_t *p = m != NULL ? (const uint8_t *)(uintptr_t)GetProcAddress(m, g_wait[i].name) : NULL;
+        uint32_t k;
+        for (k = 0u; p != NULL && k < 32u; ++k) {
+            if (p[k] == 0x0fu && p[k + 1u] == 0x05u) { /* syscall */
+                g_wait_ret[i] = (uint64_t)(uintptr_t)(p + k + 2u);
+                break;
+            }
+        }
+    }
+}
+
+static const char *wait_at(uint64_t pc) {
+    uint32_t i;
+    for (i = 0u; i < N_WAITS; ++i) {
+        if (g_wait_ret[i] != 0u && g_wait_ret[i] == pc) {
+            return g_wait[i].name;
+        }
+    }
+    return NULL;
+}
 
 static void die(const char *what) {
     fprintf(stderr, "live_profile: %s (error %lu)\n", what, GetLastError());
@@ -128,6 +197,34 @@ static uint32_t lifted_entry(uint64_t child_pc) {
         }
     }
     return lo < g_nfn && g_fn[lo].rva == rf->BeginAddress ? g_fn[lo].entry : 0u;
+}
+
+/* Where an H line's helper is: lifted.dll!<rva of its function>, lifted.dll@<rva> without unwind data, or the
+ * name of another module. */
+static void helper_where(uint64_t pc, char *out, size_t n) {
+    MEMORY_BASIC_INFORMATION mbi;
+    if (pc >= g_lifted_lo && pc < g_lifted_hi) {
+        DWORD64 base = 0u;
+        const RUNTIME_FUNCTION *rf = RtlLookupFunctionEntry((DWORD64)(uintptr_t)(g_local + (pc - g_lifted_lo)), &base, NULL);
+        if (rf == NULL) {
+            snprintf(out, n, "lifted.dll@%llx", (unsigned long long)(pc - g_lifted_lo));
+            return;
+        }
+        for (;;) {
+            const uint8_t *info = g_local + rf->UnwindData;
+            if (((info[0] >> 3) & UNW_FLAG_CHAININFO) == 0u) {
+                break;
+            }
+            rf = (const RUNTIME_FUNCTION *)(info + 4u + 2u * ((info[2] + 1u) & ~1u));
+        }
+        snprintf(out, n, "lifted.dll!%lx", (unsigned long)rf->BeginAddress);
+        return;
+    }
+    if (VirtualQueryEx(g_proc, (LPCVOID)(uintptr_t)pc, &mbi, sizeof mbi) != 0u && mbi.AllocationBase != NULL
+        && GetModuleBaseNameA(g_proc, (HMODULE)mbi.AllocationBase, out, (DWORD)n) != 0u) {
+        return;
+    }
+    snprintf(out, n, "?");
 }
 
 static void find_modules(void) {
@@ -205,7 +302,7 @@ static void look(watched *w, DWORD ms) {
     uint32_t depth, entry = 0u;
     char name[sizeof(SYMBOL_INFO) + 256u], caller_name[sizeof(SYMBOL_INFO) + 256u], module[MAX_PATH], caller[320] = "";
     uint32_t guest = 0u;
-    const char *kind = "M", *text = "?";
+    const char *kind = "M", *text = "?", *wait = NULL;
     if (!QueryThreadCycleTime(w->h, &cycles) || cycles - w->cycles < MIN_CYCLES) {
         return; /* has not run since the last look, or only for the look itself */
     }
@@ -222,6 +319,7 @@ static void look(watched *w, DWORD ms) {
         f.AddrStack.Offset = ctx.Rsp;
         f.AddrPC.Mode = f.AddrFrame.Mode = f.AddrStack.Mode = AddrModeFlat;
         first = ctx.Rip;
+        wait = wait_at(first);
         for (depth = 0u; depth < MAX_DEPTH; ++depth) {
             const uint64_t pc = depth == 0u ? first : f.AddrPC.Offset;
             if (kind[0] != 'R' && pc >= g_lifted_lo && pc < g_lifted_hi && (entry = lifted_entry(pc)) != 0u) {
@@ -264,6 +362,17 @@ static void look(watched *w, DWORD ms) {
     if (first == 0u) {
         return;
     }
+    if (wait != NULL) {
+        fprintf(g_out, "%lu\t%lu\tW\t%s\t%llu\t%s\t%08x\n", ms, w->tid, wait, used, kind[0] == 'R' ? text : "-",
+                kind[0] == 'R' ? guest : entry);
+        return;
+    }
+    if (entry != 0u && kind[0] == 'H') {
+        char where[MAX_PATH];
+        helper_where(first, where, sizeof where);
+        fprintf(g_out, "%lu\t%lu\tH\t%08x\t%llu\t%s\t-\n", ms, w->tid, entry, used, where);
+        return;
+    }
     if (entry != 0u) {
         fprintf(g_out, "%lu\t%lu\t%s\t%08x\t%llu\n", ms, w->tid, kind, entry, used);
         return;
@@ -288,7 +397,10 @@ int main(int argc, char **argv) {
     static char cmd[32768];
     STARTUPINFOA si = {sizeof si};
     PROCESS_INFORMATION pi;
-    DWORD start, code = 0u, tick = 0u;
+    DWORD code = 0u, tick = 0u;
+    LARGE_INTEGER freq, start, now;
+    FILETIME at;
+    uint64_t tsc0;
     size_t n = 0u;
     int i;
     if (argc < 4) {
@@ -313,10 +425,18 @@ int main(int argc, char **argv) {
     g_proc = pi.hProcess;
     SymSetOptions(SYMOPT_DEFERRED_LOADS | SYMOPT_UNDNAME | SYMOPT_LOAD_LINES);
     SymInitialize(g_proc, NULL, FALSE);
-    start = GetTickCount();
+    find_waits();
+    timeBeginPeriod(1u);
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&start);
+    GetSystemTimePreciseAsFileTime(&at);
+    tsc0 = __rdtsc();
+    fprintf(g_out, "#\t%llu\n", ((unsigned long long)at.dwHighDateTime << 32) | at.dwLowDateTime);
     while (WaitForSingleObject(g_proc, INTERVAL_MS) == WAIT_TIMEOUT) {
-        const DWORD ms = GetTickCount() - start;
+        DWORD ms;
         uint32_t k;
+        QueryPerformanceCounter(&now);
+        ms = (DWORD)((now.QuadPart - start.QuadPart) * 1000 / freq.QuadPart);
         if (tick++ % 64u == 0u) {
             list_threads(pi.dwProcessId);
             find_modules();
@@ -329,6 +449,11 @@ int main(int argc, char **argv) {
         }
     }
     GetExitCodeProcess(g_proc, &code);
+    QueryPerformanceCounter(&now);
+    fprintf(g_out, "#\t%llu\t%llu\t%llu\t%llu\n", (unsigned long long)((now.QuadPart - start.QuadPart) * 1000 / freq.QuadPart),
+            (unsigned long long)(__rdtsc() - tsc0), (unsigned long long)(now.QuadPart - start.QuadPart),
+            (unsigned long long)freq.QuadPart);
+    timeEndPeriod(1u);
     fclose(g_out);
     return (int)code;
 }

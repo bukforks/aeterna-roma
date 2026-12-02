@@ -160,4 +160,17 @@ typedef struct d3d11_bridge_shadows {
 } d3d11_bridge_shadows_t;
 void d3d11_bridge_shadows(d3d11_bridge_shadows_t *out);
 
+/* What ID3D11DeviceContext::Map and Unmap copied between the guest's shadows and the host's mappings since the
+ * start, as pairs of (copies, bytes): [0..1] Map filling a shadow from the host mapping, [2..3] Unmap copying a
+ * whole shadow back, [4..5] Unmap copying back only the pages written since the last one (d3d11_bridge.c, above
+ * B11_WATCH_MIN). live.exe's report gives them for the --import-times window. */
+#define D3D11_BRIDGE_COPY_STATS 6u
+void d3d11_bridge_copy_stats(uint64_t out[D3D11_BRIDGE_COPY_STATS]);
+
+/* Where ID3D11DeviceContext::Unmap's time went since the start, in QueryPerformanceCounter ticks on all threads:
+ * [0] GetWriteWatch listing and resetting the pages a WRITE_NO_OVERWRITE Unmap copies, [1] the copies back to the
+ * host mapping, [2] the host's Unmap. live.exe's report gives them for the --import-times window. */
+#define D3D11_BRIDGE_UNMAP_TIMES 3u
+void d3d11_bridge_unmap_times(uint64_t out[D3D11_BRIDGE_UNMAP_TIMES]);
+
 #endif /* ROME2_D3D11_BRIDGE_H */
