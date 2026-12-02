@@ -1477,6 +1477,81 @@ static void test_shared_page(void) {
     no_stop();
 }
 
+/* Checked Unmaps (d3d11_bridge_check_unmaps): each Unmap of a mirrored dynamic buffer is compared with what the
+ * buffer holds on the GPU. A change made behind the bridge's back (the host's own map) that a WRITE_NO_OVERWRITE
+ * Unmap leaves in place, copying only the pages the guest wrote, is a difference it counts; a dynamic texture is
+ * not compared. */
+static void test_checked_unmaps(void) {
+    const uint32_t size = (256u << 10) + 100u;
+    static const char marker[] = "behind the bridge";
+    D3D11_BUFFER_DESC *bd = gmem(sizeof *bd);
+    D3D11_TEXTURE2D_DESC *td = gmem(sizeof *td);
+    D3D11_MAPPED_SUBRESOURCE hm;
+    ID3D11DeviceContext *host_ctx;
+    ID3D11Resource *host_buf;
+    uint32_t *m = gmem(12u), buf, tex, maps = live_maps(), i, differ = 0u;
+    uint64_t k0[D3D11_BRIDGE_CHECK_STATS], k[D3D11_BRIDGE_CHECK_STATS];
+    uint8_t *model = malloc(size);
+    MUST(model != NULL);
+    for (i = 0u; i < size; ++i) {
+        model[i] = (uint8_t)(i * 11u + 3u);
+    }
+    for (i = 0u; i < sizeof marker - 1u; ++i) {
+        differ += (uint8_t)marker[i] != model[200000u + i];
+    }
+    *bd = (D3D11_BUFFER_DESC){size, D3D11_USAGE_DYNAMIC, D3D11_BIND_VERTEX_BUFFER, D3D11_CPU_ACCESS_WRITE, 0u, 0u};
+    CHECK_HR(CALL(g_dev, ID3D11Device, CreateBuffer, G(bd), 0u, G(g_out)));
+    buf = *g_out;
+    host_ctx = host_object(g_ctx);
+    host_buf = host_object(buf);
+    d3d11_bridge_check_unmaps(1);
+    d3d11_bridge_check_stats(k0);
+    CHECK_HR(CALL(g_ctx, ID3D11DeviceContext, Map, buf, 0u, D3D11_MAP_WRITE_DISCARD, 0u, G(m)));
+    memcpy(GP(m[0]), model, size);
+    CALL(g_ctx, ID3D11DeviceContext, Unmap, buf, 0u);
+    CHECK_HR(CALL(g_ctx, ID3D11DeviceContext, Map, buf, 0u, D3D11_MAP_WRITE_NO_OVERWRITE, 0u, G(m)));
+    put(m[0], model, 70000u, 5000u, 1u);
+    CALL(g_ctx, ID3D11DeviceContext, Unmap, buf, 0u);
+    d3d11_bridge_check_stats(k);
+    CHECK(k[0] - k0[0] == 2u && k[1] - k0[1] == 2u * size && k[2] == k0[2] && k[3] == k0[3] && k[4] == k0[4]);
+
+    MUST(SUCCEEDED(ID3D11DeviceContext_Map(host_ctx, host_buf, 0u, D3D11_MAP_WRITE_NO_OVERWRITE, 0u, &hm)));
+    memcpy((uint8_t *)hm.pData + 200000u, marker, sizeof marker - 1u);
+    ID3D11DeviceContext_Unmap(host_ctx, host_buf, 0u);
+    CHECK_HR(CALL(g_ctx, ID3D11DeviceContext, Map, buf, 0u, D3D11_MAP_WRITE_NO_OVERWRITE, 0u, G(m)));
+    put(m[0], model, 1000u, 16u, 2u);
+    CALL(g_ctx, ID3D11DeviceContext, Unmap, buf, 0u);
+    d3d11_bridge_check_stats(k);
+#ifdef TEST_LIVE /* watched: only the page written goes back, and the marker stays on the GPU */
+    CHECK(differ != 0u && k[0] - k0[0] == 3u && k[2] - k0[2] == 1u && k[3] - k0[3] == differ);
+#else /* the whole shadow goes back */
+    CHECK(differ != 0u && k[0] - k0[0] == 3u && k[2] == k0[2] && k[3] == k0[3]);
+#endif
+    /* WRITE_DISCARD copies the whole shadow: the same bytes again. */
+    CHECK_HR(CALL(g_ctx, ID3D11DeviceContext, Map, buf, 0u, D3D11_MAP_WRITE_DISCARD, 0u, G(m)));
+    CALL(g_ctx, ID3D11DeviceContext, Unmap, buf, 0u);
+    d3d11_bridge_check_stats(k0);
+    CHECK(k0[0] - k[0] == 1u && k0[2] == k[2]);
+
+    *td = (D3D11_TEXTURE2D_DESC){64u, 64u, 1u, 1u, DXGI_FORMAT_R8G8B8A8_UNORM, {1u, 0u}, D3D11_USAGE_DYNAMIC, D3D11_BIND_SHADER_RESOURCE,
+                                 D3D11_CPU_ACCESS_WRITE, 0u};
+    CHECK_HR(CALL(g_dev, ID3D11Device, CreateTexture2D, G(td), 0u, G(g_out)));
+    tex = *g_out;
+    CHECK_HR(CALL(g_ctx, ID3D11DeviceContext, Map, tex, 0u, D3D11_MAP_WRITE_DISCARD, 0u, G(m)));
+    CALL(g_ctx, ID3D11DeviceContext, Unmap, tex, 0u);
+    d3d11_bridge_check_stats(k);
+    CHECK(k[0] == k0[0] && k[4] - k0[4] == 1u);
+    d3d11_bridge_check_unmaps(0);
+    CHECK_HR(CALL(g_ctx, ID3D11DeviceContext, Map, buf, 0u, D3D11_MAP_WRITE_DISCARD, 0u, G(m)));
+    CALL(g_ctx, ID3D11DeviceContext, Unmap, buf, 0u);
+    d3d11_bridge_check_stats(k0);
+    CHECK(k0[0] == k[0] && k0[4] == k[4]);
+    CHECK(RELEASE(buf) == 0u && RELEASE(tex) == 0u);
+    CHECK(live_maps() == maps);
+    free(model);
+    no_stop();
+}
+
 /* ---- the other compiler entry points ------------------------------------------------------------ */
 
 static void test_compiler(void) {
@@ -2487,6 +2562,7 @@ static int bench(int warp) {
         {"vb-1MiB-4K", 1u << 20, 0u, 4096u, 20000u},
         {"vb-4MiB-16K", 4u << 20, 0u, 16384u, 10000u},
         {"vb-30MiB-64K", 30u << 20, 0u, 65536u, 2000u},
+        {"vb-30MiB-8K", 30u << 20, 0u, 8192u, 20000u}, /* the game's ring: a few pages a WRITE_NO_OVERWRITE map */
         {"vb-30MiB-all", 30u << 20, 0u, 0u, 50u},
         {"vb-30MiB-alt", 30u << 20, 0u, 65536u, 50u, 1},
     };
@@ -2560,6 +2636,7 @@ int main(int argc, char **argv) {
     test_maps();
     test_dynamic_maps();
     test_shared_page();
+    test_checked_unmaps();
     test_compiler();
     test_reflection();
     test_d3dx();

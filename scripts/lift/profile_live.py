@@ -188,10 +188,12 @@ def link_map(root: Path) -> str:
     live = root / "generated" / "lifted" / "live"
     rsp, work = live / "lifted.rsp", RUN / "map"
     work.mkdir(parents=True, exist_ok=True)
-    exports = re.search(r"^EXPORTS = (\(.*?\))$", (root / "scripts" / "lift" / "build_live.py").read_text(encoding="utf-8"), re.M | re.S)
+    text = (root / "scripts" / "lift" / "build_live.py").read_text(encoding="utf-8")
+    exports = re.search(r"^EXPORTS = (\(.*?\))$", text, re.M | re.S)
     if not rsp.exists() or exports is None:
         return "no map: no lifted.rsp or EXPORTS in build_live.py"
-    toolchain.run_tool(["link", "/nologo", "/DLL", "/INCREMENTAL:NO", "/GUARD:NO", f"/OUT:{work / 'lifted.dll'}",
+    repro = re.findall(r'^LINK_REPRO = "(/Brepro)"$', text, re.M)  # build_live.link_dll's flag: it changes the .text
+    toolchain.run_tool(["link", "/nologo", "/DLL", "/INCREMENTAL:NO", "/GUARD:NO", *repro, f"/OUT:{work / 'lifted.dll'}",
                         f"/IMPLIB:{work / 'lifted.lib'}", *[f"/EXPORT:{name}" for name in ast.literal_eval(exports.group(1))],
                         f"/MAP:{work / 'lifted.map'}", f"@{rsp}"], cwd=work)
     same = text_section(work / "lifted.dll") == text_section(RUN / "lifted.dll")
@@ -710,7 +712,7 @@ def main(argv=None) -> int:
         import battle_ticks
         shutil.rmtree(OUT / "profile", ignore_errors=True)
         shutil.rmtree(OUT / "ticks", ignore_errors=True)
-        shutil.copytree(root / "generated" / "lifted" / "live" / "profile", OUT / "profile")
+        battle_ticks.seed_profile(root / "generated" / "lifted" / "live" / "profile", OUT / "profile")
         rome2 = OUT / "profile" / "The Creative Assembly" / "Rome2"
         prefs = rome2 / "scripts" / "preferences.script.txt"
         prefs_at_start = (f"sha256 {battle_ticks.sha256(prefs)} (from {root / 'generated' / 'lifted' / 'live' / 'profile'})"

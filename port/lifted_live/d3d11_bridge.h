@@ -173,4 +173,15 @@ void d3d11_bridge_copy_stats(uint64_t out[D3D11_BRIDGE_COPY_STATS]);
 #define D3D11_BRIDGE_UNMAP_TIMES 3u
 void d3d11_bridge_unmap_times(uint64_t out[D3D11_BRIDGE_UNMAP_TIMES]);
 
+/* Checked Unmaps (live.exe --d3d11-check-unmaps 1; off by default): after the host's Unmap of a dynamic buffer
+ * the bridge keeps a shadow of for its lifetime (a WRITE_DISCARD or WRITE_NO_OVERWRITE map of it), the buffer
+ * is copied to a staging buffer, read back and compared byte for byte with that shadow, which is what the guest
+ * holds as the buffer's contents. Each comparison waits for the GPU. The first 16 Unmaps whose bytes differ are
+ * also "[d3d11 check]" lines on stdout. Call before the first Map. d3d11_bridge_check_stats: [0] Unmaps compared,
+ * [1] bytes compared, [2] Unmaps whose bytes differed, [3] bytes that differed, [4] Unmaps of such shadows not
+ * compared (on a deferred context, or of a texture). */
+void d3d11_bridge_check_unmaps(int on);
+#define D3D11_BRIDGE_CHECK_STATS 5u
+void d3d11_bridge_check_stats(uint64_t out[D3D11_BRIDGE_CHECK_STATS]);
+
 #endif /* ROME2_D3D11_BRIDGE_H */
