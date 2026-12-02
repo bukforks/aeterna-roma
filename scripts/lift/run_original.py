@@ -61,7 +61,8 @@ WHAT A LAUNCH DOES, in order (menu):
      (STATE/owner_profile_last_look.json, else the last run's launch.json). A `menu` refused for a change there
      adds it to STATE/run_original.blocked and takes the list now as the last look: the owner's removal of the note
      is what accepts it.
-  2. The machine's live-run slot (scripts/lift/live_lock.py): at most one live.exe, orig32.exe or Rome2.exe. With the
+  2. The machine, exclusively (scripts/lift/live_lock.py: every live-run slot): no live.exe or orig32.exe runs beside
+     Rome2.exe, whose records and timings the lifted runs are compared with. With the
      slot held, the checks once more, then this run's note STATE/run_original.blocked, "NOT COMPLETE", before anything
      else: it stays if the launcher ends before step 9 is done. A launch that ends before the game is started (a
      watcher that did not arm) takes it away.

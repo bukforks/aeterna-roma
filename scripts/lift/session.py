@@ -1,6 +1,6 @@
 """One scripted session of the lifted build, a battle played to its end and the game's own quit, and its check.
 
-    python scripts/lift/session.py run <label> [--route ROUTE] [--limit S] [--lock-wait S] [--dry-run]
+    python scripts/lift/session.py run <label> [--route ROUTE] [--limit S] [--lock-wait S] [--exclusive] [--dry-run]
     python scripts/lift/session.py check <run folder or run.txt> [--route ROUTE]
     python scripts/lift/session.py routes
 
@@ -9,7 +9,10 @@ with the route's switches in scripts\\user.script.txt, this checkout's lock and 
 --max-insns 0 and a wall-clock limit, its output written as it comes to generated/lifted/battle_ticks/<label>/run.txt,
 the stall watch with guest thread dumps, summary.json). The route gives the start-up mode, the switches and live.exe's
 scripted input (--input): its steps, each a few events at frames counted from a line the game logs (on:TEXT), with
-where each position comes from. --dry-run prints battle_ticks.py's command line and runs nothing.
+where each position comes from. --dry-run prints battle_ticks.py's command line and runs nothing. The live-run slot
+is a shared one, as battle_ticks.py run's is (a functional session may share the machine with other ordinary runs);
+--exclusive hands battle_ticks.py --exclusive, the machine to the session alone, for a session whose times are a
+speed figure.
 
 check: the route's markers in the run's log, each after the one before (the runner's lines: probe first hits of
 port/lifted_live/probes.tsv and the quit lines of scripts/lift/gameplay_ladder.py), no STOP line, no WM_CLOSE for the
@@ -272,7 +275,8 @@ def events_of(route: Route) -> str:
     return ";".join(e for step in route.steps for e in step.events)
 
 
-def command(label: str, route: Route, limit: float | None = None, lock_wait: float | None = None) -> list[str]:
+def command(label: str, route: Route, limit: float | None = None, lock_wait: float | None = None,
+            exclusive: bool = False) -> list[str]:
     """battle_ticks.py run's command line for the route."""
     cmd = [sys.executable, str(Path(battle_ticks.__file__)), "run", label, "--mode", route.mode, "--max-frames", "0",
            "--limit", str(int(limit or route.limit)), "--stall", str(int(route.stall))]
@@ -294,6 +298,8 @@ def command(label: str, route: Route, limit: float | None = None, lock_wait: flo
         cmd.append("--last-frame")
     if lock_wait is not None:
         cmd += ["--lock-wait", str(int(lock_wait))]
+    if exclusive:
+        cmd.append("--exclusive")
     return cmd
 
 
@@ -348,6 +354,8 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--route", default=next(iter(ROUTES), None), choices=sorted(ROUTES))
     r.add_argument("--limit", type=float, help="seconds: live.exe --max-seconds (default: the route's)")
     r.add_argument("--lock-wait", type=float, help="wait at most S s for this checkout's lock and a live-run slot (exit 3)")
+    r.add_argument("--exclusive", action="store_true", help="the machine to the session alone (every live-run slot); "
+                                                            "default: one shared slot")
     r.add_argument("--dry-run", action="store_true")
     c = sub.add_parser("check")
     c.add_argument("run", type=Path)
@@ -365,7 +373,7 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("no route is defined")
     route = ROUTES[args.route]
     if args.what == "run":
-        cmd = command(args.label, route, args.limit, args.lock_wait)
+        cmd = command(args.label, route, args.limit, args.lock_wait, args.exclusive)
         print(subprocess.list2cmdline(cmd))
         if args.dry_run:
             return 0

@@ -402,10 +402,17 @@ class RunTests(unittest.TestCase):
             return real([sys.executable, "-I", str(fake), "--stop-file", cmd[cmd.index("--stop-file") + 1], "--logs", str(logs),
                          *self.fake_args], log, **kw)
 
-        slot = unittest.mock.Mock()
+        slot = unittest.mock.Mock(mode="shared")
+        self.asked: list[bool] = []  # acquire's exclusive
+
+        def acquire(*a, exclusive=True, **k):
+            self.asked.append(exclusive)
+            slot.mode = "exclusive" if exclusive else "shared"
+            return slot
+
         for target, name, value in ((battle_ticks, "OUT", self.out), (battle_ticks, "LIVE", self.live),
                                     (battle_ticks.live_lock, "checkout_lock", lambda *a, **k: slot),
-                                    (battle_ticks.live_lock, "acquire", lambda *a, **k: slot),
+                                    (battle_ticks.live_lock, "acquire", acquire),
                                     (battle_ticks.run_archive, "commit", lambda *a, **k: ("0" * 40, False)),
                                     (battle_ticks.run_log, "run", run), (battle_ticks.run_log, "launcher_line", lambda *a, **k: "launcher: x"),
                                     (battle_ticks.run_log, "desktop_modes", lambda: "one mode"),
@@ -480,6 +487,13 @@ class RunTests(unittest.TestCase):
         self.assertEqual((s["verdict"], code), ("live.exe ended by itself, exit code 0", 0))
         self.assertEqual(sorted(f.name for f in (run_dir / "replays").iterdir()), ["det_input.replay"])
         self.assertEqual((run_dir / "replays" / "det_input.replay").read_bytes(), b"a replay to play")
+
+    def test_a_shared_slot_unless_exclusive(self) -> None:
+        """An ordinary run takes a shared live-run slot, --exclusive every slot; summary.json's live_slot says which."""
+        self.fake_args = ["--lines", "guest: one", "--end", "exit"]
+        self.assertEqual(self.run_it()[2]["live_slot"], "shared")
+        self.assertEqual(self.run_it("--exclusive")[2]["live_slot"], "exclusive")
+        self.assertEqual(self.asked, [False, True])
 
 
 class Sides:
@@ -694,6 +708,18 @@ class BenchTests(unittest.TestCase):
                 "frames 100-130 (the [fps] lines in that span): 10.00 frames a second over 3.0 s",
                 "foreground: not recorded by the launcher; live.exe: 2 of them made while the game's window was not the foreground one"])
             self.assertIn("the launcher's start line" if start_line else "run.txt's last write", text[0])
+
+    def test_a_shared_run_is_not_valid_for_timing(self) -> None:
+        d = self.run_dir(True)
+        (d / "summary.json").write_text(json.dumps({"live_slot": "shared"}), encoding="utf-8")
+        code, text = self.bench(d)
+        self.assertEqual(code, 1)
+        self.assertEqual(text[3], "conflict ticks 10-20: 10 ticks in 5.0 s, 2.000 ticks a second; tick to tick: median 0.500 s, "
+                                  "longest 0.500 s")  # the figures are still shown
+        self.assertTrue(text[-1].startswith("NOT VALID FOR TIMING: the run had a shared live-run slot"), text[-1])
+        (d / "summary.json").write_text(json.dumps({"live_slot": "exclusive"}), encoding="utf-8")
+        code, text = self.bench(d)
+        self.assertEqual((code, text[-1]), (0, "machine: the run had every live-run slot (summary.json live_slot: exclusive)"))
 
     def test_no_conflict_phase(self) -> None:
         d = self.run_dir(True)

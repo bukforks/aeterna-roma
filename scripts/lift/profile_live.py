@@ -4,7 +4,9 @@
 
 Samples a live.exe of its own (scripts/lift/live_private.py) on a copy of <checkout>'s lifted.dll (default: this
 checkout) with port/lifted_live/live_profile.c, so the working build can be rebuilt and run meanwhile: <checkout>'s
-lock (live_lock.checkout_lock) is held only while its build is copied and linked against. The
+lock (live_lock.checkout_lock) is held only while its build is copied and linked against. The run
+takes the machine exclusively (scripts/lift/live_lock.py: every live-run slot): its samples are a speed measurement,
+which another run on the machine would skew. The
 copy, the game's profile folder for this run and the results are in generated/lifted/live_profile/:
 
     samples.tsv         one line per look at a running thread (live_profile.c describes it)
