@@ -119,6 +119,31 @@ class MirrorTests(unittest.TestCase):
         self.assertEqual(game_mirror.build(self.game, self.game / "mirror")[0], 2, "not inside the game folder")
         self.assertEqual(game_mirror.build(self.base / "no such folder", self.mirror)[0], 2)
 
+    def test_a_short_name_on_the_way_is_not_a_reparse_point(self) -> None:
+        """A GitHub runner's temporary folder is C:\\Users\\RUNNER~1\\...: an 8.3 short name, which realpath writes
+        out in full. The mirror under it is made, and a junction on the way is still refused."""
+        import ctypes
+        buf = ctypes.create_unicode_buffer(32768)
+        if not ctypes.windll.kernel32.GetShortPathNameW(str(self.base), buf, len(buf)):
+            self.skipTest("GetShortPathNameW failed")
+        short = Path(buf.value)
+        if os.path.normcase(str(short)) == os.path.normcase(str(self.base)):
+            (self.base / "a folder with a long name").mkdir()
+            ctypes.windll.kernel32.GetShortPathNameW(str(self.base / "a folder with a long name"), buf, len(buf))
+            short = Path(buf.value)
+            if short.name.lower() == "a folder with a long name":
+                self.skipTest("this volume makes no 8.3 short names")
+        mirror = short / "checkout" / "generated" / "game_mirror" / "Total War Rome II"
+        self.assertNotEqual(Path(os.path.realpath(short)), short, "the test needs a path realpath rewrites")
+        self.assertEqual(game_mirror.refusals(game_mirror.game_folder(self.game), mirror), [])
+        code, said = game_mirror.build(self.game, mirror)
+        self.assertEqual(code, 0, said)
+        elsewhere = self.base / "elsewhere"
+        elsewhere.mkdir()
+        _winapi.CreateJunction(str(elsewhere), str(self.base / "through"))
+        self.addCleanup(os.rmdir, self.base / "through")
+        self.assertTrue(any("is a reparse point" in line for line in game_mirror.refusals(self.game, short / "through" / "m")))
+
     def test_the_game_folder_followed_through_its_junction(self) -> None:
         _winapi.CreateJunction(str(self.game), str(self.base / "Total War Rome II"))
         self.assertEqual(game_mirror.game_folder(self.base / "Total War Rome II"), Path(os.path.realpath(self.game)))
