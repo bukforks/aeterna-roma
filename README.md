@@ -7,19 +7,20 @@
 Long-horizon effort to decompile Total War: Rome II (2013) so the game can be
 recompiled as a native 64-bit executable. This remains a work in progress:
 every recorded session of the x64 build is driven by scripted input, and none
-played by hand is recorded. The whole engine is decompiled and exported. Every function is
-also lifted mechanically, instruction by instruction, into C that keeps the
-original's 32-bit pointers and data layout: 32-bit logic recompiled for x64,
-not native-width source. That lifted code runs as one x64 process
-(`port/lifted_live/live.exe`). With scripted input it boots to the front end,
-starts the Pydna historical battle from the menus, ends it (by conceding) at
-the results screen, returns to the front end and quits by the game's own Quit
-button; a campaign started through `user.script.txt` ends a turn, autosaves
-and loads that save (the "Live gameplay record" row below). Its start-up is
-compared with the original game as far as the "Live x64 run milestones" row
-says, and it runs far slower than the original (Open work). Native-width code
-is two hand-written stand-ins, off by default, and the hand-reconstructed C17
-of `port/recovered_types/` is a set of small, test-only slices, now frozen.
+played by hand is recorded. The whole engine is decompiled and exported.
+Every function is also lifted mechanically, instruction by instruction, into
+C that keeps the original's 32-bit pointers and data layout: 32-bit logic
+recompiled for x64, not native-width source. That lifted code runs as one x64
+process (`port/lifted_live/live.exe`). With scripted input it boots to the
+front end, starts the Pydna historical battle from the menus, ends it (by
+conceding) at the results screen, returns to the front end and quits by the
+game's own Quit button; a campaign started through `user.script.txt` ends a
+turn, autosaves and loads that save (the "Live gameplay record" row below).
+Its start-up is compared with the original game as far as the "Live x64 run
+milestones" row says, and it runs far slower than the original (Open work).
+Native-width code is two hand-written stand-ins, off by default, and the
+hand-reconstructed C17 of `port/recovered_types/` is a set of small, test-only
+slices, now frozen.
 
 <a href="https://ctclostio.github.io/aeterna-roma/">
   <picture>
@@ -57,7 +58,7 @@ These are separate completion axes and must not be blended into one percentage:
 | Whole-binary ABI & type contracts | 81,280 / 81,280 (100.0%) | PE-verified static contract pinning across all 81,280 canonical functions (+31 curated non-index slots), 9,639 vtables, 181 MSVC RTTI descriptors (`15` COLs), `95,747` member/ctor field entries across `6,281` vtables, and `11,299` static globals (`port/recovered_types/contracts.json` stays separate for handwritten C17 native semantics; see the next row). See `work/binary_contracts/summary.md`. |
 | Handwritten type recovery | Layer 86 · Partition 13 · frozen | Frozen by `CLAUDE.md`: no new layers, partitions or `*_ops` models in `port/recovered_types/` unless a request names the function or file, and no hand reconstruction of the CRT, Win32, OpenSSL, libcurl, Lua or FaceFX. What exists: bounded C17 reconstruction in `port/recovered_types/` pins 2,210 functions, 1,250 globals, 90 vtables and 1,747 instruction witnesses against the original image, across eleven sealed partitions, Layers 84-85 of Partition 12 and Layer 86 of Partition 13, which stays open (`3,219` cumulative REA records), with 143 native CTest suites. The last layer, 86, added 51 libcurl handle-duplication, getinfo, recv, cookie-jar, share-option, multi-init, formpost-chain and connection-cache routines with the OpenSSL close thunks and the CRT `fgets`, `fread`, `_strtoi64` and `_ltod3` helpers behind them (6 DLL exports; `0x10f10380..0x116c7fcf`), keeping 0 open direct CALL edges and 1 remaining non-proc CRT tail jump edge (`0x11695e3c`): code `CLAUDE.md` now keeps from hand reconstruction. All of it is test-only with injected effects; the live x64 build does not link it. See [progress.md](progress.md) and `docs/vfs_recovery.md`. |
 | Lifted C differential tests | 5,605,036 / 6,570,415 instructions (85.3%) | Generated tier, counted apart from the handwritten one: 81,280 of 81,280 functions are translated instruction by instruction into C (`scripts/lift/`) and match the original machine code, run natively in a debugged child process, on every comparable deterministic trial (1,279,715 trials, at least 8 per function). The axis counts the instructions those matching trials reach; 67,215 functions are reached in full and the rest are pinned only on the paths taken. Callees are stubbed, so each function is checked in isolation, at raw offsets with no named types. See `docs/lifted_tier.md` and `port/lifted/manifest.json`. |
-| Live x64 run milestones | 2 / 9 rungs (22.2%) | The lifted tier run as a real x64 process (`port/lifted_live/`), on a ladder of its own: DLL init → entry_point → VFS → adapter enumeration → device → window → first Present → menu → battle. A rung counts when the run reaches it and a comparison with the original 32-bit game passes there. Compared: DLL init, entry_point. Reached by the last run without a comparison yet: VFS, adapter enumeration, device, window, first Present, menu, battle. See `port/lifted_live/milestones.json` and `scripts/lift/milestones.py`. |
+| Live x64 run milestones | 5 / 9 rungs (55.6%) | The lifted tier run as a real x64 process (`port/lifted_live/`), on a ladder of its own: DLL init → entry_point → VFS → adapter enumeration → device → window → first Present → menu → battle. A rung counts when the run reaches it and a comparison with the original 32-bit game passes there. Compared: DLL init, entry_point, adapter enumeration, device, window. Reached by the last run without a comparison yet: VFS, first Present, menu, battle. See `port/lifted_live/milestones.json` and `scripts/lift/milestones.py`. |
 | Live gameplay record | 9 / 10 rungs | What scripted sessions of the lifted x64 build have done in the game, rung by rung: a record of its own beside the start-up ladder above, compared with nothing. A rung counts when a run log kept in the run archive satisfies its rule and the run record beside the log names the build and its source commit. Reached, by the start-up mode of the run that shows it: `front_end`: menu, the game's own quit, the front end's Quit, battle conflict, battle over; `campaign`: campaign world, campaign turn end, save; `campaign_load`: load (5 run logs). Not established: BattleCompleted. See `port/lifted_live/gameplay_ladder.json` and `scripts/lift/gameplay_ladder.py`. |
 | Latest admitted x64 milestone | 150 / 150 decision-and-caller bytes (100%) | The `entry_point` entry decision: the frozen selector, conditional registration-data interval, and two caller/continuation windows compose the admitted 400-byte nonempty ordinary-domain parent in a standalone test-only route. |
 | Playable/game-equivalent reconstruction | <1% (planning estimate) | The figure is a planning estimate, not a measurement: no file computes it and no measure of game equivalence is defined. What runs is the lifted build (`port/lifted_live/live.exe`): every function of `empire.retail.dll` translated mechanically into C that keeps the original's 32-bit pointers and data layout, recompiled for x64, with x64 shims standing in for its Windows, Direct3D 11 and DirectSound 8 imports; it is lifted 32-bit-width logic, not native-width source. Its main loop, renderer, UI, audio, battles, campaign and saves run as that lifted code. Driven by scripted input, it boots to the front end, starts the Pydna historical battle from the menus, ends it (by conceding) at the results screen, returns to the front end and quits by the game's own Quit; a campaign started through `user.script.txt` ends a turn, autosaves and loads that save (the "Live gameplay record" row); its start-up is compared with the original as far as the "Live x64 run milestones" row says. Not done: play by a person; the original's speed; Bink videos, Steam and networking (their imports answer that nothing is there); a battle inside a campaign; a save and a load made from the game's menus; comparisons with the original past start-up; native-width code beyond two stand-ins, off by default (Open work). |
@@ -82,15 +83,19 @@ layers.
   through `audio_bridge.c` (the lifted Wwise plays sound; XAudio2 stays refused
   because it calls the guest back on its own threads); 379 of 615 static
   imports have a shim. It renders the main menu: the game's own "TIME TO FIRST
-  FRAME" line came after 132 to 186 s in the runs recorded since 2026-11-28,
+  FRAME" line came after 132 to 186 s in the runs recorded from 2026-11-28,
   with the 400 hottest functions of `hot_functions.tsv` compiled `/O2`, and
-  the menu then presents 155 to 163 frames a second at 3840x2160 (the `[fps]`
-  lines of the run the ladder is recorded from). With scripted clicks
+  after 114 to 118 s in the integration's runs of 2026-12-01. The menu
+  presented 155 to 163 frames a second at 3840x2160 with its window in front
+  (the `[fps]` lines of the ladder's run of `54f73b1`); the ladder's run of
+  2026-12-01, whose window Windows kept behind another, presented 30.00, which
+  `fps_report.py` calls not valid for timing. With scripted clicks
   (`--input`; the gate's recipe, `milestones.LADDER_RUN_ARGS`) it starts the
   prologue, loads "The Siege of Capua", plays the battle's opening cutscene
   and starts its conflict phase: the battle rung, the probe at `0x1018583f` of
-  `port/lifted_live/probes.tsv`, first hit 319.983 s into that run at frame
-  437, where its 50 frames from 400 to 450 came at 3.35 a second. Since then
+  `port/lifted_live/probes.tsv`, first hit 319.983 s into the run of `54f73b1`
+  at frame 437, where its 50 frames from 400 to 450 came at 3.35 a second, and
+  281.271 s into the ladder's run of 2026-12-01 (`3907fb5`). Since then
   357 functions of the battle's conflict phase, chosen from profiles of the
   Pydna replay (`port/lifted_live/battle_profile.tsv`), are compiled `/O2` as
   well (757 hot forms, each verified): over ticks 280-387 of that replay the
@@ -98,17 +103,18 @@ layers.
   10.62 a second, with all 388 tick logs identical to the reference replay
   (lane m-perf, 2026-12-01). The full
   `scripts/lift/gate.py` builds, compares start-up and `entry_point`, runs the
-  self-tests and replays that run (443 s and 454 s in its two recordings). No
+  self-tests and replays that run (443 s and 454 s in its two recordings at
+  `54f73b1`, 462 s at `3907fb5`). No
   run changes the desktop's display mode: the bridge creates the game's
   exclusive full-screen swap chain windowed and refuses
   `SetFullscreenState(TRUE)`, and `live.exe` and `orig32.exe` call
   `SetProcessDPIAware`. Compared with the original 32-bit game: the DLL
-  start-up (`compare_orig.py`: 10,916 import calls identical, 0 dwords
+  start-up (`compare_orig.py`: 10,922 import calls identical, 0 dwords
   unexplained) and `entry_point` from inside (`compare_orig.py --entry`: both
-  runs to the call of `0x100ed3c0`, 61,257 import calls identical, 0 dwords
+  runs to the call of `0x100ed3c0`, 61,263 import calls identical, 0 dwords
   unexplained; `port/lifted_live/verify_entry.json`), and on to the main
   thread's first `_beginthreadex` (`compare_orig.py --entry 1169b63d`, the
-  gate's `first-thread` step, no rung: 61,463 import calls identical, 0 dwords
+  gate's `first-thread` step, no rung: 61,469 import calls identical, 0 dwords
   unexplained; `verify_first_thread.json`). The original with its threads
   running repeats its calls from run to run to the VFS line `0x100e8e69`,
   except where the engine allocator calls `VirtualAlloc`
@@ -118,12 +124,16 @@ layers.
   of `live.exe` to the menu (`scripts/lift/watch_lifted.py --menu --dpi-aware
   0`, the original's DPI condition; `port/lifted_live/verify_rungs.json`), the
   adapter rung (73 Direct3D lines) and the device rung (74) are the same, and
-  so is the game's `gfx.log.txt` (13 lines). Not compared, each difference
-  classed in `docs/live_import_policy.md` (every constant answer of the
-  shims, with file:line and callers): VFS (the lane's game folder is a
-  junction, which adds one attribute query of `data\boot.pack`;
-  `mods.log.txt` is the same), window (DirectInput's `DIEmWin` window,
-  because the lifted window had the foreground and the original's did not),
+  so is the game's `gfx.log.txt` (13 lines). The window rung is the same when
+  the lifted window, like the original's, does not get the foreground: so in
+  the integration's watched run of 2026-12-01 (`live.exe` `580797ad...`, the
+  build the ladder's run used; Windows refused the launcher the right to pass
+  on the foreground), while lane m-rungs' runs, whose window had the
+  foreground, also had DirectInput's `DIEmWin` window. The ladder records
+  those three rungs as compared. Not compared, each difference classed in
+  `docs/live_import_policy.md` (every constant answer of the shims, with
+  file:line and callers): VFS (the lane's game folder is a junction, which
+  adds one attribute query of `data\boot.pack`; `mods.log.txt` is the same),
   first Present (4 lines of the bridge's display policy, and 12 original and
   5 lifted DXGI lines whose cause is not established) and menu
   (`steam_api.dll`'s own 2-line message, `SteamAPI_Init() failed`); in every
