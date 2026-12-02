@@ -1,7 +1,7 @@
 {
   "tool": "scripts/lift/gameplay_ladder.py --record",
   "about": "what scripted sessions of the lifted x64 build have done in the game; compared with nothing (the start-up ladder is port/lifted_live/milestones.json)",
-  "reached": 14,
+  "reached": 15,
   "rungs": 15,
   "rung": [
     {
@@ -812,7 +812,52 @@
       "run": [
         "mode=front_end"
       ],
-      "status": "not established"
+      "status": "REACHED",
+      "evidence": [
+        "REACHED: guest address 11056dba, first at 104.808 s, thread 31124 (main)",
+        "REACHED: guest address 1018583f, first at 256.006 s, thread 15904",
+        "REACHED: guest address 102224d8, first at 300.259 s, thread 31124 (main)",
+        "REACHED: guest address 110a47c9, first at 312.602 s, thread 31124 (main)",
+        "REACHED: guest address 110a4ca6, first at 339.891 s, thread 31124 (main)",
+        "REACHED: guest address 11049c35, first at 342.709 s, thread 31124 (main)",
+        "summary.json: mode front_end"
+      ],
+      "archive": "20261202-075106-652b1da41d",
+      "log_sha256": "035c97391e888b42df817124fc6d65cd8e1b4f61e6348340b0c5666d28560339",
+      "log": "generated/lifted/battle_ticks/br1_fe_sess/run.txt",
+      "build": {
+        "live_exe_sha256": "7675fcf94603222824aa6b088d0a966bf1db2dd259e8a1fdbdbb1e47785f6737",
+        "lifted_dll_sha256": "6327399f7c420be4de0dc9cfb00b84d9570033560931303bfd718a36ebb86ae5",
+        "source_commit": "652b1da41def9b9c6494e92d59307c0982ce9467",
+        "source_changed": false,
+        "mode": "front_end",
+        "switches": [
+          "DUMP_TICKLOGS 8000"
+        ],
+        "arguments": [
+          "--image",
+          "generated\\lifted\\live\\image.bin",
+          "--game-dir",
+          "Total War Rome II",
+          "--profile",
+          "generated\\lifted\\battle_ticks\\br1_fe_sess\\profile",
+          "--max-insns",
+          "0",
+          "--max-frames",
+          "0",
+          "--max-seconds",
+          "1800",
+          "--stop-file",
+          "generated\\lifted\\battle_ticks\\br1_fe_sess\\stop.request",
+          "--input",
+          "on:TIME TO FIRST FRAME;250:move:35,985@3840x2160;290:move:150,964@3840x2160;310:click:220,964@3840x2160;450:click:2034,1182@3840x2160;600:click:1793,1363@3840x2160;on:Imposter quality;300:click:1920,147@3840x2160;350:click:1920,147@3840x2160;440:key:ESCAPE;500:click:22,20@3840x2160;570:click:1920,853@3840x2160;640:click:1882,1036@3840x2160;730:click:1920,1106@3840x2160;1000:click:1920,1456@3840x2160;1100:click:1920,1456@3840x2160;1500:click:32,2115@3840x2160;1600:click:1882,1177@3840x2160;2000:click:32,2115@3840x2160;2100:click:1882,1177@3840x2160;2700:click:32,2115@3840x2160;2800:click:1882,1177@3840x2160;3600:click:32,2115@3840x2160;3700:click:1882,1177@3840x2160;5000:click:32,2115@3840x2160;5100:click:1882,1177@3840x2160",
+          "--screenshots",
+          "2100:generated\\lifted\\battle_ticks\\br1_fe_sess\\shots\\frame_2100.bmp;2560:generated\\lifted\\battle_ticks\\br1_fe_sess\\shots\\frame_2560.bmp;2800:generated\\lifted\\battle_ticks\\br1_fe_sess\\shots\\frame_2800.bmp;3000:generated\\lifted\\battle_ticks\\br1_fe_sess\\shots\\frame_3000.bmp;3400:generated\\lifted\\battle_ticks\\br1_fe_sess\\shots\\frame_3400.bmp",
+          "--native",
+          "1"
+        ]
+      },
+      "recorded": "2026-12-02"
     }
   ]
 }
