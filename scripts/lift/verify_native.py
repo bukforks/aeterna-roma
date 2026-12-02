@@ -17,6 +17,7 @@ A stand-in is admitted when all of these hold for the sources it is built from:
     python scripts/lift/verify_native.py replay [--lock-wait S] [--no-run]
     python scripts/lift/verify_native.py admit [--iterations N]
     python scripts/lift/verify_native.py check [--quick]
+    python scripts/lift/verify_native.py measure ENTRY [--pairs N] [--lock-wait S] [--no-run]
 
 replay   builds (build_live.py), runs (d) and writes generated/lifted/native_check/replay_identity.json; the
          recorded calls go to generated/lifted/native_check/cases.bin and a copy named by its SHA-256 to
@@ -27,14 +28,32 @@ admit    (a)-(c) now, (d) from replay_identity.json, which must be of this build
 check    admitted.json against this checkout: every NATIVE entry admitted, the sources (SHA-256 of the file with LF
          line ends) and ledger rows the admission recorded, its counts. Without --quick also (a)'s build and lifting
          and (b)/(c) on the recorded calls again, when the recorded file is on this machine (else a NOT CHECKED
-         line). gate.py's native-admit step. Exit 1 on a failure.
+         line). gate.py's native-admit step. Exit 1 on a failure. It also prints port/native/measured.json's
+         effects; a measurement of other sources than the admitted ones, or of a stand-in no longer on by default,
+         is a NOT CURRENT line, one of a stand-in that is not admitted a failure.
+measure  an admitted stand-in's speed effect: builds, then with this checkout's lock and the machine to itself
+         (every live-run slot) for all of it, N pairs (default 3) of Pydna replay runs (battle_ticks.py run), the
+         stand-in as live.exe runs it by default (--native-on for one off by default) and with --native-skip ENTRY
+         (the others as by default), alternating on/off, off/on, on/off, ... Each run's battle timing is
+         battle_ticks.py bench --from-tick 280: the battle load (tick 0 to the game's first frame), the time to the
+         last tick, ticks 280-387 a second and frames a second over them. Rules: every run clean with the 388 ticks
+         and conditions of the first run, of one build (lifted.dll, live.exe) and slot mode exclusive, no Present
+         answered DXGI_STATUS_OCCLUDED, the display mode unchanged, the stand-in run natively in each on run and
+         never in an off run, and the window in front at every look of every run or behind at every look of every
+         run (rates behind another window are not comparable with rates in front). Writes
+         generated/lifted/native_check/measure_<entry>.json, and when the rules hold the entry's block of
+         port/native/measured.json (the others kept), each run's log kept by run_archive.py in
+         %LOCALAPPDATA%\\aeterna\\runs; else exit 1 and measured.json untouched. --no-run writes the
+         record from the runs already on disk (labels measure_<entry>_<on|off>_<k>).
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
 import datetime
 import hashlib
+import io
 import json
 import os
 import re
@@ -506,6 +525,10 @@ def cmd_check(args) -> int:
     names = ", ".join(f["entry"] for f in record.get("functions", []))
     t = (record.get("replay") or {}).get("ticks") or {}
     print(f"admitted {names}: sources and ledger rows as admitted; replay ticks identical {t.get('identical')} of {t.get('both')}")
+    lines, failed = measured_lines(json.loads(MEASURED.read_text(encoding="utf-8")) if MEASURED.is_file() else None, record)
+    for line in lines:
+        print(line)
+    problems += failed
     if not args.quick and not problems:
         if not IMAGE_PATH.exists():
             print("NOT CHECKED: the build's lifting and the recorded calls: no game image in this checkout")
@@ -535,6 +558,298 @@ def cmd_check(args) -> int:
     return 1 if problems else 0
 
 
+# ---- measure: a stand-in's speed effect ---------------------------------------------------------------------------
+
+MEASURED = NATIVE_DIR / "measured.json"
+PAIRS = 3
+FROM_TICK = 280  # battle_ticks.py bench's window: the replay's ticks 280-387, past the conflict phase's start (276)
+DEFAULT_OFF = re.compile(r"g_native_default_off\[\]\s*=\s*\{([^}]*)\}")
+SKIPPED_LINE = re.compile(r"^native stand-ins skipped:\s+(.*?) \(--native-skip\)$", re.M)
+PRESENTED_LINE = re.compile(r"^frames presented:\s+(\d+), (\d+) of them answered DXGI_STATUS_OCCLUDED", re.M)
+LOOKS = re.compile(r"in the foreground at (\d+) of (\d+) looks")
+# battle_ticks.py bench's lines
+BENCH_TIMES = re.compile(r"tick 0 logged at ([\d.]+) s; first frame \(TIME TO FIRST FRAME line\) at ([\d.]+) s; "
+                         r"tick (\d+) logged at ([\d.]+) s")
+BENCH_TICKS = re.compile(r"^(?:conflict ticks|ticks \(--from-tick\)) (\d+)-(\d+): (\d+) ticks in ([\d.]+) s, ([\d.]+) ticks a "
+                         r"second; tick to tick: median ([\d.]+) s, longest ([\d.]+) s$", re.M)
+BENCH_FPS = re.compile(r"^frames (\d+)-(\d+) \(the \[fps\] lines in that span\): ([\d.]+) frames a second over ([\d.]+) s$", re.M)
+# what the record compares, on against off: the battle load (tick 0 to the first frame), the last tick's time from
+# live.exe's start, ticks a second and frames a second from FROM_TICK to the last tick
+FIGURES = ("load_s", "last_tick_s", "ticks_per_s", "fps")
+
+
+def default_off(root: Path = ROOT) -> set[int]:
+    """live_main.c's g_native_default_off: the admitted stand-ins live.exe leaves off unless --native-on names them."""
+    m = DEFAULT_OFF.search((root / "port" / "lifted_live" / "live_main.c").read_text(encoding="utf-8"))
+    if m is None:
+        raise SystemExit("port/lifted_live/live_main.c: no g_native_default_off[] = {...}")
+    return {int(x, 16) for x in re.findall(r"0x([0-9A-Fa-f]+)", m.group(1))}
+
+
+def measure_order(pairs: int) -> list[tuple[str, int]]:
+    """(side, pair) of the runs in their order: on/off, off/on, on/off, ..., so a drift over the hold falls on both."""
+    out = []
+    for k in range(1, pairs + 1):
+        out += [("on", k), ("off", k)] if k % 2 else [("off", k), ("on", k)]
+    return out
+
+
+def measure_label(entry: int, side: str, k: int) -> str:
+    return f"measure_{hexa(entry)}_{side}_{k}"
+
+
+def measure_args(entry: int, side: str, off_by_default: bool) -> list[str]:
+    """battle_ticks.py run's arguments for a side: off skips the stand-in, on runs it as live.exe does by default
+    (named with --native-on when it is off by default); the other stand-ins as by default on both."""
+    if side == "off":
+        return ["--live-args", f"--native-skip {hexa(entry)}"]
+    return ["--live-args", f"--native-on {hexa(entry)}"] if off_by_default else []
+
+
+def bench_figures(text: str) -> dict:
+    """battle_ticks.py bench's figures from its lines (None where a line is missing)."""
+    out = dict.fromkeys(("tick0_s", "first_frame_s", "last_tick", "last_tick_s", "load_s", "from_tick", "ticks", "span_s",
+                         "ticks_per_s", "tick_median_s", "tick_longest_s", "frames", "fps", "fps_span_s"))
+    m = BENCH_TIMES.search(text)
+    if m:
+        out.update(tick0_s=float(m.group(1)), first_frame_s=float(m.group(2)), last_tick=int(m.group(3)),
+                   last_tick_s=float(m.group(4)), load_s=round(float(m.group(2)) - float(m.group(1)), 1))
+    m = BENCH_TICKS.search(text)
+    if m:
+        out.update(from_tick=int(m.group(1)), ticks=int(m.group(3)), span_s=float(m.group(4)), ticks_per_s=float(m.group(5)),
+                   tick_median_s=float(m.group(6)), tick_longest_s=float(m.group(7)))
+    m = BENCH_FPS.search(text)
+    if m:
+        out.update(frames=int(m.group(2)) - int(m.group(1)), fps=float(m.group(3)), fps_span_s=float(m.group(4)))
+    return out
+
+
+def measure_run(run_dir: Path) -> dict:
+    """One run: its summary.json, live.exe's report lines and battle_ticks.py bench's figures."""
+    import battle_ticks  # noqa: PLC0415
+    summary = json.loads((run_dir / "summary.json").read_text(encoding="utf-8")) if (run_dir / "summary.json").is_file() else {}
+    text = (run_dir / "run.txt").read_text(encoding="utf-8", errors="replace") if (run_dir / "run.txt").is_file() else ""
+    printed = io.StringIO()
+    with contextlib.redirect_stdout(printed):
+        code = battle_ticks.bench(argparse.Namespace(dir=str(run_dir), from_tick=FROM_TICK)) if summary else None
+    looks = LOOKS.search(summary.get("foreground") or "")
+    presented = PRESENTED_LINE.findall(text)
+    skipped = SKIPPED_LINE.findall(text)
+    return {"run": str(run_dir), **{k: summary.get(k) for k in (
+        "verdict", "clean", "exit_code", "seconds", "tick_logs", "desync", "display_mode_changed", "live_slot",
+        "live_exe_sha256", "lifted_dll_sha256", "source_commit", "source_changed", "started_at", "foreground")},
+        "in_front": [int(looks.group(1)), int(looks.group(2))] if looks else None,
+        "presented": int(presented[-1][0]) if presented else None, "occluded": int(presented[-1][1]) if presented else None,
+        "native": run_lines(run_dir)["native"], "skipped": skipped[-1].split() if skipped else [],
+        "bench_exit": code, **bench_figures(printed.getvalue())}
+
+
+def spread(values: list) -> dict:
+    known = [v for v in values if v is not None]
+    if not known or len(known) != len(values):
+        return {"values": values, "mean": None, "min": None, "max": None}
+    return {"values": values, "mean": round(sum(known) / len(known), 3), "min": min(known), "max": max(known)}
+
+
+def window_of(runs: list[dict]) -> str:
+    looks = [r.get("in_front") for r in runs]
+    if not looks or any(x is None or not x[1] for x in looks):
+        return "not looked at in every run"
+    if all(x[0] == x[1] for x in looks):
+        return "in front at every look of every run"
+    if all(x[0] == 0 for x in looks):
+        return "behind another window at every look of every run"
+    return "in front at some looks and behind at others"
+
+
+def measure_record(entry: int, off_by_default: bool, runs: list[tuple[str, int, Path]]) -> dict:
+    """measure's record from the runs' folders (side, pair, folder), in their order; ticks against the first run's."""
+    import battle_ticks  # noqa: PLC0415
+    rows = [{"side": side, "pair": k, **measure_run(run_dir)} for side, k, run_dir in runs]
+    first = runs[0][2] / "ticks"
+    base, base_conditions = battle_ticks.load(first), battle_ticks.conditions(first)
+    for row, (_, _, run_dir) in zip(rows, runs):
+        t = battle_ticks.compared(base, battle_ticks.load(run_dir / "ticks"))
+        different, unrecorded, _ = battle_ticks.condition_differences(base_conditions, battle_ticks.conditions(run_dir / "ticks"))
+        row["ticks"] = {k: t.get(k) for k in ("a", "b", "both", "identical", "differing", "first_difference")}
+        row["conditions"] = {"same": not different and not unrecorded, "different": different, "not_recorded": unrecorded}
+    sides = {side: {f: spread([r.get(f) for r in rows if r["side"] == side]) for f in FIGURES} for side in ("on", "off")}
+    effect = {}
+    for f in FIGURES:
+        on, off = sides["on"][f]["mean"], sides["off"][f]["mean"]
+        effect[f] = None if on is None or off is None else {"on_minus_off": round(on - off, 3),
+                                                             "on_over_off": round(on / off, 4) if off else None}
+    record = {"written": datetime.datetime.now().isoformat(timespec="seconds"), "tool": "scripts/lift/verify_native.py measure",
+              "entry": hexa(entry), "core": CORES.get(entry), "default": "off" if off_by_default else "on",
+              "sources": sources(entry), "replay": {"path": str(REPLAY), "sha256": REPLAY_SHA256, "ticks": TICKS},
+              "from_tick": FROM_TICK, "pairs": max((k for _, k, _ in runs), default=0),
+              "order": [f"{side} {k}" for side, k, _ in runs],
+              "build": {k: rows[0].get(k) for k in ("lifted_dll_sha256", "live_exe_sha256", "source_commit", "source_changed")},
+              "window": window_of(rows), "sides": sides, "effect": effect, "runs": rows}
+    record["problems"] = measure_problems(record)
+    return record
+
+
+def measure_problems(r: dict) -> list[str]:
+    """measure's rules over its record (the module text)."""
+    out = []
+    runs, entry = r.get("runs") or [], r.get("entry")
+    for side in ("on", "off"):
+        if not any(x.get("side") == side for x in runs):
+            out.append(f"no {side} run")
+    for x in runs:
+        name = f"{x.get('side')} run {x.get('pair')}"
+        t, native = x.get("ticks") or {}, x.get("native") or {}
+        if not x.get("clean") or x.get("desync"):
+            out.append(f"{name}: verdict {x.get('verdict')}, clean {x.get('clean')}, desync {x.get('desync')}")
+        if not (t.get("a") == t.get("b") == t.get("both") == t.get("identical") == TICKS) or t.get("differing"):
+            out.append(f"{name}: {t.get('identical')} of its {t.get('b')} ticks identical with the first run's {t.get('a')} (of {TICKS})")
+        if not (x.get("conditions") or {}).get("same"):
+            out.append(f"{name}: conditions not the first run's or not recorded: "
+                       + "; ".join((x.get("conditions") or {}).get("different", []) + (x.get("conditions") or {}).get("not_recorded", [])))
+        if x.get("live_slot") != "exclusive":
+            out.append(f"{name}: live-run slot {x.get('live_slot')}, not the machine to itself")
+        if x.get("display_mode_changed") is None or x.get("display_mode_changed"):  # "" when the mode stayed
+            out.append(f"{name}: display mode changed: {x.get('display_mode_changed') or 'not recorded'}")
+        if x.get("occluded") != 0:
+            out.append(f"{name}: {x.get('occluded')} of {x.get('presented')} Presents answered DXGI_STATUS_OCCLUDED")
+        if native.get("mode") != "on":
+            out.append(f"{name}: live.exe reports the stand-ins {native.get('mode')}")
+        ran = (native.get(entry) or {}).get("ran")
+        if x.get("side") == "on" and not ran:
+            out.append(f"{name}: {entry} never ran natively")
+        if x.get("side") == "off" and (ran or entry not in x.get("skipped", [])):
+            out.append(f"{name}: {entry} ran natively {ran} times, skipped {' '.join(x.get('skipped', [])) or 'none'}")
+        for f in FIGURES:
+            if x.get(f) is None:
+                out.append(f"{name}: no {f} from battle_ticks.py bench (exit {x.get('bench_exit')})")
+    for key in ("lifted_dll_sha256", "live_exe_sha256"):
+        if len({x.get(key) for x in runs}) > 1:
+            out.append(f"the runs are of different builds ({key})")
+    if r.get("window") not in ("in front at every look of every run", "behind another window at every look of every run"):
+        out.append(f"window {r.get('window')}: " + ", ".join(f"{x.get('side')} {x.get('pair')} in front at "
+                                                             f"{(x.get('in_front') or ['?', '?'])[0]} of {(x.get('in_front') or ['?', '?'])[1]}"
+                                                             for x in runs))
+    return out
+
+
+def effect_text(m: dict) -> str:
+    """A measured block in one line."""
+    s, e = m.get("sides") or {}, m.get("effect") or {}
+
+    def pair(f: str, unit: str, fmt: str) -> str:
+        on, off = (s.get("on") or {}).get(f, {}).get("mean"), (s.get("off") or {}).get(f, {}).get("mean")
+        if on is None or off is None:
+            return f"{f} not measured"
+        d = e.get(f) or {}
+        return f"{on:{fmt}}{unit} on, {off:{fmt}}{unit} off ({d.get('on_minus_off'):+{fmt}}{unit}, x{d.get('on_over_off')})"
+    return (f"{m.get('default')} by default; means of {m.get('pairs')} pairs, window {m.get('window')}: battle load "
+            f"{pair('load_s', ' s', '.1f')}; last tick at {pair('last_tick_s', ' s', '.1f')}; ticks {m.get('from_tick')}-{TICKS - 1} "
+            f"{pair('ticks_per_s', '/s', '.3f')}; frames {pair('fps', '/s', '.2f')}; lifted.dll "
+            f"{str((m.get('build') or {}).get('lifted_dll_sha256'))[:8]}")
+
+
+def measured_lines(measured: dict | None, admitted: dict, root: Path = ROOT) -> tuple[list[str], list[str]]:
+    """check's lines for port/native/measured.json and its failures: a measured stand-in that is not admitted."""
+    if measured is None:
+        return [f"NOT CHECKED: no measured effect ({MEASURED.relative_to(ROOT).as_posix()}: verify_native.py measure ENTRY)"], []
+    lines, failed = [], []
+    entries = {f["entry"]: f for f in admitted.get("functions", [])}
+    off = {hexa(e) for e in default_off(root)}
+    for m in measured.get("functions", []):
+        e = m.get("entry")
+        if e not in entries:
+            failed.append(f"{e}: measured ({MEASURED.name}) but not admitted")
+            continue
+        lines.append(f"measured {e}: {effect_text(m)}")
+        if m.get("sources") != entries[e].get("sources"):
+            lines.append(f"NOT CHECKED: {e}'s measured effect is of other sources than its admission (verify_native.py measure {e})")
+        if (e in off) != (m.get("default") == "off"):
+            lines.append(f"NOT CHECKED: {e} was measured {m.get('default')} by default and is "
+                         f"{'off' if e in off else 'on'} by default now (verify_native.py measure {e})")
+    return lines, failed
+
+
+def cmd_measure(args) -> int:
+    entry = int(args.entry, 16)
+    if entry not in native_entries():
+        print(f"measure: {hexa(entry)} is not a stand-in (live_ops.NATIVE)")
+        return 2
+    admitted = json.loads(ADMITTED.read_text(encoding="utf-8")) if ADMITTED.is_file() else {}
+    block = next((f for f in admitted.get("functions", []) if f.get("entry") == hexa(entry)), None)
+    if block is None or block.get("sources") != sources(entry):
+        print(f"measure: {hexa(entry)} is not admitted with these sources (verify_native.py replay, then admit)")
+        return 2
+    off_by_default = entry in default_off()
+    runs = [(side, k, BATTLE_OUT / measure_label(entry, side, k)) for side, k in measure_order(args.pairs)]
+    if not args.no_run:
+        if not REPLAY.is_file() or file_sha256(REPLAY) != REPLAY_SHA256:
+            print(f"measure: {REPLAY} is not the Pydna replay ({REPLAY_SHA256})")
+            return 2
+        import live_lock  # noqa: PLC0415
+        py = sys.executable
+        try:
+            with live_lock.checkout_lock("verify_native.py measure", timeout=args.lock_wait):
+                code = subprocess.run([py, str(LIFT / "build_live.py")], cwd=ROOT).returncode  # under this checkout's lock
+                if code:
+                    print(f"measure: build_live.py exit code {code}")
+                    return 2
+                for _, _, run_dir in runs:  # a run that does not come leaves no folder of an earlier measure behind
+                    shutil.rmtree(run_dir, ignore_errors=True)
+                # every run under one hold of every slot: the pairs alternate with nothing else on the machine
+                with live_lock.acquire("verify_native.py measure", timeout=args.lock_wait):
+                    for side, k, run_dir in runs:
+                        cmd = [py, str(LIFT / "battle_ticks.py"), "run", run_dir.name, "--replay", str(REPLAY), "--ticks", str(TICKS),
+                               "--limit", str(args.limit), "--report", "--exclusive", *measure_args(entry, side, off_by_default)]
+                        print("measure: " + " ".join(cmd[1:]), flush=True)
+                        code = subprocess.run(cmd, cwd=ROOT).returncode
+                        print(f"measure: {run_dir.name} exit code {code}", flush=True)
+                        if code:
+                            break
+        except TimeoutError as error:
+            print(f"measure: not run: {error}")
+            return 3
+    missing = [run_dir.name for _, _, run_dir in runs if not (run_dir / "summary.json").is_file()]
+    if missing:
+        print(f"measure: no run {', '.join(missing)}: nothing written")
+        return 1
+    record = measure_record(entry, off_by_default, runs)
+    if sources(entry) != record["sources"] or (entry in default_off()) != off_by_default:
+        record["problems"].append("the stand-in's sources or its default changed during the runs")
+    OUT.mkdir(parents=True, exist_ok=True)
+    raw = OUT / f"measure_{hexa(entry)}.json"
+    raw.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8", newline="\n")
+    for row in record["runs"]:
+        print(f"  {row['side']:3} {row['pair']}: load {row.get('load_s')} s, last tick at {row.get('last_tick_s')} s, ticks "
+              f"{row.get('ticks_per_s')}/s, frames {row.get('fps')}/s, in front at {row.get('in_front')}, "
+              f"{hexa(entry)} ran {((row.get('native') or {}).get(hexa(entry)) or {}).get('ran')}")
+    print(f"measured {hexa(entry)}: {effect_text(record)}")
+    for problem in record["problems"]:
+        print(f"  PROBLEM: {problem}")
+    print(f"written {raw}")
+    if record["problems"]:
+        print(f"measure: {MEASURED.relative_to(ROOT).as_posix()} not written")
+        return 1
+    import run_archive  # noqa: PLC0415
+    for row in record["runs"]:  # each run's log kept outside the checkout (run_archive.py), named in the record
+        summary = json.loads((Path(row["run"]) / "summary.json").read_text(encoding="utf-8"))
+        row["kept"] = str(run_archive.keep(
+            Path(row["run"]) / "run.txt", run_archive.DEFAULT_ROOT, ROOT,
+            f"run: {subprocess.list2cmdline(summary.get('command') or [])}\nrecorded by: verify_native.py measure {hexa(entry)} "
+            f"(the {row['side']} run of pair {row['pair']})",
+            {"live.exe": row.get("live_exe_sha256"), "lifted.dll": row.get("lifted_dll_sha256")}))
+        print(f"  {row['side']:3} {row['pair']}: log kept in {row['kept']}")
+    measured = json.loads(MEASURED.read_text(encoding="utf-8")) if MEASURED.is_file() else {}
+    block = {k: v for k, v in record.items() if k not in ("problems", "written", "tool")}
+    block["written"] = record["written"]
+    functions = sorted([f for f in measured.get("functions", []) if f.get("entry") != hexa(entry)] + [block], key=lambda f: f["entry"])
+    rules = __doc__.split("\nmeasure  ", 1)[1].split("\n\n")[0]
+    MEASURED.write_text(json.dumps({"tool": "scripts/lift/verify_native.py measure", "rules": "measure  " + rules.strip(),
+                                    "functions": functions}, indent=2) + "\n", encoding="utf-8", newline="\n")
+    print(f"written {MEASURED.relative_to(ROOT).as_posix()}")
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -546,8 +861,14 @@ def main(argv=None) -> int:
     a.add_argument("--iterations", type=int, default=20000, help="randomised calls per stand-in and harness (default 20000)")
     c = sub.add_parser("check", help="admitted.json against this checkout")
     c.add_argument("--quick", action="store_true", help="only what needs neither the game image nor the built tier")
+    m = sub.add_parser("measure", help="an admitted stand-in's speed effect, on against --native-skip: port/native/measured.json")
+    m.add_argument("entry", help="the stand-in's entry, hex (e.g. 1018ce70)")
+    m.add_argument("--pairs", type=int, default=PAIRS, help=f"pairs of runs, on and off (default {PAIRS})")
+    m.add_argument("--lock-wait", type=float, default=None, metavar="SECONDS", help="for this checkout's lock and the slots")
+    m.add_argument("--limit", type=int, default=LIMIT, help=f"seconds a run may take (default {LIMIT})")
+    m.add_argument("--no-run", action="store_true", help="write the record from the runs already on disk")
     args = ap.parse_args(argv)
-    return {"replay": cmd_replay, "admit": cmd_admit, "check": cmd_check}[args.cmd](args)
+    return {"replay": cmd_replay, "admit": cmd_admit, "check": cmd_check, "measure": cmd_measure}[args.cmd](args)
 
 
 if __name__ == "__main__":

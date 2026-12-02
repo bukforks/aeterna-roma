@@ -1,0 +1,568 @@
+{
+  "tool": "scripts/lift/verify_native.py measure",
+  "rules": "measure  an admitted stand-in's speed effect: builds, then with this checkout's lock and the machine to itself\n         (every live-run slot) for all of it, N pairs (default 3) of Pydna replay runs (battle_ticks.py run), the\n         stand-in as live.exe runs it by default (--native-on for one off by default) and with --native-skip ENTRY\n         (the others as by default), alternating on/off, off/on, on/off, ... Each run's battle timing is\n         battle_ticks.py bench --from-tick 280: the battle load (tick 0 to the game's first frame), the time to the\n         last tick, ticks 280-387 a second and frames a second over them. Rules: every run clean with the 388 ticks\n         and conditions of the first run, of one build (lifted.dll, live.exe) and slot mode exclusive, no Present\n         answered DXGI_STATUS_OCCLUDED, the display mode unchanged, the stand-in run natively in each on run and\n         never in an off run, and the window in front at every look of every run or behind at every look of every\n         run (rates behind another window are not comparable with rates in front). Writes\n         generated/lifted/native_check/measure_<entry>.json, and when the rules hold the entry's block of\n         port/native/measured.json (the others kept), each run's log kept by run_archive.py in\n         %LOCALAPPDATA%\\aeterna\\runs; else exit 1 and measured.json untouched. --no-run writes the\n         record from the runs already on disk (labels measure_<entry>_<on|off>_<k>).",
+  "functions": [
+    {
+      "entry": "1018ce70",
+      "core": "port/native/grid_cells.h",
+      "default": "on",
+      "sources": {
+        "port/native/live_native.c": "e2aff446f2bb5dd0def98d8b4d5b1614079b652936db8e26fb8be9973b6d8fe9",
+        "port/native/native_guest.h": "ee0dedcdf7f3de34f28fd0e94415896acfe28742238f27d2154ffefd7c440d53",
+        "port/native/grid_cells.h": "09e6a206f681441736110b46cef4c3db61dd532e36dd3c9345a56e219d72b12a",
+        "port/native/native_cases.h": "1bb02ba2c3690d171a0e262ff59cb0356249dd6be8e07306cdd02640c8b7cb1d",
+        "port/native/test_native32.c": "b32390e2ff1187709febab086f3ef7b4ea7a39754fd20996f9db683c196aeac0",
+        "port/native/test_native64.c": "c290181df2ca94fa5bcf1e00439bb0c943bd795d423b60152c88ce6f9cb327f6"
+      },
+      "replay": {
+        "path": "X:\\Sandbox\\aeterna-p-native\\generated\\lifted\\battle_ticks\\pydna_I.replay",
+        "sha256": "9371485c6b4c1aca53802f814e739f13c2e332f1d2243f141cac8b7670b4eff8",
+        "ticks": 388
+      },
+      "from_tick": 280,
+      "pairs": 3,
+      "order": [
+        "on 1",
+        "off 1",
+        "off 2",
+        "on 2",
+        "on 3",
+        "off 3"
+      ],
+      "build": {
+        "lifted_dll_sha256": "5b0a503e3d7beab6802ac487dfde2680b9b922c8b8de3e7fb746f8c17553ffa0",
+        "live_exe_sha256": "ad7aa4bc90e3b3c93041dce2e0939f2f12af15e6359ff27ff9dd426419eb7a3c",
+        "source_commit": "3d65e0d3195a7b09ae584bc1a4736e222667afa5",
+        "source_changed": false
+      },
+      "window": "in front at every look of every run",
+      "sides": {
+        "on": {
+          "load_s": {
+            "values": [
+              59.8,
+              60.6,
+              60.9
+            ],
+            "mean": 60.433,
+            "min": 59.8,
+            "max": 60.9
+          },
+          "last_tick_s": {
+            "values": [
+              181.4,
+              181.1,
+              180.7
+            ],
+            "mean": 181.067,
+            "min": 180.7,
+            "max": 181.4
+          },
+          "ticks_per_s": {
+            "values": [
+              9.608,
+              10.155,
+              10.147
+            ],
+            "mean": 9.97,
+            "min": 9.608,
+            "max": 10.155
+          },
+          "fps": {
+            "values": [
+              10.75,
+              11.15,
+              11.1
+            ],
+            "mean": 11.0,
+            "min": 10.75,
+            "max": 11.15
+          }
+        },
+        "off": {
+          "load_s": {
+            "values": [
+              71.5,
+              70.9,
+              70.5
+            ],
+            "mean": 70.967,
+            "min": 70.5,
+            "max": 71.5
+          },
+          "last_tick_s": {
+            "values": [
+              192.3,
+              190.9,
+              191.4
+            ],
+            "mean": 191.533,
+            "min": 190.9,
+            "max": 192.3
+          },
+          "ticks_per_s": {
+            "values": [
+              10.08,
+              10.114,
+              10.022
+            ],
+            "mean": 10.072,
+            "min": 10.022,
+            "max": 10.114
+          },
+          "fps": {
+            "values": [
+              11.07,
+              11.2,
+              10.91
+            ],
+            "mean": 11.06,
+            "min": 10.91,
+            "max": 11.2
+          }
+        }
+      },
+      "effect": {
+        "load_s": {
+          "on_minus_off": -10.534,
+          "on_over_off": 0.8516
+        },
+        "last_tick_s": {
+          "on_minus_off": -10.466,
+          "on_over_off": 0.9454
+        },
+        "ticks_per_s": {
+          "on_minus_off": -0.102,
+          "on_over_off": 0.9899
+        },
+        "fps": {
+          "on_minus_off": -0.06,
+          "on_over_off": 0.9946
+        }
+      },
+      "runs": [
+        {
+          "side": "on",
+          "pair": 1,
+          "run": "X:\\Sandbox\\aeterna-p-native\\generated\\lifted\\battle_ticks\\measure_1018ce70_on_1",
+          "verdict": "reached tick 387",
+          "clean": true,
+          "exit_code": 0,
+          "seconds": 182.7,
+          "tick_logs": 388,
+          "desync": false,
+          "display_mode_changed": "",
+          "live_slot": "exclusive",
+          "live_exe_sha256": "ad7aa4bc90e3b3c93041dce2e0939f2f12af15e6359ff27ff9dd426419eb7a3c",
+          "lifted_dll_sha256": "5b0a503e3d7beab6802ac487dfde2680b9b922c8b8de3e7fb746f8c17553ffa0",
+          "source_commit": "3d65e0d3195a7b09ae584bc1a4736e222667afa5",
+          "source_changed": false,
+          "started_at": 1796217983.7116847,
+          "foreground": "live.exe's window in the foreground at 25 of 25 looks (every 3 s from the first tick log); in front from 109.1 s",
+          "in_front": [
+            25,
+            25
+          ],
+          "presented": 313,
+          "occluded": 0,
+          "native": {
+            "mode": "on",
+            "1156a650": {
+              "ran": 2496,
+              "handed_back": 0
+            },
+            "1018ce70": {
+              "ran": 588507,
+              "handed_back": 41
+            },
+            "1156d710": {
+              "ran": 0,
+              "handed_back": 0
+            }
+          },
+          "skipped": [],
+          "bench_exit": 0,
+          "tick0_s": 108.6,
+          "first_frame_s": 168.4,
+          "last_tick": 387,
+          "last_tick_s": 181.4,
+          "load_s": 59.8,
+          "from_tick": 280,
+          "ticks": {
+            "a": 388,
+            "b": 388,
+            "both": 388,
+            "identical": 388,
+            "differing": 0,
+            "first_difference": null
+          },
+          "span_s": 11.1,
+          "ticks_per_s": 9.608,
+          "tick_median_s": 0.093,
+          "tick_longest_s": 0.236,
+          "frames": 100,
+          "fps": 10.75,
+          "fps_span_s": 9.3,
+          "conditions": {
+            "same": true,
+            "different": [],
+            "not_recorded": []
+          },
+          "kept": "C:\\Users\\Clayton\\AppData\\Local\\aeterna\\runs\\20261202-064614-3d65e0d319"
+        },
+        {
+          "side": "off",
+          "pair": 1,
+          "run": "X:\\Sandbox\\aeterna-p-native\\generated\\lifted\\battle_ticks\\measure_1018ce70_off_1",
+          "verdict": "reached tick 387",
+          "clean": true,
+          "exit_code": 0,
+          "seconds": 193.8,
+          "tick_logs": 388,
+          "desync": false,
+          "display_mode_changed": "",
+          "live_slot": "exclusive",
+          "live_exe_sha256": "ad7aa4bc90e3b3c93041dce2e0939f2f12af15e6359ff27ff9dd426419eb7a3c",
+          "lifted_dll_sha256": "5b0a503e3d7beab6802ac487dfde2680b9b922c8b8de3e7fb746f8c17553ffa0",
+          "source_commit": "3d65e0d3195a7b09ae584bc1a4736e222667afa5",
+          "source_changed": false,
+          "started_at": 1796218168.0419388,
+          "foreground": "live.exe's window in the foreground at 28 of 28 looks (every 3 s from the first tick log); in front from 109.1 s",
+          "in_front": [
+            28,
+            28
+          ],
+          "presented": 316,
+          "occluded": 0,
+          "native": {
+            "mode": "on",
+            "1156a650": {
+              "ran": 2496,
+              "handed_back": 0
+            },
+            "1018ce70": {
+              "ran": 0,
+              "handed_back": 0
+            },
+            "1156d710": {
+              "ran": 0,
+              "handed_back": 0
+            }
+          },
+          "skipped": [
+            "1018ce70"
+          ],
+          "bench_exit": 0,
+          "tick0_s": 108.5,
+          "first_frame_s": 180.0,
+          "last_tick": 387,
+          "last_tick_s": 192.3,
+          "load_s": 71.5,
+          "from_tick": 280,
+          "ticks": {
+            "a": 388,
+            "b": 388,
+            "both": 388,
+            "identical": 388,
+            "differing": 0,
+            "first_difference": null
+          },
+          "span_s": 10.6,
+          "ticks_per_s": 10.08,
+          "tick_median_s": 0.092,
+          "tick_longest_s": 0.229,
+          "frames": 100,
+          "fps": 11.07,
+          "fps_span_s": 9.0,
+          "conditions": {
+            "same": true,
+            "different": [],
+            "not_recorded": []
+          },
+          "kept": "C:\\Users\\Clayton\\AppData\\Local\\aeterna\\runs\\20261202-064614-3d65e0d319-2"
+        },
+        {
+          "side": "off",
+          "pair": 2,
+          "run": "X:\\Sandbox\\aeterna-p-native\\generated\\lifted\\battle_ticks\\measure_1018ce70_off_2",
+          "verdict": "reached tick 387",
+          "clean": true,
+          "exit_code": 0,
+          "seconds": 192.8,
+          "tick_logs": 388,
+          "desync": false,
+          "display_mode_changed": "",
+          "live_slot": "exclusive",
+          "live_exe_sha256": "ad7aa4bc90e3b3c93041dce2e0939f2f12af15e6359ff27ff9dd426419eb7a3c",
+          "lifted_dll_sha256": "5b0a503e3d7beab6802ac487dfde2680b9b922c8b8de3e7fb746f8c17553ffa0",
+          "source_commit": "3d65e0d3195a7b09ae584bc1a4736e222667afa5",
+          "source_changed": false,
+          "started_at": 1796218363.425835,
+          "foreground": "live.exe's window in the foreground at 28 of 28 looks (every 3 s from the first tick log); in front from 108.1 s",
+          "in_front": [
+            28,
+            28
+          ],
+          "presented": 322,
+          "occluded": 0,
+          "native": {
+            "mode": "on",
+            "1156a650": {
+              "ran": 2496,
+              "handed_back": 0
+            },
+            "1018ce70": {
+              "ran": 0,
+              "handed_back": 0
+            },
+            "1156d710": {
+              "ran": 0,
+              "handed_back": 0
+            }
+          },
+          "skipped": [
+            "1018ce70"
+          ],
+          "bench_exit": 0,
+          "tick0_s": 107.6,
+          "first_frame_s": 178.5,
+          "last_tick": 387,
+          "last_tick_s": 190.9,
+          "load_s": 70.9,
+          "from_tick": 280,
+          "ticks": {
+            "a": 388,
+            "b": 388,
+            "both": 388,
+            "identical": 388,
+            "differing": 0,
+            "first_difference": null
+          },
+          "span_s": 10.6,
+          "ticks_per_s": 10.114,
+          "tick_median_s": 0.09,
+          "tick_longest_s": 0.236,
+          "frames": 100,
+          "fps": 11.2,
+          "fps_span_s": 8.9,
+          "conditions": {
+            "same": true,
+            "different": [],
+            "not_recorded": []
+          },
+          "kept": "C:\\Users\\Clayton\\AppData\\Local\\aeterna\\runs\\20261202-064614-3d65e0d319-3"
+        },
+        {
+          "side": "on",
+          "pair": 2,
+          "run": "X:\\Sandbox\\aeterna-p-native\\generated\\lifted\\battle_ticks\\measure_1018ce70_on_2",
+          "verdict": "reached tick 387",
+          "clean": true,
+          "exit_code": 0,
+          "seconds": 182.6,
+          "tick_logs": 388,
+          "desync": false,
+          "display_mode_changed": "",
+          "live_slot": "exclusive",
+          "live_exe_sha256": "ad7aa4bc90e3b3c93041dce2e0939f2f12af15e6359ff27ff9dd426419eb7a3c",
+          "lifted_dll_sha256": "5b0a503e3d7beab6802ac487dfde2680b9b922c8b8de3e7fb746f8c17553ffa0",
+          "source_commit": "3d65e0d3195a7b09ae584bc1a4736e222667afa5",
+          "source_changed": false,
+          "started_at": 1796218557.6660874,
+          "foreground": "live.exe's window in the foreground at 25 of 25 looks (every 3 s from the first tick log); in front from 109.0 s",
+          "in_front": [
+            25,
+            25
+          ],
+          "presented": 317,
+          "occluded": 0,
+          "native": {
+            "mode": "on",
+            "1156a650": {
+              "ran": 2496,
+              "handed_back": 0
+            },
+            "1018ce70": {
+              "ran": 588507,
+              "handed_back": 41
+            },
+            "1156d710": {
+              "ran": 0,
+              "handed_back": 0
+            }
+          },
+          "skipped": [],
+          "bench_exit": 0,
+          "tick0_s": 108.2,
+          "first_frame_s": 168.8,
+          "last_tick": 387,
+          "last_tick_s": 181.1,
+          "load_s": 60.6,
+          "from_tick": 280,
+          "ticks": {
+            "a": 388,
+            "b": 388,
+            "both": 388,
+            "identical": 388,
+            "differing": 0,
+            "first_difference": null
+          },
+          "span_s": 10.5,
+          "ticks_per_s": 10.155,
+          "tick_median_s": 0.09,
+          "tick_longest_s": 0.235,
+          "frames": 100,
+          "fps": 11.15,
+          "fps_span_s": 9.0,
+          "conditions": {
+            "same": true,
+            "different": [],
+            "not_recorded": []
+          },
+          "kept": "C:\\Users\\Clayton\\AppData\\Local\\aeterna\\runs\\20261202-064614-3d65e0d319-4"
+        },
+        {
+          "side": "on",
+          "pair": 3,
+          "run": "X:\\Sandbox\\aeterna-p-native\\generated\\lifted\\battle_ticks\\measure_1018ce70_on_3",
+          "verdict": "reached tick 387",
+          "clean": true,
+          "exit_code": 0,
+          "seconds": 182.4,
+          "tick_logs": 388,
+          "desync": false,
+          "display_mode_changed": "",
+          "live_slot": "exclusive",
+          "live_exe_sha256": "ad7aa4bc90e3b3c93041dce2e0939f2f12af15e6359ff27ff9dd426419eb7a3c",
+          "lifted_dll_sha256": "5b0a503e3d7beab6802ac487dfde2680b9b922c8b8de3e7fb746f8c17553ffa0",
+          "source_commit": "3d65e0d3195a7b09ae584bc1a4736e222667afa5",
+          "source_changed": false,
+          "started_at": 1796218741.7182684,
+          "foreground": "live.exe's window in the foreground at 25 of 25 looks (every 3 s from the first tick log); in front from 108.1 s",
+          "in_front": [
+            25,
+            25
+          ],
+          "presented": 317,
+          "occluded": 0,
+          "native": {
+            "mode": "on",
+            "1156a650": {
+              "ran": 2496,
+              "handed_back": 0
+            },
+            "1018ce70": {
+              "ran": 588507,
+              "handed_back": 41
+            },
+            "1156d710": {
+              "ran": 0,
+              "handed_back": 0
+            }
+          },
+          "skipped": [],
+          "bench_exit": 0,
+          "tick0_s": 107.6,
+          "first_frame_s": 168.5,
+          "last_tick": 387,
+          "last_tick_s": 180.7,
+          "load_s": 60.9,
+          "from_tick": 280,
+          "ticks": {
+            "a": 388,
+            "b": 388,
+            "both": 388,
+            "identical": 388,
+            "differing": 0,
+            "first_difference": null
+          },
+          "span_s": 10.5,
+          "ticks_per_s": 10.147,
+          "tick_median_s": 0.091,
+          "tick_longest_s": 0.238,
+          "frames": 100,
+          "fps": 11.1,
+          "fps_span_s": 9.0,
+          "conditions": {
+            "same": true,
+            "different": [],
+            "not_recorded": []
+          },
+          "kept": "C:\\Users\\Clayton\\AppData\\Local\\aeterna\\runs\\20261202-064614-3d65e0d319-5"
+        },
+        {
+          "side": "off",
+          "pair": 3,
+          "run": "X:\\Sandbox\\aeterna-p-native\\generated\\lifted\\battle_ticks\\measure_1018ce70_off_3",
+          "verdict": "reached tick 387",
+          "clean": true,
+          "exit_code": 0,
+          "seconds": 192.6,
+          "tick_logs": 388,
+          "desync": false,
+          "display_mode_changed": "",
+          "live_slot": "exclusive",
+          "live_exe_sha256": "ad7aa4bc90e3b3c93041dce2e0939f2f12af15e6359ff27ff9dd426419eb7a3c",
+          "lifted_dll_sha256": "5b0a503e3d7beab6802ac487dfde2680b9b922c8b8de3e7fb746f8c17553ffa0",
+          "source_commit": "3d65e0d3195a7b09ae584bc1a4736e222667afa5",
+          "source_changed": false,
+          "started_at": 1796218925.587751,
+          "foreground": "live.exe's window in the foreground at 28 of 28 looks (every 3 s from the first tick log); in front from 109.0 s",
+          "in_front": [
+            28,
+            28
+          ],
+          "presented": 314,
+          "occluded": 0,
+          "native": {
+            "mode": "on",
+            "1156a650": {
+              "ran": 2496,
+              "handed_back": 0
+            },
+            "1018ce70": {
+              "ran": 0,
+              "handed_back": 0
+            },
+            "1156d710": {
+              "ran": 0,
+              "handed_back": 0
+            }
+          },
+          "skipped": [
+            "1018ce70"
+          ],
+          "bench_exit": 0,
+          "tick0_s": 108.4,
+          "first_frame_s": 178.9,
+          "last_tick": 387,
+          "last_tick_s": 191.4,
+          "load_s": 70.5,
+          "from_tick": 280,
+          "ticks": {
+            "a": 388,
+            "b": 388,
+            "both": 388,
+            "identical": 388,
+            "differing": 0,
+            "first_difference": null
+          },
+          "span_s": 10.7,
+          "ticks_per_s": 10.022,
+          "tick_median_s": 0.093,
+          "tick_longest_s": 0.24,
+          "frames": 100,
+          "fps": 10.91,
+          "fps_span_s": 9.2,
+          "conditions": {
+            "same": true,
+            "different": [],
+            "not_recorded": []
+          },
+          "kept": "C:\\Users\\Clayton\\AppData\\Local\\aeterna\\runs\\20261202-064614-3d65e0d319-6"
+        }
+      ],
+      "written": "2026-12-02T06:46:13"
+    }
+  ]
+}
