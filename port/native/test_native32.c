@@ -11,8 +11,9 @@
  * The native side's registers, flags and XMM registers are derived the way live_native.c derives them.
  * Not compared, as in live_native.c: the dead frame below the final ESP, and guest instruction counts.
  *
- *   build (x86): cl /nologo /W4 /O2 /TC /I<port/native> test_native32.c
+ *   build (x86): cl /nologo /W4 /O2 /TC /I<port/native> test_native32.c /link /LARGEADDRESSAWARE
  *   run:         test_native32.exe <image.bin> [iterations per function, default 20000]
+ *                test_native32.exe <image.bin> cases <file>    the calls live.exe --native-capture recorded (below)
  * One summary line per function; up to 10 detailed mismatch reports; exit status 0 only without mismatches.
  */
 #ifndef _CRT_SECURE_NO_WARNINGS
@@ -32,6 +33,7 @@
 
 #include "dxt1_strip.h"
 #include "grid_cells.h"
+#include "native_cases.h"
 
 /* grid_cells.h declares this and leaves the x87 instructions to the includer (live_native.c: byte thunks). */
 static int32_t native_x87_round2(const uint32_t *v, const uint32_t *m) {
@@ -211,10 +213,19 @@ static uint32_t cov_count(const uint8_t *cov, uint32_t len) {
     return n;
 }
 
+/* A recorded call (cases mode): fp_setup loads its x87 state, MXCSR and XMM0-7 with one fxrstor of g_fx_in. */
+static uint32_t g_fx_mode;
+static __declspec(align(16)) uint8_t g_fx_in[512];
+
 /* fninit, ST7..ST0 <- g_x87_vals (so every physical register holds a known value), pop g_x87_npop of them,
  * FCW under test, fnclex, MXCSR, XMM0-7. Clobbers EAX and EFLAGS. */
 static __declspec(naked) void fp_setup(void) {
     __asm {
+        cmp g_fx_mode, 0
+        je random_case
+        fxrstor g_fx_in
+        ret
+    random_case:
         fninit
         fld qword ptr [g_x87_vals]
         fld qword ptr [g_x87_vals+8]
@@ -1471,6 +1482,505 @@ static void cells_case_run(int it, cells_stats *st) {
     }
 }
 
+/* ==== recorded calls (cases mode) ==========================================================================
+ * test_native32.exe <image.bin> cases <file>: every call of a NATIVE function that live.exe --native-capture
+ * recorded (native_cases.h) runs twice, as the original bytes and as the native core, from the recorded
+ * registers, XMM0-7, MXCSR, x87 state and guest bytes, and is judged as a random case of its function is. The
+ * recorded ranges go to their own addresses when this process has them free, else all of them one offset away
+ * (the frame, ESP and every recorded pointer to them moved with them): one offset keeps every distance and
+ * overlap between them. An image range (NATIVE_RANGE_IMAGE: the table 0x1173e300) is never moved; its recorded
+ * bytes must be this image's. Memory compared: every byte of the mapped 64 KiB blocks (the ranges, filled
+ * around with a pattern) except the stack below the final ESP. */
+#define REC_MARGIN 0x4000u /* stack below the recorded ESP: the original's frame, its calls of the stubs, an exception */
+#define BLOCK 0x10000u
+
+typedef struct rec_run {
+    uint32_t lo, hi; /* mapped [lo, hi), 64 KiB aligned */
+    uint8_t *snap, *res;
+} rec_run;
+
+typedef struct rec_stats {
+    int cases, own, moved, unmapped, image_differs, mismatches, compared, handed_back, with_blocks, grows, appends;
+    unsigned long long blocks;
+} rec_stats;
+
+static rec_run *g_runs;
+static uint32_t g_nruns, g_runs_cap;
+
+static void rec_unmap(void) {
+    uint32_t i;
+    for (i = 0u; i < g_nruns; ++i) {
+        VirtualFree(NATIVE_GP(g_runs[i].lo), 0u, MEM_RELEASE);
+        free(g_runs[i].snap);
+        free(g_runs[i].res);
+    }
+    g_nruns = 0u;
+}
+
+static int block_free(uint32_t b) {
+    MEMORY_BASIC_INFORMATION mbi;
+    uint32_t a = b * BLOCK;
+    if (b == 0u || b >= 0xffffu || VirtualQuery((void *)(uintptr_t)a, &mbi, sizeof mbi) == 0u) {
+        return 0;
+    }
+    return mbi.State == MEM_FREE && (uint64_t)(uintptr_t)mbi.BaseAddress + mbi.RegionSize >= (uint64_t)a + BLOCK;
+}
+
+/* The 64 KiB blocks [lo, hi) of the case moved by delta, as an ascending list of block numbers; 0 when a range
+ * would leave the 32-bit space. */
+static uint32_t *g_blocks;
+static uint32_t g_nblocks, g_blocks_cap;
+
+static void add_blocks(uint64_t lo, uint64_t hi) {
+    uint32_t b;
+    for (b = (uint32_t)(lo / BLOCK); (uint64_t)b * BLOCK < hi; ++b) {
+        if (g_nblocks == g_blocks_cap) {
+            g_blocks_cap = g_blocks_cap != 0u ? 2u * g_blocks_cap : 256u;
+            g_blocks = realloc(g_blocks, g_blocks_cap * sizeof *g_blocks);
+            if (g_blocks == NULL) fatal("out of memory");
+        }
+        g_blocks[g_nblocks++] = b;
+    }
+}
+
+static int u32_order(const void *a, const void *b) {
+    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+    return x < y ? -1 : x > y ? 1 : 0;
+}
+
+static int case_blocks(const native_case_head *h, const native_case_range *const *rg, uint32_t delta) {
+    uint32_t i, n = 0u;
+    uint64_t esp = (uint64_t)((h->r[4] + delta) & 0xffffffffu);
+    g_nblocks = 0u;
+    for (i = 0u; i < h->n_ranges; ++i) {
+        uint64_t lo;
+        if (rg[i]->flags & NATIVE_RANGE_IMAGE) continue;
+        lo = (uint64_t)rg[i]->addr + delta;
+        if (lo >= 0x100000000ull) lo -= 0x100000000ull;
+        if (lo + rg[i]->len > 0xffff0000ull || lo < BLOCK) return 0;
+        add_blocks(lo, lo + rg[i]->len);
+    }
+    if (esp < BLOCK + REC_MARGIN || esp > 0xffff0000ull) return 0;
+    add_blocks(esp - REC_MARGIN, esp + 4u);
+    qsort(g_blocks, g_nblocks, sizeof *g_blocks, u32_order);
+    for (i = 0u; i < g_nblocks; ++i) {
+        if (n == 0u || g_blocks[n - 1u] != g_blocks[i]) g_blocks[n++] = g_blocks[i];
+    }
+    g_nblocks = n;
+    for (i = 0u; i < n; ++i) {
+        if (!block_free(g_blocks[i])) return 0;
+    }
+    return 1;
+}
+
+static int map_blocks(void) {
+    uint32_t i = 0u;
+    while (i < g_nblocks) {
+        uint32_t j = i + 1u, lo = g_blocks[i] * BLOCK, size;
+        while (j < g_nblocks && g_blocks[j] == g_blocks[j - 1u] + 1u) ++j;
+        size = (g_blocks[j - 1u] - g_blocks[i] + 1u) * BLOCK;
+        if (VirtualAlloc(NATIVE_GP(lo), size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) != NATIVE_GP(lo)) {
+            rec_unmap();
+            return 0;
+        }
+        if (g_nruns == g_runs_cap) {
+            g_runs_cap = g_runs_cap != 0u ? 2u * g_runs_cap : 16u;
+            g_runs = realloc(g_runs, g_runs_cap * sizeof *g_runs);
+            if (g_runs == NULL) fatal("out of memory");
+        }
+        g_runs[g_nruns].lo = lo;
+        g_runs[g_nruns].hi = lo + size;
+        g_runs[g_nruns].snap = malloc(size);
+        g_runs[g_nruns].res = malloc(size);
+        if (g_runs[g_nruns].snap == NULL || g_runs[g_nruns].res == NULL) fatal("out of memory");
+        ++g_nruns;
+        i = j;
+    }
+    return 1;
+}
+
+static void runs_copy(int what) { /* 0: snapshot, 1: result, 2: restore the snapshot */
+    uint32_t i;
+    for (i = 0u; i < g_nruns; ++i) {
+        uint8_t *mem = NATIVE_GP(g_runs[i].lo);
+        uint32_t len = g_runs[i].hi - g_runs[i].lo;
+        if (what == 0) memcpy(g_runs[i].snap, mem, len);
+        else if (what == 1) memcpy(g_runs[i].res, mem, len);
+        else memcpy(mem, g_runs[i].snap, len);
+    }
+}
+
+/* The original's final dword at addr (0 outside the mapped blocks; the image page is not written by a compared run). */
+static uint32_t rec_res32(uint32_t addr) {
+    uint32_t i, v = 0u;
+    for (i = 0u; i < g_nruns; ++i) {
+        if (addr >= g_runs[i].lo && (uint64_t)addr + 4u <= g_runs[i].hi) {
+            memcpy(&v, g_runs[i].res + (addr - g_runs[i].lo), 4u);
+        }
+    }
+    return v;
+}
+
+/* Bytes of the blocks where `against` (0 the snapshot, 1 the original's result) and memory now differ: outside
+ * [lo, hi), or with `inside` set only in it; reports the first. */
+static int rec_cmp(const char *what, int against, uint32_t lo, uint32_t hi, int inside) {
+    uint32_t i, n = 0u, first = 0u;
+    uint8_t was = 0u, now = 0u;
+    for (i = 0u; i < g_nruns; ++i) {
+        const uint8_t *ref = against == 0 ? g_runs[i].snap : g_runs[i].res, *mem = NATIVE_GP(g_runs[i].lo);
+        uint32_t k, len = g_runs[i].hi - g_runs[i].lo;
+        for (k = 0u; k < len; ++k) {
+            uint32_t a = g_runs[i].lo + k;
+            if ((a >= lo && a < hi) != (inside != 0)) continue;
+            if (ref[k] != mem[k]) {
+                if (n++ == 0u) {
+                    first = a;
+                    was = ref[k];
+                    now = mem[k];
+                }
+            }
+        }
+    }
+    if (n != 0u) {
+        rep("  %s: %u bytes differ, first at 0x%08x: %s %02x, native %02x\n", what, n, first,
+            against == 0 ? "before" : "original", was, now);
+    }
+    return n != 0u;
+}
+
+/* After a hand-back: the core changed only data slots in [count, cap), each to the original's value there. */
+static int rec_partial(const cells_case *k) {
+    uint64_t lo = (uint64_t)k->data + 8ull * k->count, hi = (uint64_t)k->data + 8ull * k->cap;
+    uint32_t i;
+    for (i = 0u; i < g_nruns; ++i) {
+        const uint8_t *mem = NATIVE_GP(g_runs[i].lo);
+        uint32_t j, len = g_runs[i].hi - g_runs[i].lo;
+        for (j = 0u; j < len; ++j) {
+            uint64_t a = (uint64_t)g_runs[i].lo + j;
+            if (mem[j] != g_runs[i].snap[j] && (k->cap <= k->count || a < lo || a >= hi || mem[j] != g_runs[i].res[j])) {
+                rep("  handed back, but the core changed 0x%08x to %02x (before %02x, the original left %02x)\n",
+                    (uint32_t)a, mem[j], g_runs[i].snap[j], g_runs[i].res[j]);
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+static void rec_dxt(const native_case_head *h, const char *head, rec_stats *st) {
+    native_dxt1_plan p;
+    uint8_t row3[16], want[16];
+    uint32_t esp0 = g_esp0, ctx = g_in[1], range = native_rd32(g_esp0 + 4u), dead = esp0 - REC_MARGIN;
+    int ok, nst, ran = 0, bad = 0, i;
+    cpu_state so, sn;
+    heap_reset();
+    ok = run_orig();
+    save_state(&so);
+    runs_copy(1);
+    runs_copy(2);
+    nst = run_native_dxt(ctx, range, esp0, &p, row3, &ran);
+    save_state(&sn);
+    if (nst < 0) {
+        rep("  the core raised 0x%08lx at eip 0x%08x (address 0x%08x)\n", (unsigned long)g_exc_code, g_exc_eip, g_exc_addr);
+        bad = 1;
+    } else if (nst != 2) {
+        ++st->handed_back;
+        bad |= rec_cmp("handed back, but the core wrote memory", 0, 0u, 0u, 0);
+    } else if (!ok) {
+        rep("  the original raised 0x%08lx at eip 0x%08x (address 0x%08x)\n", (unsigned long)g_exc_code, g_exc_eip,
+            g_exc_addr);
+        bad = 1;
+    } else {
+        ++st->compared;
+        st->with_blocks += ran;
+        st->blocks += (unsigned long long)p.strips * p.blocks;
+        bad |= rec_cmp("memory", 1, dead, esp0 + 8u, 0);
+        bad |= rec_cmp("the stack below the final ESP, which the core never writes", 0, dead, esp0 + 8u, 1);
+        bad |= cmp_u32("EAX", so.r[0], range);
+        bad |= cmp_u32("ECX", so.r[1], ctx);
+        bad |= cmp_u32("EDX", so.r[2], p.width);
+        bad |= cmp_u32("EBX", so.r[3], g_in[3]);
+        bad |= cmp_u32("ESP", so.r[4], esp0 + 8u);
+        bad |= cmp_u32("EBP", so.r[5], g_in[5]);
+        bad |= cmp_u32("ESI", so.r[6], g_in[6]);
+        bad |= cmp_u32("EDI", so.r[7], g_in[7]);
+        bad |= cmp_u32("EFLAGS & 0x8d5", so.fl & FLAGS_MASK, add_flags(esp0 - 0x98u, 0x98u));
+        for (i = 0; i < 8; ++i) {
+            memcpy(want, i == 0 && ran ? row3 : h->xmm[i], 16u);
+            bad |= cmp_xmm(i, so.xmm[i], want);
+        }
+        bad |= cmp_fp(&so, &sn);
+    }
+    if (bad) {
+        ++st->mismatches;
+        rep_print(head);
+    } else {
+        rep_clear();
+    }
+}
+
+static void rec_cells(const native_case_head *h, const char *head, rec_stats *st) {
+    cells_case k;
+    cpu_state so, sn;
+    native_cells_out o;
+    uint32_t fcw = (uint32_t)h->fx[0] | (uint32_t)h->fx[1] << 8, top = ((uint32_t)h->fx[3] >> 3) & 7u;
+    uint32_t rows = 0u, j, j0 = 0u, n_alloc, n_free, hits = 0u, dead;
+    int st7 = (h->fx[4] >> ((top + 7u) & 7u)) & 1, fp_default, ok, nat, bad = 0, upfront, r_alloc, have_j0 = 0;
+    int reached, deleg_ok, i;
+    memset(&k, 0, sizeof k);
+    k.esp0 = g_esp0;
+    k.grid = g_in[1];
+    k.centre = native_rd32(k.esp0 + 4u);
+    k.b_r = native_rd32(k.esp0 + 8u);
+    k.arr = native_rd32(k.esp0 + 0xcu);
+    k.cap = native_rd32(k.arr);
+    k.count = native_rd32(k.arr + 4u);
+    k.data = native_rd32(k.arr + 8u);
+    k.fcw = fcw;
+    k.depth = st7 ? 8u : 0u;
+    k.cells = cells_count(native_rd32(k.centre), native_rd32(k.centre + 4u), k.b_r, native_rd32(k.grid + 0x24u),
+                          native_rd32(k.grid + 0x10u), native_rd32(k.grid + 0x14u), fcw, k.depth, &rows);
+    dead = k.esp0 - REC_MARGIN;
+    /* live_native.c native_fp_default */
+    fp_default = (h->mxcsr & ~0x3fu) == 0x1f80u && (fcw & 0x3fu) == 0x3fu && !st7;
+    heap_reset();
+    ok = run_orig();
+    save_state(&so);
+    n_alloc = g_alloc_n;
+    n_free = g_free_n;
+    runs_copy(1);
+    runs_copy(2);
+    heap_reset();
+    memset(&o, 0, sizeof o);
+    nat = fp_default ? run_native_cells(k.grid, k.esp0, &o) : 0;
+    save_state(&sn);
+    if (g_alloc_n != 0u || g_free_n != 0u) {
+        rep("  the core called the allocator or free\n");
+        bad = 1;
+    }
+    upfront = upfront_alias(&k);
+    r_alloc = n_alloc != 0u || n_free != 0u;
+    st->grows += r_alloc;
+    if (k.cap > k.count) {
+        uint64_t lim = (uint64_t)k.count + k.cells + 1u;
+        for (j = k.count; j < k.cap && j < lim; ++j) {
+            if (slot_alias(&k, k.data + 8u * j)) {
+                j0 = j;
+                have_j0 = 1;
+                break;
+            }
+        }
+    }
+    if (ok && !r_alloc && !upfront) {
+        hits = rec_res32(k.arr + 4u) - k.count;
+        reached = have_j0 && hits > j0 - k.count;
+    } else {
+        reached = have_j0;
+    }
+    deleg_ok = r_alloc || !ok || upfront || reached || !fp_default;
+    if (nat < 0) {
+        rep("  the core raised 0x%08lx at eip 0x%08x (address 0x%08x); the original %s\n", (unsigned long)g_exc_code,
+            g_exc_eip, g_exc_addr, ok ? "returned" : "raised too");
+        bad = 1;
+    } else if (nat == 0) {
+        ++st->handed_back;
+        if (!deleg_ok) {
+            rep("  handed back, but the original called no allocator, raised nothing and stored into no aliasing slot "
+                "(%u appends)\n", hits);
+            bad = 1;
+        }
+        bad |= rec_partial(&k);
+    } else {
+        ++st->compared;
+        if (deleg_ok) {
+            rep("  the core returned 1, but the original %s\n", r_alloc ? "called the allocator or free" : !ok ? "raised"
+                : upfront ? "has an alias that only it handles" : "stored into a slot that aliases what it re-reads");
+            bad = 1;
+        }
+        if (!ok) {
+            rep("  the original raised 0x%08lx at eip 0x%08x (address 0x%08x)\n", (unsigned long)g_exc_code, g_exc_eip,
+                g_exc_addr);
+            bad = 1;
+        } else {
+            bad |= rec_cmp("memory", 1, dead, k.esp0 + 0x10u, 0);
+            bad |= rec_cmp("the stack below the final ESP, which the core never writes", 0, dead, k.esp0 + 0x10u, 1);
+            bad |= cmp_u32("EAX", so.r[0], o.eax);
+            bad |= cmp_u32("ECX", so.r[1], o.ecx);
+            bad |= cmp_u32("EDX", so.r[2], o.edx);
+            bad |= cmp_u32("EBX", so.r[3], g_in[3]);
+            bad |= cmp_u32("ESP", so.r[4], k.esp0 + 0x10u);
+            bad |= cmp_u32("EBP", so.r[5], g_in[5]);
+            bad |= cmp_u32("ESI", so.r[6], g_in[6]);
+            bad |= cmp_u32("EDI", so.r[7], g_in[7]);
+            bad |= cmp_u32("EFLAGS & 0x8d5", so.fl & FLAGS_MASK, sub_flags(o.cmp_a, o.cmp_b));
+            for (i = 0; i < 8; ++i) {
+                bad |= cmp_xmm(i, so.xmm[i], i < 7 && (o.xmm_mask >> i & 1u) != 0u ? o.xmm[i] : h->xmm[i]);
+            }
+            bad |= cmp_fp(&so, &sn);
+        }
+        st->appends += (int)hits;
+    }
+    if (bad) {
+        ++st->mismatches;
+        rep_print(head);
+    } else {
+        rep_clear();
+    }
+}
+
+/* Delta 0 when every block is free here, else the first base address (from 0x80000000 up, then from 0x01000000)
+ * that takes the lowest block of the case and leaves every block free. Returns 0 and sets *found when one fits. */
+static uint32_t pick_delta(const native_case_head *h, const native_case_range *const *rg, int *found) {
+    uint32_t i, lo = h->r[4] - REC_MARGIN, base;
+    *found = 1;
+    if (case_blocks(h, rg, 0u)) return 0u;
+    for (i = 0u; i < h->n_ranges; ++i) {
+        if (!(rg[i]->flags & NATIVE_RANGE_IMAGE) && rg[i]->addr < lo) lo = rg[i]->addr;
+    }
+    lo &= ~(BLOCK - 1u);
+    for (base = 0x80000000u; base < 0xfe000000u; base += 0x01000000u) {
+        if (case_blocks(h, rg, base - lo)) return base - lo;
+    }
+    for (base = 0x01000000u; base < 0x80000000u; base += 0x01000000u) {
+        if (case_blocks(h, rg, base - lo)) return base - lo;
+    }
+    *found = 0;
+    return 0u;
+}
+
+static int run_cases(const char *path) {
+    native_cases_file fh;
+    rec_stats st[2];
+    FILE *f = fopen(path, "rb");
+    uint8_t *buf = NULL;
+    size_t cap = 0u;
+    uint32_t partial = 0u, other = 0u, n;
+    int fi;
+    if (f == NULL || fread(&fh, sizeof fh, 1u, f) != 1u || fh.magic != NATIVE_CASES_MAGIC || fh.version != NATIVE_CASES_VERSION ||
+        fh.head_size != sizeof(native_case_head)) {
+        fatal("%s: not a native cases file of version %u", path, NATIVE_CASES_VERSION);
+    }
+    memset(st, 0, sizeof st);
+    for (n = 0u;; ++n) {
+        native_case_head h;
+        const native_case_ptr *ptr;
+        const native_case_range **rg;
+        const uint8_t **bytes;
+        const uint8_t *q, *end;
+        uint32_t i, delta;
+        int found, image_ok = 1;
+        rec_stats *s;
+        char head[256];
+        if (fread(&h, sizeof h, 1u, f) != 1u) break;
+        if (h.magic != NATIVE_CASE_MAGIC || h.size < sizeof h) fatal("%s: record %u: bad header", path, n);
+        if (h.size > cap) {
+            cap = h.size;
+            buf = realloc(buf, cap);
+            if (buf == NULL) fatal("out of memory");
+        }
+        memcpy(buf, &h, sizeof h);
+        if (fread(buf + sizeof h, 1u, h.size - sizeof h, f) != h.size - sizeof h) {
+            ++partial; /* the run ended in the middle of the record */
+            break;
+        }
+        if (h.entry != DXT_ENTRY && h.entry != CELLS_ENTRY) {
+            ++other;
+            continue;
+        }
+        s = &st[h.entry == CELLS_ENTRY];
+        ++s->cases;
+        ptr = (const native_case_ptr *)(buf + sizeof h);
+        rg = malloc((h.n_ranges + 1u) * sizeof *rg);
+        bytes = malloc((h.n_ranges + 1u) * sizeof *bytes);
+        if (rg == NULL || bytes == NULL) fatal("out of memory");
+        q = (const uint8_t *)(ptr + h.n_ptrs);
+        end = buf + h.size;
+        for (i = 0u; i < h.n_ranges; ++i) {
+            if (q + sizeof(native_case_range) > end) fatal("%s: record %u: ranges past its end", path, n);
+            rg[i] = (const native_case_range *)q;
+            bytes[i] = q + sizeof(native_case_range);
+            q = bytes[i] + ((rg[i]->len + 3u) & ~3u);
+            if (q > end) fatal("%s: record %u: range bytes past its end", path, n);
+        }
+        delta = pick_delta(&h, rg, &found);
+        if (!found || !map_blocks()) {
+            ++s->unmapped;
+            printf("NOT MAPPED %08x call %u: no offset gives its %u ranges free blocks in this process\n", h.entry, h.call,
+                   h.n_ranges);
+            free(rg);
+            free((void *)bytes);
+            continue;
+        }
+        if (delta == 0u) ++s->own; else ++s->moved;
+        for (i = 0u; i < g_nruns; ++i) { /* a pattern around the ranges */
+            uint32_t a;
+            for (a = g_runs[i].lo; a < g_runs[i].hi; a += 4u) native_wr32(a, rnd());
+        }
+        for (i = 0u; i < h.n_ranges; ++i) {
+            if (rg[i]->flags & NATIVE_RANGE_IMAGE) {
+                if (rg[i]->addr < TABLE_PAGE || (uint64_t)rg[i]->addr + rg[i]->len > TABLE_PAGE + 0x1000u ||
+                    memcmp(NATIVE_GP(rg[i]->addr), bytes[i], rg[i]->len) != 0) {
+                    image_ok = 0;
+                }
+            } else {
+                memcpy(NATIVE_GP(rg[i]->addr + delta), bytes[i], rg[i]->len);
+            }
+        }
+        memset(g_in, 0, sizeof g_in);
+        for (i = 0u; i < 8u; ++i) g_in[i] = h.r[i];
+        g_esp0 = h.r[4] + delta;
+        for (i = 0u; i < h.n_ptrs; ++i) {
+            if (ptr[i].kind == NATIVE_PTR_REG && ptr[i].where < 8u && ptr[i].where != 4u && g_in[ptr[i].where] != 0u) {
+                g_in[ptr[i].where] += delta;
+            } else if (ptr[i].kind == NATIVE_PTR_MEM) {
+                uint32_t at = ptr[i].where + delta, v = native_rd32(at);
+                if (v != 0u) native_wr32(at, v + delta);
+            }
+        }
+        g_in[4] = 0u;
+        memset(g_fx_in, 0, sizeof g_fx_in);
+        memcpy(g_fx_in, h.fx, 160u);
+        memcpy(g_fx_in + 24, &h.mxcsr, 4u);
+        memset(g_fx_in + 28, 0, 4u);
+        memcpy(g_fx_in + 160, h.xmm, 128u);
+        g_fx_mode = 1u;
+        g_target = h.entry;
+        runs_copy(0);
+        sprintf(head, "%08x recorded call %u (thread %u): esp0=0x%08x ecx=0x%08x, %u ranges, %s by 0x%08x, fcw %04x mxcsr %04x",
+                h.entry, h.call, h.thread, h.r[4], h.r[1], h.n_ranges, delta == 0u ? "at its own addresses" : "moved",
+                delta, (uint32_t)h.fx[0] | (uint32_t)h.fx[1] << 8, h.mxcsr);
+        if (!image_ok) {
+            ++s->image_differs;
+            ++s->mismatches;
+            rep("  its recorded bytes of the image are not this image's\n");
+            rep_print(head);
+        } else if (h.entry == DXT_ENTRY) {
+            rec_dxt(&h, head, s);
+        } else {
+            rec_cells(&h, head, s);
+        }
+        g_fx_mode = 0u;
+        memcpy(NATIVE_GP(TABLE_PAGE), g_table_pristine, 4096u);
+        rec_unmap();
+        free(rg);
+        free((void *)bytes);
+    }
+    fclose(f);
+    free(buf);
+    for (fi = 0; fi < 2; ++fi) {
+        const rec_stats *s = &st[fi];
+        printf("recorded %s: %d cases, %d mismatches, %d compared, %d handed back to the lifted body, %d at their own "
+               "addresses, %d moved, %d not mapped\n", fi == 0 ? "0x1156a650" : "0x1018ce70", s->cases, s->mismatches,
+               s->compared, s->handed_back, s->own, s->moved, s->unmapped);
+        printf("RESULT original recorded %s cases=%d mismatches=%d compared=%d handed_back=%d own=%d moved=%d unmapped=%d "
+               "image_differs=%d with_blocks=%d blocks=%llu grows=%d appends=%d\n", fi == 0 ? "1156a650" : "1018ce70",
+               s->cases, s->mismatches, s->compared, s->handed_back, s->own, s->moved, s->unmapped, s->image_differs,
+               s->with_blocks, s->blocks, s->grows, s->appends);
+    }
+    printf("recorded file %s: %u records read, %u of other functions, %u cut short at the end\n", path, n, other, partial);
+    return st[0].mismatches == 0 && st[1].mismatches == 0 && st[0].unmapped == 0 && st[1].unmapped == 0 ? 0 : 1;
+}
+
 /* ==== main ============================================================================================= */
 int main(int argc, char **argv) {
     static const uint8_t dxt_head[6] = {0x81u, 0xecu, 0x98u, 0x00u, 0x00u, 0x00u}; /* sub esp, 0x98 */
@@ -1480,11 +1990,14 @@ int main(int argc, char **argv) {
     dxt_stats ds;
     cells_stats cst;
     FILE *f;
-    const char *cov;
+    const char *cov, *cases = NULL;
     int iters = 20000, it;
 
-    if (argc < 2 || argc > 3) {
-        fprintf(stderr, "usage: %s <image.bin> [iterations per function]\n", argv[0]);
+    if (argc == 4 && strcmp(argv[2], "cases") == 0) {
+        cases = argv[3];
+    } else if (argc < 2 || argc > 3) {
+        fprintf(stderr, "usage: %s <image.bin> [iterations per function]\n       %s <image.bin> cases <file>\n", argv[0],
+                argv[0]);
         return 2;
     }
     if (argc == 3) {
@@ -1534,6 +2047,9 @@ int main(int argc, char **argv) {
 
     if (AddVectoredExceptionHandler(1u, step_veh) == NULL) {
         fatal("AddVectoredExceptionHandler failed");
+    }
+    if (cases != NULL) {
+        return run_cases(cases);
     }
     memset(&ds, 0, sizeof ds);
     memset(&cst, 0, sizeof cst);

@@ -39,11 +39,11 @@ cannot see: they are reported apart, not as the wait's. H lines name the helper'
 the run's copy gets run/lifted.map from a link of the same objects with /MAP when that link's .text is the copy's
 (link_map), and the report names the helpers by it: lift_leave and its longjmp (a transfer leaving a lifted function)
 apart from the other helpers. An H line whose "helper" is a lifted body itself (atomic_<entry> or lifted_<entry> in the
-map: the atomic form a native stand-in's wrapper in live_native.c runs when the stand-in is off, as with LIVE_NATIVE=0)
+map: the atomic form a native stand-in's wrapper in live_native.c runs when the stand-in is off, as with --native 0)
 counts as that function's own instructions, in the source file the map gives that body's object.
 
 --replay FILE [--ticks N] plays a battle replay the way battle_ticks.py run --replay does (a fresh profile folder from
-the build's, scripts\\user.script.txt with battle_ticks.switches, LIVE_NATIVE=0), ends live.exe through its
+the build's, scripts\\user.script.txt with battle_ticks.switches, live.exe --native 0), ends live.exe through its
 --stop-file once the last tick (N-1) is logged, and keeps the tick logs in
 generated/lifted/live_profile/ticks with a ticks_provenance.json that says the run was profiled: battle_ticks.py
 compare checks them against a reference. --window-ticks A B (repeatable) reports the time from tick A's tick log to
@@ -345,7 +345,7 @@ FORM = re.compile(r"(?:lifted|atomic)_([0-9a-f]{8}) \((\S+)\.obj\)")
 def lifted_form(where: str, helpers: list, tiers: dict[str, str]) -> tuple[str, str, str] | None:
     """(guest entry, source file, kind) when an H line's "helper" is itself a lifted body, lifted_<entry> or
     atomic_<entry> in the map: the atomic form that a native stand-in's wrapper (live_native.c) runs when the stand-in
-    is off (LIVE_NATIVE=0), found below the wrapper, which is the registered entry. None for a real helper.
+    is off (live.exe --native 0), found below the wrapper, which is the registered entry. None for a real helper.
     tiers: source file name -> its kind (sources())."""
     hit = FORM.match(helper_name(where, helpers)) if helpers else None
     if hit is None:
@@ -541,7 +541,7 @@ def run_header() -> list[str]:
         args = command[command.index(image["path"]) + 1:] if image.get("path") in command else command
         lines.append(f"# run: live.exe's arguments (ticks/ticks_provenance.json, written {data.get('written')}): "
                      + " ".join(args))
-        lines.append(f"# run: native stand-ins {'on' if data.get('native') else 'off (LIVE_NATIVE=0)'}; preferences at "
+        lines.append(f"# run: native stand-ins {'on' if data.get('native') else 'off (--native 0)'}; preferences at "
                      f"start {data.get('preferences_at_start')}; {data.get('profiled', '')}; verdict: {data.get('verdict')}")
     else:
         lines.append("# run: live.exe's arguments not recorded (no ticks/ticks_provenance.json of this live.exe)")
@@ -701,7 +701,8 @@ def main(argv=None) -> int:
         print(str(error)[-4000:], file=sys.stderr)
         return 1
     command = [str(profiler), str(OUT / "samples.tsv"), str(RUN / "lifted.dll"), str(RUN / "live.exe"), "--image", str(RUN / "image.bin"),
-               "--game-dir", str(root / "Total War Rome II"), "--profile", str(OUT / "profile"), *args.live_args]
+               "--game-dir", str(root / "Total War Rome II"), "--profile", str(OUT / "profile"), "--native", "0",
+               *args.live_args]  # the stand-ins off, as before they were on by default (--live-args --native 1: on)
     env, prefs_at_start = None, None
     if args.replay:  # a fresh profile, as battle_ticks.py run makes it, and the same environment it gives live.exe
         import battle_ticks
@@ -716,7 +717,6 @@ def main(argv=None) -> int:
         shutil.copy2(args.replay, rome2 / "replays" / "det_input.replay")
         (rome2 / "scripts").mkdir(parents=True, exist_ok=True)
         (rome2 / "scripts" / "user.script.txt").write_bytes(battle_ticks.script_bytes(battle_ticks.switches(args.ticks, True)))
-        env = dict(os.environ, LIVE_NATIVE="0")
         stop = OUT / "stop_at_last_tick"  # live.exe ends its run, with its report, once the last tick is logged
         stop.unlink(missing_ok=True)
         command += ["--stop-file", str(stop)]

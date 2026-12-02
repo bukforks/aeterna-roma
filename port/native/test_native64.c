@@ -4,6 +4,7 @@
  *
  *     test_native64.exe <image.bin> [iterations]     differential: exit code 0 when every case agrees
  *     test_native64.exe <image.bin> bench            time per call, lifted and native, on typical inputs
+ *     test_native64.exe <image.bin> cases <file>     the calls live.exe --native-capture recorded (below)
  *
  * Guest memory is identity-mapped as in the runner (port/lifted_live/live_main.c): fixed low host addresses
  * whose lift_ctx.pt entries point at themselves. A small dispatch loop does what live_main.c run() does with
@@ -21,6 +22,7 @@
 #include <stdlib.h>
 
 #include "live.h"
+#include "native_cases.h"
 
 #define SENTINEL 0xfffffff0u
 #define DATA_LO 0x20000000u
@@ -453,6 +455,306 @@ static void make_cells(start_state *s, int bench) {
     }
 }
 
+/* ---- recorded calls (cases mode) -----------------------------------------------------------------------
+ * test_native64.exe <image.bin> cases <file>: every call of a NATIVE function that live.exe --native-capture
+ * recorded (native_cases.h), at its own addresses: this process reserves the free part of its low 4 GiB before
+ * lifted.dll is loaded, as live.exe does, and commits the pages of one case at a time. Each case runs from the
+ * recorded registers, flags, XMM0-7, MXCSR, x87 state and guest bytes with the stand-ins off and on and is
+ * compared as a random case is: memory over every page of the case (the recorded bytes, zero around them) except
+ * the stack below the final ESP, and the allocator stub's arena, a 16 MiB run of free pages no case uses. */
+#define REC_MARGIN 0x4000u
+#define ARENA_SIZE 0x01000000u
+
+/* fxsave64 [rcx] / fxrstor64 [rcx] */
+LIFT_THUNK(t_fxsave64) = {0x48, 0x0f, 0xae, 0x01, 0xc3};
+LIFT_THUNK(t_fxrstor64) = {0x48, 0x0f, 0xae, 0x09, 0xc3};
+
+/* The recorded x87 state and MXCSR; every XMM register keeps its value (the image is this moment's fxsave). */
+static __declspec(noinline) void load_x87(const uint8_t *fx, uint32_t mxcsr) {
+    __declspec(align(16)) uint8_t img[512];
+    LIFT_TX(t_fxsave64)(img);
+    memcpy(img, fx, 6u); /* FCW, FSW, abridged tag word, reserved */
+    memset(img + 6, 0, 18u);
+    memcpy(img + 24, &mxcsr, 4u);
+    memcpy(img + 32, fx + 32, 128u); /* ST0-7 */
+    LIFT_TX(t_fxrstor64)(img);
+}
+
+static uint8_t g_block_used[0x10000]; /* 64 KiB blocks of the low 4 GiB: 1 reserved here, 2 a case's */
+static uint32_t g_arena_lo;
+
+static void reserve_low(void) {
+    MEMORY_BASIC_INFORMATION mbi;
+    uint64_t a = 0x10000u;
+    while (a < (1ull << 32) && VirtualQuery((void *)(uintptr_t)a, &mbi, sizeof mbi) != 0u) {
+        uint64_t lo = ((uint64_t)(uintptr_t)mbi.BaseAddress + 0xffffu) & ~0xffffull, hi = (uint64_t)(uintptr_t)mbi.BaseAddress + mbi.RegionSize;
+        a = hi;
+        if (hi > (1ull << 32)) hi = 1ull << 32;
+        hi &= ~0xffffull;
+        if (mbi.State == MEM_FREE && lo < hi && VirtualAlloc((void *)(uintptr_t)lo, (SIZE_T)(hi - lo), MEM_RESERVE, PAGE_NOACCESS) != NULL) {
+            memset(g_block_used + (lo >> 16), 1, (size_t)((hi - lo) >> 16));
+        }
+    }
+}
+
+typedef struct rec_ref {
+    const native_case_head *h;
+    const native_case_ptr *ptr;
+    const native_case_range **rg;
+    const uint8_t **bytes;
+} rec_ref;
+
+static uint32_t *g_pages, g_npages, g_pages_cap;
+static uint8_t *g_page_snap;
+
+static void add_pages(uint64_t lo, uint64_t hi) {
+    uint64_t p;
+    for (p = lo >> 12; p << 12 < hi; ++p) {
+        if (g_npages == g_pages_cap) {
+            g_pages_cap = g_pages_cap != 0u ? 2u * g_pages_cap : 1024u;
+            g_pages = realloc(g_pages, g_pages_cap * sizeof *g_pages);
+            if (g_pages == NULL) exit(2);
+        }
+        g_pages[g_npages++] = (uint32_t)p;
+    }
+}
+
+static int u32_order(const void *a, const void *b) {
+    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+    return x < y ? -1 : x > y ? 1 : 0;
+}
+
+/* The pages of a case: its ranges and REC_MARGIN of stack below its ESP. 0 when one leaves the 32-bit space. */
+static int case_pages(const rec_ref *k) {
+    uint32_t i, n = 0u, esp = k->h->r[LM_ESP];
+    g_npages = 0u;
+    for (i = 0u; i < k->h->n_ranges; ++i) {
+        if ((uint64_t)k->rg[i]->addr + k->rg[i]->len > 1ull << 32) return 0;
+        add_pages(k->rg[i]->addr, (uint64_t)k->rg[i]->addr + k->rg[i]->len);
+    }
+    if (esp < 0x10000u + REC_MARGIN || esp > 0xfffffff0u) return 0;
+    add_pages(esp - REC_MARGIN, (uint64_t)esp + 4u);
+    qsort(g_pages, g_npages, sizeof *g_pages, u32_order);
+    for (i = 0u; i < g_npages; ++i) {
+        if (n == 0u || g_pages[n - 1u] != g_pages[i]) g_pages[n++] = g_pages[i];
+    }
+    g_npages = n;
+    return 1;
+}
+
+static void unmap_pages(void) {
+    uint32_t i;
+    for (i = 0u; i < g_npages; ++i) {
+        VirtualFree(GP(g_pages[i] << 12), 4096u, MEM_DECOMMIT);
+        g_c->pt[g_pages[i]] = NULL;
+    }
+}
+
+static int map_pages(void) {
+    uint32_t i;
+    for (i = 0u; i < g_npages; ++i) {
+        if (g_block_used[g_pages[i] >> 4] == 0u ||
+            VirtualAlloc(GP(g_pages[i] << 12), 4096u, MEM_COMMIT, PAGE_READWRITE) != GP(g_pages[i] << 12)) {
+            g_npages = i;
+            unmap_pages();
+            return 0;
+        }
+        g_c->pt[g_pages[i]] = GP(g_pages[i] << 12);
+    }
+    return 1;
+}
+
+static void run_rec(const rec_ref *k, int native, uint32_t pop, outcome *o) {
+    lift_ctx *c = g_c;
+    uint8_t fx[512 + 64], *fxa = (uint8_t *)(((uintptr_t)fx + 63u) & ~(uintptr_t)63u);
+    uint32_t i, final_esp, esp0 = k->h->r[LM_ESP], off, len;
+    for (i = 0u; i < g_npages; ++i) {
+        memcpy(GP(g_pages[i] << 12), g_page_snap + (size_t)i * 4096u, 4096u);
+    }
+    memset(GP(g_arena_lo), 0, g_arena - g_arena_lo);
+    g_arena = g_arena_lo;
+    memset(g_cov, 0, sizeof g_cov);
+    memset(o->calls, 0, sizeof o->calls);
+    o->n_calls = 0;
+    memcpy(c->r, k->h->r, sizeof c->r);
+    c->eip = k->h->entry;
+    memcpy(&c->cf, k->h->flags, 7u);
+    c->steps = 0u;
+    live_fp_enter(c); /* clears c->xmm: set after */
+    memcpy(c->xmm, k->h->xmm, sizeof c->xmm);
+    load_x87(k->h->fx, k->h->mxcsr);
+    live_native_set(native);
+    o->end = drive(c, o);
+    o->mxcsr = _mm_getcsr();
+    _fxsave64(fxa);
+    _mm_setcsr(0x1f80u);
+    memcpy(o->x87, fxa, sizeof o->x87);
+    memset(o->x87 + 6, 0, 18u);
+    memset(o->x87 + 24, 0, 8u);
+    memcpy(o->r, c->r, sizeof o->r);
+    o->eip = c->eip;
+    memcpy(o->flags, &c->cf, 7u);
+    memcpy(o->xmm, c->xmm, sizeof o->xmm);
+    final_esp = o->end == 0 ? esp0 + 4u + pop : esp0;
+    o->live_esp = final_esp;
+    len = g_npages * 4096u + (g_arena - g_arena_lo);
+    o->mem_len = len;
+    o->mem = realloc(o->mem, len);
+    for (i = 0u; i < g_npages; ++i) {
+        uint32_t base = g_pages[i] << 12, b;
+        memcpy(o->mem + (size_t)i * 4096u, GP(base), 4096u);
+        for (b = 0u; b < 4096u; ++b) { /* the stack below the final ESP: not compared */
+            if (base + b >= esp0 - REC_MARGIN && base + b < final_esp) o->mem[(size_t)i * 4096u + b] = 0u;
+        }
+    }
+    off = g_npages * 4096u;
+    memcpy(o->mem + off, GP(g_arena_lo), g_arena - g_arena_lo);
+    o->fallback = 0;
+    for (i = 0u; i < sizeof g_cov; ++i) {
+        o->fallback |= g_cov[i];
+    }
+}
+
+static int run_cases(const char *path, const uint8_t *table_page) {
+    static outcome a, b;
+    native_cases_file fh;
+    uint8_t *file;
+    size_t size, pos;
+    rec_ref *refs = NULL;
+    uint32_t n = 0u, cap = 0u, i, partial = 0u, other = 0u, run;
+    int cases[2] = {0, 0}, bad[2] = {0, 0}, back[2] = {0, 0}, unmapped[2] = {0, 0}, image[2] = {0, 0}, fi;
+    FILE *f = fopen(path, "rb");
+    if (f == NULL || _fseeki64(f, 0, SEEK_END) != 0) {
+        fprintf(stderr, "test_native64: cannot read %s\n", path);
+        return 2;
+    }
+    size = (size_t)_ftelli64(f);
+    file = malloc(size + 1u);
+    if (file == NULL || _fseeki64(f, 0, SEEK_SET) != 0 || fread(file, 1u, size, f) != size) {
+        fprintf(stderr, "test_native64: cannot read %s\n", path);
+        return 2;
+    }
+    fclose(f);
+    memcpy(&fh, file, size >= sizeof fh ? sizeof fh : 0u);
+    if (size < sizeof fh || fh.magic != NATIVE_CASES_MAGIC || fh.version != NATIVE_CASES_VERSION || fh.head_size != sizeof(native_case_head)) {
+        fprintf(stderr, "test_native64: %s: not a native cases file of version %u\n", path, NATIVE_CASES_VERSION);
+        return 2;
+    }
+    for (pos = sizeof fh; pos + sizeof(native_case_head) <= size;) { /* the index, and the blocks the cases use */
+        const native_case_head *h = (const native_case_head *)(file + pos);
+        const uint8_t *q, *end;
+        rec_ref r;
+        if (h->magic != NATIVE_CASE_MAGIC || h->size < sizeof *h) {
+            fprintf(stderr, "test_native64: %s: bad record at offset %zu\n", path, pos);
+            return 2;
+        }
+        if (pos + h->size > size) {
+            ++partial;
+            break;
+        }
+        pos += h->size;
+        if (h->entry != 0x1156a650u && h->entry != 0x1018ce70u) {
+            ++other;
+            continue;
+        }
+        r.h = h;
+        r.ptr = (const native_case_ptr *)(h + 1);
+        r.rg = malloc((h->n_ranges + 1u) * sizeof *r.rg);
+        r.bytes = malloc((h->n_ranges + 1u) * sizeof *r.bytes);
+        if (r.rg == NULL || r.bytes == NULL) exit(2);
+        q = (const uint8_t *)(r.ptr + h->n_ptrs);
+        end = (const uint8_t *)h + h->size;
+        for (i = 0u; i < h->n_ranges; ++i) {
+            if (q + sizeof(native_case_range) > end) exit(2);
+            r.rg[i] = (const native_case_range *)q;
+            r.bytes[i] = q + sizeof(native_case_range);
+            q = r.bytes[i] + ((r.rg[i]->len + 3u) & ~3u);
+            if (q > end) {
+                fprintf(stderr, "test_native64: %s: record past its end at offset %zu\n", path, pos);
+                return 2;
+            }
+        }
+        if (n == cap) {
+            cap = cap != 0u ? 2u * cap : 1024u;
+            refs = realloc(refs, cap * sizeof *refs);
+            if (refs == NULL) exit(2);
+        }
+        refs[n++] = r;
+        if (case_pages(&r)) {
+            for (i = 0u; i < g_npages; ++i) {
+                if (g_block_used[g_pages[i] >> 4] == 1u) g_block_used[g_pages[i] >> 4] = 2u;
+            }
+        }
+    }
+    for (run = 0u, i = 0x10u; i < 0x10000u && run < ARENA_SIZE >> 16; ++i) { /* the arena: free blocks no case uses */
+        run = g_block_used[i] == 1u ? run + 1u : 0u;
+    }
+    if (run < ARENA_SIZE >> 16) {
+        fprintf(stderr, "test_native64: no 16 MiB of the low 4 GiB is free of every case\n");
+        return 2;
+    }
+    g_arena_lo = (i - run) << 16;
+    if (VirtualAlloc(GP(g_arena_lo), ARENA_SIZE, MEM_COMMIT, PAGE_READWRITE) != GP(g_arena_lo)) {
+        fprintf(stderr, "test_native64: cannot commit the arena at %08x\n", g_arena_lo);
+        return 2;
+    }
+    set_pages(g_arena_lo, ARENA_SIZE);
+    g_arena = g_arena_lo;
+    for (i = 0u; i < n; ++i) {
+        const rec_ref *k = &refs[i];
+        uint32_t j, pop = k->h->entry == 0x1156a650u ? 4u : 0xcu;
+        int image_ok = 1;
+        fi = k->h->entry == 0x1018ce70u;
+        ++cases[fi];
+        if (!case_pages(k) || !map_pages()) {
+            ++unmapped[fi];
+            printf("NOT MAPPED %08x call %u: a page of its %u ranges is not free in this process\n", k->h->entry, k->h->call,
+                   k->h->n_ranges);
+            continue;
+        }
+        for (j = 0u; j < k->h->n_ranges; ++j) {
+            const native_case_range *r = k->rg[j];
+            if ((r->flags & NATIVE_RANGE_IMAGE) && (r->addr < TABLE_PAGE || (uint64_t)r->addr + r->len > TABLE_PAGE + 4096u ||
+                                                    memcmp(table_page + (r->addr - TABLE_PAGE), k->bytes[j], r->len) != 0)) {
+                image_ok = 0;
+            }
+            memcpy(GP(r->addr), k->bytes[j], r->len);
+        }
+        G32(k->h->r[LM_ESP]) = SENTINEL; /* the return address */
+        g_page_snap = realloc(g_page_snap, (size_t)g_npages * 4096u);
+        if (g_page_snap == NULL) exit(2);
+        for (j = 0u; j < g_npages; ++j) {
+            memcpy(g_page_snap + (size_t)j * 4096u, GP(g_pages[j] << 12), 4096u);
+        }
+        if (!image_ok) {
+            ++image[fi];
+            ++bad[fi];
+            printf("MISMATCH %08x recorded call %u: its recorded bytes of the image are not this image's\n", k->h->entry, k->h->call);
+        } else {
+            char name[64];
+            run_rec(k, 0, pop, &a);
+            run_rec(k, 1, pop, &b);
+            sprintf(name, "%08x recorded call %u", k->h->entry, k->h->call);
+            bad[fi] += compare(name, (int)i, &a, &b);
+            back[fi] += b.fallback;
+            if (!a.fallback) {
+                printf("INVALID %s: with the stand-ins off the lifted body did not run\n", name);
+                ++bad[fi];
+            }
+        }
+        unmap_pages();
+    }
+    for (fi = 0; fi < 2; ++fi) {
+        printf("recorded %s: %d cases, %d mismatches, %d handed to the lifted body, %d not mapped\n",
+               fi == 0 ? "0x1156a650" : "0x1018ce70", cases[fi], bad[fi], back[fi], unmapped[fi]);
+        printf("RESULT lifted recorded %s cases=%d mismatches=%d handed_back=%d unmapped=%d image_differs=%d\n",
+               fi == 0 ? "1156a650" : "1018ce70", cases[fi], bad[fi], back[fi], unmapped[fi], image[fi]);
+    }
+    printf("recorded file %s: %u records of these functions, %u of other functions, %u cut short at the end\n", path, n,
+           other, partial);
+    return bad[0] != 0 || bad[1] != 0 || unmapped[0] != 0 || unmapped[1] != 0;
+}
+
 typedef void (*maker)(start_state *s, int bench);
 
 static int differential(const char *name, maker make, int iterations, int *fallbacks) {
@@ -514,6 +816,14 @@ int main(int argc, char **argv) {
         return 2;
     }
     fclose(f);
+    if (argc == 4 && strcmp(argv[2], "cases") == 0) {
+        reserve_low(); /* before lifted.dll is loaded and lift_ctx_create allocates */
+        g_core = live_core_get();
+        g_c = lift_ctx_create();
+        lift_set_thunks(g_c, g_core->thunks, g_core->n_thunks);
+        g_c->budget = g_c->limit = ~0ull;
+        return run_cases(argv[3], page);
+    }
     map_region(DATA_LO, DATA_SIZE);
     map_region(STACK_LO, STACK_SIZE);
     map_region(TABLE_PAGE, 4096u);
