@@ -1,6 +1,6 @@
 {
-  "written": "2026-12-01T18:29:08",
-  "records": "X:\\Sandbox\\aeterna-m-integ\\generated\\lifted\\d3d_watch",
+  "written": "2026-12-02T05:50:05",
+  "records": "X:\\Sandbox\\aeterna-p-integ\\generated\\lifted\\d3d_watch",
   "original": {
     "image": "X:\\decompilation\\Total War Rome II\\Rome2.exe",
     "sha256": "332de1aac9303ce71dbee82fe2f8fcb9d2f82766ebd2e6943db6fe9dac30519d",
@@ -10,22 +10,22 @@
     "layer": ""
   },
   "lifted": {
-    "image": "X:\\Sandbox\\aeterna-m-integ\\generated\\lifted\\live\\live.exe",
-    "sha256": "580797adc10600e366668d05cae3df6608fada31523f97570af995a0c4fb6e64",
-    "timestamp": 3080742603,
-    "dll_sha256": "7030701042d62b45d0adacdda8fed261e52469482d56120208ce5650883b1aaf",
-    "dll_timestamp": 3502571397,
+    "image": "X:\\Sandbox\\aeterna-p-integ\\generated\\lifted\\live\\live.exe",
+    "sha256": "512af97399b7f7d1e32d929ddf3e52eb735cbfded597d735f2007c4da35c9851",
+    "timestamp": 3720198472,
+    "dll_sha256": "5b0a503e3d7beab6802ac487dfde2680b9b922c8b8de3e7fb746f8c17553ffa0",
+    "dll_timestamp": 1843024486,
     "layer": ""
   },
   "rungs": {
     "vfs": {
-      "compared": false,
-      "comparison": "the game's mods.log.txt: 108 lines of the lifted run against the original's 108, the same; the first opens of the data folder's .pack files: 36 files of the lifted run against the original's 36, the same for 0, then original: data\\blood_rome2.pack | lifted: data\\boot.pack",
+      "compared": true,
+      "comparison": "the game's mods.log.txt: 108 lines of the lifted run against the original's 108, the same; the first opens of the data folder's .pack files: 36 files of the lifted run against the original's 36, the same",
       "records": {
         "original_mods.log.txt": "9e7bf3eaad120e350faa1856af5d54267d62e6319bddc11ad78092b13542f96f",
         "lifted_mods.log.txt": "9e7bf3eaad120e350faa1856af5d54267d62e6319bddc11ad78092b13542f96f",
         "original_files.txt": "f14ec239b82112f7cd95e30e21e7416b170f56ba591189be59b6cd75c85fd643",
-        "lifted_files.txt": "41335c60162270af11d745193a55515a85bea621f990106175982c3430f83167"
+        "lifted_files.txt": "c213d54dbf89f9ec5cc9af9ead8fa8aba0c95b4fe595ddfa3cfc7f7df2207f7c"
       }
     },
     "adapters": {
@@ -53,7 +53,7 @@
       "comparison": "the program's windows as first seen: 1 in the lifted run against the original's 1, the same",
       "records": {
         "original_windows.txt": "eb9d6b647ba325adc712532ce21e4fa37ca4f44583559d24e78d938cc6196f84",
-        "lifted_windows.txt": "eb9d6b647ba325adc712532ce21e4fa37ca4f44583559d24e78d938cc6196f84"
+        "lifted_windows.txt": "621183e3638f4ab08869edcedaaf714847bc1d22bd55e4ca91514aaa10979277"
       }
     },
     "present": {
@@ -65,11 +65,11 @@
       }
     },
     "menu": {
-      "compared": false,
-      "comparison": "the game's log through the first \"***  TIME TO FIRST FRAME:\" line: 1,403 lines of the lifted run against the original's 1,405, the same for 3 lines, then original: [S_API FAIL] SteamAPI_Init() failed; no appID found. | lifted: PRE_DB_APP_INIT: Done VFS started (#ms delta, #ms total, #MB allocated total, # bytes delta allocated, total UniStrings:#)",
+      "compared": true,
+      "comparison": "the game's log through the first \"***  TIME TO FIRST FRAME:\" line: 1,403 lines of the lifted run against the original's 1,403, the same; left out of the original's log by the rule \"steam_api.dll's own message (the owner's decision of 2026-12-01)\": 2 lines (1 time(s) the pair \"[S_API FAIL] SteamAPI_Init() failed; no appID found.\" and its second line, at its compared lines 4-5)",
       "records": {
         "original_log.txt": "18eadf08ec3f35cb40ab1ae78d0b1ff73f74355cb7aef4ac901cc6d4827db4b3",
-        "last_run.txt": "5d4e8ea53b47f3f1081383ebda65273f0c6c17a834fb62a8c7a63b9fbad47fb7"
+        "last_run.txt": "ee4764d23cd47b573a40eb97a81a67d1af41e6c852bd7f7672d964703ad8d9f7"
       }
     }
   },
