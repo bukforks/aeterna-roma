@@ -604,6 +604,160 @@ evidence: `port/lifted_live/milestones.json`.
     it did the original's; for the same reason the run's frame rates (menu
     30.00 a second) are not valid for timing. The display mode was the same
     before and after.
+- [x] Eight lanes (2026-12-01/02), merged on `lane/p-integ` in the order
+  p-slots, p-native, p-perf, p-orig, p-rungs, p-cbattle, p-csave, p-docs:
+  - p-slots: run slots (`3e47c84`). Up to N ordinary lifted runs share the
+    machine; N is the `slots` of
+    `%LOCALAPPDATA%\aeterna\live_lock\slots.json` (1 to 3; 1 when the file is
+    absent or invalid; no environment variable sets it). Speed measurements,
+    records compared with the original, gate runs and launches of the
+    original take every slot: exclusive is the default and the mode of
+    `gate.py`, `compare_orig.py`, `profile_live.py`, `run_original.py` and
+    `watch_lifted.py`; `build_live.py --run`, `battle_ticks.py run`,
+    `session.py run` and `live_lock.py run` take one shared slot unless given
+    `--exclusive`, and a shared taker waits behind an earlier exclusive
+    waiter. `status.json` and `summary.json` record `live_slot`, and
+    `fps_report.py` and `battle_ticks.py bench` call a shared run's rates not
+    valid for timing. A named event, mutex or semaphore of the guest is
+    private to its `live.exe` (`0ec2ef0`): with the plain name the second of
+    two shared runs stopped at the game's single-instance check (`0x100df2d7`;
+    lane p-cbattle's run `cb5_route`).
+  - p-native: `scripts/lift/verify_native.py`, the M4 admission gate
+    (`e66b358`, gate step `native-admit`). A stand-in is admitted
+    (`port/native/admitted.json`) when (a) its lifted fallback's inventory and
+    hot ledger rows are verified (form exact) and the build compiles exactly
+    those liftings, (b) `port/native/test_native32.c` holds the native core to
+    the original bytes, (c) `test_native64.c` holds the stand-in to the lifted
+    function under the live runner's protocol, (b) and (c) on 20,000
+    randomised calls and on calls recorded from a replay run (`live.exe
+    --native-capture`), and (d) the Pydna replay's 388 ticks are identical
+    with the stand-ins off and on. `0x1156a650` and `0x1018ce70` are admitted
+    and on by default (`live.exe --native 0` turns them off; this replaces
+    `LIVE_NATIVE`). The pilot (`155525b`): `0x1156d710`, Creative Assembly
+    render code that counts the grid cells a GPU read-back texture names
+    (20.1% of the main thread's battle time in the conflict-phase profile),
+    native in `port/native/tile_feedback.h`, admitted on all four parts; four
+    deliberately broken versions are caught. Measured over ticks 280-387
+    (means of two exclusive runs each): frames 10.59 to 13.53 a second
+    (x1.278), battle ticks 8.79 to 6.37 a second (x0.725); the replay renders
+    more frames per tick when frames are faster (355 against 240-260 frames
+    to tick 387), and why ticks/s falls is not established. By the owner's
+    decision of 2026-12-01 it is admitted but off by default (`b03b7c2`;
+    `live.exe --native-on 1156d710` runs it).
+  - p-perf: `live.exe --d3d11-check-unmaps 1` reads every mirrored dynamic
+    buffer back after its `Unmap` and compares it with the guest's bytes
+    (`2e39ed4`): 125,889 `Unmap`s (2.19 TB) of the Pydna replay, 0 differing
+    bytes, so the `GetWriteWatch` account behind `WRITE_NO_OVERWRITE` copies
+    is complete in a real battle. Guarded regions (`ff878db`) cut that cost
+    from about 10 ms to about 1 ms a frame and raised frames 14-20%, but the
+    replay's ticks fell from 8.8-9.3 to 6.1-6.4 a second (tick intervals of
+    about two frames instead of one; why is not established), so they were
+    reverted (`9c3eb71`). A profile of the 757-hot build
+    (`battle_profile_hot2.tsv`) put 180 more battle-phase functions on the
+    `/O2` list (`586ee54`, 937 in all, each verified by `live_verify.py hot`),
+    and a lifted function now leaves by return instead of `lift_leave`
+    (`9ebf21a`, `port/lifted_live/live_only.h`, the live build only). Pydna
+    replay, ticks 280-387, machine exclusive, medians: `07a3288`'s build
+    9.103 ticks/s and 10.37 fps (3 runs), 937 hot 9.759 and 10.75 (7), 937
+    hot with leave by return 9.914 and 10.89 (7): +8.9% ticks/s and +5.0% fps;
+    leave by return alone is about +1%, within the spread. All 19 timed runs
+    matched `J_replay` on 388 of 388 ticks.
+  - p-orig: every launch of the original starts windowed: the `-sptest`
+    profile gets `gfx_fullscreen false;` (the preference the static
+    initializer `0x100072d0` registers, default true, read at `0x100e96a5`),
+    the launcher reads the display mode every 0.25 s and ends the game at
+    once on a change (`e7935cd`, `5d75d25`). Changes NVIDIA App makes to the
+    owner's own `preferences.script.txt` are logged, not refused (the owner's
+    decision), and so are the values the battle loading screen's quote
+    picker `0x10ca7c90` writes under `...\"Rome2"\Preferences\LoadingScreenQuotes`
+    (`fc3bead`, the owner's answer of 2026-12-01); every other registry
+    difference is refused. Two windowed menu runs (`20261201_195137`,
+    `20261201_203345`) reached the menu in about 41 s with the display mode
+    unchanged. The battle rung compared (`f001e9d`,
+    `port/lifted_live/verify_battle.json`): the Pydna replay's ticks 0-387 of
+    the original (run `20261201_212129`, windowed) and of the lifted build
+    (`battle_ticks.py run --windowed --exclusive`) are identical, 388 of 388
+    ticks and 5,738 entries, the conflict phase at tick 276 on both, no
+    desync. The original played ticks 0-387 in about 14 s of file time
+    (conflict ticks at 10.2 a second); the lifted conflict phase ran 6.05 a
+    second in that run.
+  - p-rungs: lifted comparison runs in the original's conditions
+    (`watch_lifted.py --menu --original-conditions`: a game mirror of real
+    folders and hard links, `game_mirror.py`; the window behind,
+    `build_live.py --run --behind`; no DPI declaration; an empty profile;
+    `--preferences-from` the preferences an original launch started on).
+    `compare_rungs.py` leaves `steam_api.dll`'s own 2-line message out of the
+    original's log, by the owner's decision of 2026-12-01 (`STEAM_API_RULE`).
+    Run D compared VFS (`mods.log.txt` 108 lines and the first opens of the
+    36 packs), window and menu (1,403 lines against 1,403) with the record of
+    2026-11-30; runs E and F, on p-orig's preferences, compared those and
+    adapters (73), device (74) and `gfx.log.txt` (13) with p-orig's two
+    windowed runs, and original A against B and lifted E against F are the
+    same in every compared part. Present is not
+    compared: 4 hunks in every pair (12 original lines against 6 lifted), each
+    needing an owner decision (`docs/live_import_policy.md`, "Windowed"):
+    lines DXGI makes inside the game's `CreateSwapChain` and first `Present`
+    (a per-program flip-model upgrade, `GameConfigStoreApp`), the bridge's
+    `MakeWindowAssociation(NO_ALT_ENTER)`, and three original lines
+    attributed to the `nvapi.dll` row. `scripts/lift/d3d_attribute.py` gives
+    each Direct3D line the DXGI call it was made in.
+  - p-cbattle: a battle of the campaign (`session.py --route
+    campaign_battle`, run `cb7_route`, build `08e6743`): from the
+    `t2_end_turn` autosave the army attacks Velathri, the pre-battle panel's
+    Attack is taken (probe `0x110e9f04`), the battle reaches its conflict
+    phase at 508.9 s and is conceded and ended from the defeat panel; the
+    campaign is loaded again, its results panel dismissed, and the campaign
+    tick passes BattleCompleted on at 889.0 s; whole in 980 s with no STOP.
+    The campaign runs' three `E_INVALIDARG` lines are the 1x1 dynamic
+    `CreateTexture2D` with a full mip chain that the original's menu shows
+    too.
+  - p-csave: a manual save through the Game Menu (route `campaign_save`;
+    the panel's OK, probe `0x111ce72d`, at 562.0 s; SavingGame at 571.6 s;
+    `save_games/csave.save`, 6,780,888 bytes, in the run's private profile)
+    and its load through the front end (route `frontend_load`, from a copy of
+    that profile: Campaigns > Load Campaign, the row, Load, probe
+    `0x1125f65e` at 136.6 s; LoadingGame at 155.5 s; the loaded world's first
+    tick at 306.0 s; no NewCampaignStarted). Two autosaves of the same input
+    differ in a CHARACTER_DETAILS field that `0x107c9f30` alternates between
+    `0xf6c806dd` and `0xf6c806de`, its phase drawn once per process from a
+    `timeGetTime`-seeded generator: the game's own behaviour
+    (`docs/gameplay_identity.md`).
+  - p-docs: the README row "Live gameplay record" is written from its record
+    (`gameplay_ladder.py --readme`, `--check`); the playable and handwritten
+    rows reworded to the facts, numbers unchanged; "Roadmap after this phase"
+    in Open work; `test_profile_live` skipped without capstone, so the CI
+    Python jobs load the public suite (`e3b52c7`).
+  - The gameplay record (`port/lifted_live/gameplay_ladder.json`): 14 of 14
+    rungs reached; new are BattleCompleted, campaign battle and back on the
+    campaign map (`cb7_route`), manual save and manual load.
+  - The integration (lane p-integ, after `f6aa7dd` from `origin/main`):
+    conflicts in `docs/lifted_tier.md` (the native stand-ins row: three,
+    `1156d710` admitted and off by default), `docs/live_import_policy.md`,
+    `scripts/lift/session.py`, `scripts/test_session.py` and
+    `gameplay_ladder.py`'s rungs, each resolved by keeping both lanes'
+    rows, routes and rungs. `live_hot_ledger.tsv` and `live_manifest.json`
+    were made again by `live_verify.py hot` and `ledger`, and
+    `gameplay_ladder.json` by its tool (14 of 14). `gameplay_ladder.py`
+    reads another checkout's run log where it lies (`run_checkout`,
+    `fbafed1`). The gate's `native-admit` step failed from the p-perf merge
+    (`test_native64.c` changed) to `eafad6a`. Admission then failed on 1
+    mismatch of `0x1156d710`, which 1 of 16 runs of the unchanged
+    `test_native32.exe` repeats. A kind-4 case put grid 0's one cell over
+    grid 0's own width, whose hits grew it onto its high half, so counts
+    fell outside the case block, into whatever the process had mapped
+    there (with the heap made to lie 0x40000 above the block: 4 of 4 runs
+    differ). Kind 4 now aliases grids 1-7 only, with the same draws
+    (`285918b`; 32 of 32 runs with 0 mismatches). The three stand-ins were
+    admitted again (`eafad6a`: the replay's 388 ticks identical off and
+    on), and the Pydna replay was compared with the original again, on
+    this build (`f3feff5`). `gate.py --record` at `eafad6a`: every step
+    passed, 433 s; 8 of 9 rungs compared (from 5: VFS, menu and battle
+    new; first Present reached, not compared); TIME TO FIRST FRAME 106 s;
+    the battle probe at 222.151 s; the display mode the same before and
+    after (`a7c0ee0`). Ticks 280-387 of the integrated build: 9.940 a
+    second (exclusive) and 10.074 (windowed, exclusive); both runs' frame
+    rates are not valid for timing (8 and 9 Presents with the window
+    behind).
 - Native migration plan (approved by the owner on 2026-11-25; the plan text is
   kept outside the repository), where each milestone stands:
   - M1, the identity-mapped 4 GiB guest space: done (`1fc6895`). Guest
@@ -644,16 +798,21 @@ evidence: `port/lifted_live/milestones.json`.
     noncontinuable exception stops the run where Windows raises
     `STATUS_NONCONTINUABLE_EXCEPTION`; registers the generated code had not
     stored when its access faulted are not recovered.
-  - M4, the native tier and its pilot: two stand-ins only (`2538c25`;
-    `0x1156a650` and `0x1018ce70`, checked by `check_native.py`), off unless
-    `LIVE_NATIVE=1` since `a8afbd9`. The hang behind that default was the
-    `PeekMessageW` shim's null message pointer, fixed in `6f0559d`. On the
-    Pydna replay the stand-ins cut the battle load from about 102 s to about
-    69 s with identical tick logs, and they count their calls, which
-    `live.exe` reports (`5e20459`); the default stays off until the owner
-    decides. Not started: structure headers, the
-    adapter generator, the bit-exact admission gate, the pilot and a status
-    axis for native functions.
+  - M4, the native tier and its pilot: the admission gate and a measured
+    pilot exist. `scripts/lift/verify_native.py` (`e66b358`, gate step
+    `native-admit`) admits a stand-in on its lifted fallback's verified
+    ledger rows, both harnesses (against the original bytes and against the
+    lifted function) on randomised and recorded calls, and the Pydna replay's
+    388 ticks identical off and on (`port/native/admitted.json`). Three
+    stand-ins are admitted: `0x1156a650` and `0x1018ce70` (`2538c25`; on by
+    default since `e66b358`, `live.exe --native 0` turns them off; the hang
+    behind the earlier `LIVE_NATIVE=1` default was the `PeekMessageW` shim's
+    null message pointer, fixed in `6f0559d`), and the pilot `0x1156d710`
+    (`155525b`), admitted but off by default by the owner's decision
+    (`b03b7c2`, `--native-on 1156d710`): with it the replay's frames rose from
+    10.59 to 13.53 a second and its ticks fell from 8.79 to 6.37 a second.
+    Not started: structure headers, the adapter generator and a status axis
+    for native functions.
   - M5, scale-out: not started. For the third-party code it would bind,
     `docs/lua_binding_audit.md` and `docs/libcurl_binding_audit.md` find
     upstream x64 Lua and libcurl replaceable at their API entries, given
