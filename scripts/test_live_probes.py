@@ -271,6 +271,44 @@ class ImageTests(unittest.TestCase):
             self.assertEqual(text(addr), want)
             self.assertIn(f"push 0x{addr:08x}", rows["111b2a4a"])
 
+    def test_the_save_and_load_button_probes_are_what_probes_tsv_says(self) -> None:
+        """111ce72d: in the campaign Game Menu's handler 0x111ce540, button_save sets the mode 6 and opens the load-save
+        panel; the probe is the instruction after the button_ok test and the mode-6 test, before the call that reads
+        the panel's input_name. 1125f65e: the instruction after 0x1125f440's button_load test; 0x1125f440 is the second
+        slot of the vtable that 0x100be6d0 registers under the name LoadGame."""
+        image = load_image()
+        dword = lambda a: struct.unpack_from("<I", image, a - IMAGE_BASE)[0]  # noqa: E731
+        text = lambda a: image[a - IMAGE_BASE:].split(b"\0", 1)[0]  # noqa: E731
+        functions = {f.addr: f for f in load_functions()}
+        rows = dict(row.split("\t", 1) for row in live_probes.DEFAULTS.read_text(encoding="utf-8").splitlines()[1:])
+        at = lambda fn: {ins.address: (ins.mnemonic, ins.op_str) for ins in meta.build_meta(functions[fn]).insns}  # noqa: E731
+        menu = at(0x111CE540)
+        self.assertEqual([menu[a] for a in (0x111CE5A0, 0x111CE5A6, 0x111CE5B5, 0x111CE5C0)],
+                         [("push", "0x1186d3b4"), ("call", "0x100f28e0"), ("mov", "dword ptr [edi + 0x3c], 6"), ("call", "0x112112e0")])
+        self.assertEqual([menu[a] for a in (0x111CE5DB, 0x111CE5E1, 0x111CE5EB, 0x111CE5F1, 0x111CE5F4, 0x111CE724, 0x111CE727)],
+                         [("push", "0x1185e014"), ("call", "0x100f28e0"), ("je", "0x111ce74d"), ("mov", "eax, dword ptr [edi + 0x3c]"),
+                          ("cmp", "eax, 7"), ("cmp", "eax, 6"), ("jne", "0x111ce831")])
+        self.assertEqual((menu[0x111CE72D], menu[0x111CE736]), (("mov", "ecx, dword ptr [edi + 0x64]"), ("call", "0x1129c8b0")))
+        self.assertEqual([text(a) for a in (0x1186D3B4, 0x1185E014)], [b"button_save", b"button_ok"])
+        self.assertIn(("push", "0x11887644"), at(0x112112E0).values())
+        self.assertEqual(text(0x11887644), b"ui\\Campaign UI\\load-save_game")
+        self.assertIn(("push", "0x11879528"), at(0x1129C8C0).values())
+        self.assertEqual(text(0x11879528), b"input_name")
+        for addr in (0x1186D3B4, 0x1185E014, 0x111CE5B5, 0x111CE724, 0x112112E0, 0x1129C8B0, 0x11879528):
+            self.assertIn(f"0x{addr:08x}", rows["111ce72d"])
+        load = at(0x1125F440)
+        self.assertEqual([load[a] for a in (0x1125F64C, 0x1125F652, 0x1125F65C)],
+                         [("push", "0x1188647c"), ("call", "0x100f28e0"), ("je", "0x1125f6c0")])
+        self.assertIn(0x1125F65E, load)
+        self.assertEqual(text(0x1188647C), b"button_load")
+        self.assertEqual(dword(0x11890178 + 4), 0x1125F440)
+        register = at(0x100BE6D0)
+        self.assertEqual(register[0x100BE6D1], ("push", "0x118907a4"))
+        self.assertEqual(text(0x118907A4), b"LoadGame")
+        self.assertIn(("mov", "dword ptr [0x1202f4dc], 0x11890178"), register.values())
+        for addr in (0x11890178, 0x100BE6D1, 0x1125F652, 0x1188647C):
+            self.assertIn(f"0x{addr:08x}", rows["1125f65e"])
+
 
 if __name__ == "__main__":
     unittest.main()

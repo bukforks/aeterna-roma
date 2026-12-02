@@ -15,6 +15,9 @@ shim returned 0 there), and whose run record satisfies its run conditions:
     mode=M           the run's start-up mode was M (summary.json "mode")
     wrote=FOLDER     the game wrote a non-empty file into a folder named FOLDER of the run's profile
                      (summary.json "profile_written")
+    from=FOLDER      the run started from a copy of another run's profile (battle_ticks.py --profile-from) whose
+                     folders named FOLDER held one file, and one only (summary.json "profile_from"): the save a
+                     load screen of that run could list
 A log whose run record shows a --survey run (--survey in summary.json's command or status.json's live_args) must also
 hold live.exe's report as far as its "imports called:" line: in such a run an import without a shim returns 0 and
 prints nothing, and live.exe lists those imports only in its report (port/lifted_live/live_main.c report(), between
@@ -30,7 +33,8 @@ run of 2026-12-01 had "...0MREACHED: guest address 11056dba, ...").
 runs, or --archive DIR) with its run record beside it, and writes for the rung its evidence lines, the archive folder's
 name, the log's SHA-256 and the build from the run record: live.exe's and lifted.dll's SHA-256, the source commit and
 whether tracked files differed from it, the mode, the switches and live.exe's arguments, the checkout's own paths cut
-to paths from the checkout. --record writes nothing when a rung's log has no run record naming its build and source
+to paths from the checkout. The checkout is the run's: the folder that holds the log's generated folder (another
+checkout's log, read where it lies, as an integrator does), else this one. --record writes nothing when a rung's log has no run record naming its build and source
 commit, or when the record it would write fails --check. A rung the committed record has and the logs given do not
 show stays as it is: a record never loses a rung. --only RUNG (repeatable) records only those rungs from the logs and
 leaves the others as the record has them: a rule can match a log that does not show what the rung says (a campaign
@@ -139,8 +143,22 @@ RUNGS = (
      "above) the campaign's tick runs again: it passes BattleCompleted on (0x10753e83, which only the campaign tick "
      "0x106c38f0 reaches), with no STOP",
      (*CAMPAIGN_WORLD, probe(0x107897FB), probe(0x110E9F04), probe(0x1018583F), probe(0x10753E83)), (STOP,), ()),
+    # The Game Menu's Save opens ui\Campaign UI\load-save_game in save mode; its OK reads the name typed into the
+    # panel's input_name and saves under it (port/lifted_live/probes.tsv, 111ce72d). An autosave passes no OK.
+    ("manual_save", "manual save", "the campaign Game Menu's save panel is confirmed with its OK (probe 0x111ce72d), the "
+     "game saves (SavingGame: probe 0x107e6da0) and a non-empty file is new or changed in a save_games folder of the "
+     "run's profile, with no STOP", (probe(0x111CE72D), probe(0x107E6DA0)), (STOP,), ("wrote=save_games",)),
+    # A front_end run loads no campaign unless one is chosen there: LoadingGame, WorldCreated and the first tick have
+    # no hit in the front-end sessions (m_fe_sess: 107e4301=0, 106bc09b=0, 106c3a92=0). A new campaign passes
+    # NewCampaignStarted (0x106bc068); a loaded save does not (t3_load).
+    ("manual_load", "manual load", "a front_end run that starts with one save in its profile takes a load screen's Load "
+     "button (probe 0x1125f65e), loads the save (LoadingGame: probe 0x107e4301) and the loaded world's first tick runs "
+     "(FirstTickAfterWorldCreated: 0x106c3a92), with no NewCampaignStarted (0x106bc068) and no STOP",
+     (probe(0x1125F65E), probe(0x107E4301), probe(0x106C3A92)), (STOP, probe(0x106BC068)),
+     ("mode=front_end", "from=save_games")),
 )
 WROTE_LINE = re.compile(r"^summary\.json: wrote (.+) \((\d+) bytes, sha256 [0-9a-f]{64}\)$")
+FROM_LINE = re.compile(r"^summary\.json: started from run (\S+)'s profile, whose one file in (\S+) is (.+) \(sha256 [0-9a-f]{64}\)$")
 
 
 def sha256(path: Path) -> str:
@@ -178,6 +196,14 @@ def run_lines(run: dict | None, conditions: tuple[str, ...]) -> list[str] | None
             if hit is None:
                 return None
             found.append(f"summary.json: wrote {hit['path']} ({hit['bytes']} bytes, sha256 {hit['sha256']})")
+        elif key == "from":
+            start = (run or {}).get("profile_from") or {}
+            held = start.get(value) if isinstance(start.get(value), dict) else {}
+            if len(held) != 1 or not start.get("run"):
+                return None
+            (path, digest), = held.items()
+            found.append(f"summary.json: started from run {start['run']}'s profile, whose one file in {value} is {path} "
+                         f"(sha256 {digest})")
         else:
             return None
     return found
@@ -194,6 +220,12 @@ def run_record(log: Path) -> tuple[Path, dict] | None:
         if found.get("log_sha256") == digest:
             return log.parent / name, found
     return None
+
+
+def run_checkout(log: Path) -> Path:
+    """The checkout a log's run was made in: the folder that holds the log's generated folder, else this checkout."""
+    found = next((p.parent for p in Path(log).resolve().parents if p.name.lower() == "generated"), None)
+    return found if found is not None else ROOT
 
 
 def checkout_relative(value, root: Path | None = None):
@@ -244,7 +276,8 @@ def assess(logs: list[Path]) -> dict[str, dict]:
             lines = reached_by(text, found[1] if found else None, rule, absent, conditions)
             if lines is not None:
                 out[rung_id] = {"status": "REACHED", "evidence": lines, "log": log, "log_sha256": sha256(log),
-                                "run_record": found[0] if found else None, "build": build_of(found[1] if found else None)}
+                                "run_record": found[0] if found else None,
+                                "build": build_of(found[1] if found else None, run_checkout(log))}
                 break
     return out
 
@@ -277,9 +310,9 @@ def record(found: dict[str, dict], old: dict | None) -> dict:
         entry = {"id": rung_id, "name": name, "shows": shows, "rule": list(rule), "absent": list(absent), "run": list(conditions)}
         if rung_id in found:
             hit = found[rung_id]
-            log = Path(hit["log"])
+            log, home = Path(hit["log"]), run_checkout(Path(hit["log"]))
             entry.update(status="REACHED", evidence=hit["evidence"], archive=hit.get("archive"), log_sha256=hit["log_sha256"],
-                         log=log.resolve().relative_to(ROOT).as_posix() if log.resolve().is_relative_to(ROOT) else log.name,
+                         log=log.resolve().relative_to(home).as_posix() if log.resolve().is_relative_to(home) else log.name,
                          build=hit["build"], recorded=datetime.date.today().isoformat())
         elif rung_id in kept:
             entry.update({k: v for k, v in kept[rung_id].items() if k not in entry})
@@ -361,6 +394,9 @@ def ok_condition(condition: str, line: str) -> bool:
     key, _, value = condition.partition("=")
     if key == "mode":
         return line == f"summary.json: mode {value}"
+    if key == "from":
+        hit = FROM_LINE.match(line)
+        return hit is not None and hit.group(2) == value
     hit = WROTE_LINE.match(line)
     return key == "wrote" and hit is not None and value in PureWindowsPath(hit.group(1)).parts[:-1] and int(hit.group(2)) > 0
 

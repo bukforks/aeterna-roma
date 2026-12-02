@@ -198,8 +198,29 @@ byte the same except for:
   above). Its extra digit is the models' one-byte difference in size;
 - three 4-byte values, each after a 0x08 byte, at 0x1ca038, 0x1ca224 and 0x1ca410 (492 bytes apart): 0xf6c806dd,
   0xf6c806de, 0xf6c806dd in t2 and 0xf6c806de, 0xf6c806dd, 0xf6c806de in t4. Both values also occur elsewhere in both
-  models, unchanged (0xf6c806dd at 0x230706 and 0x299030, 0xf6c806de at 0x27f589 and 0x2c3ea0). *Unknown*: what
-  they are, and why the two runs gave them to these three places in a different order.
+  models, unchanged (0xf6c806dd at 0x230706 and 0x299030, 0xf6c806de at 0x27f589 and 0x2c3ea0). They are one field
+  of three characters of Rome's recruitment pool (the model's records FACTION_ARRAY[0] / FACTION /
+  CHARACTER_RECRUITMENT_POOL_MANAGER / CHARACTER_RECRUITMENT_POOL_BLOCK[2] / CHARACTER_RECRUITMENT_POOL / its three
+  CHARACTER_POOL_ENTRY records / CHARACTER_DETAILS), and the image says why they differ: the game's own clock, not
+  an answer of the lifted build. CHARACTER_DETAILS' writer 0x10719660 writes the character's u32 at +0x338 right
+  after its CAMPAIGN_EFFECT_BUNDLES record (0x10719c55, then 0x10719c5a-0x10719c70); the character set-up code takes
+  that value from 0x107c9f30 (0x107133da-0x107133e6, 0x107155a0-0x107155c6, and in the reader 0x10713740 at
+  0x10714a36-0x10714a42). 0x107c9f30 calls `timeGetTime` (0x107ca0cd, the import 0x1172f7c0) and keeps the result
+  as the seed of the generator 0x104c9970 (`x * 0x343fd + 0x269ec3`); seven function-local statics (MSVC thread-safe
+  statics: guards 0x11eebc80-0x11eebcb0, tested at 0x107ca0ec-0x107ca193, 0x11683a32 and 0x116839e8) are each set
+  once a process, at the function's first call, to one of two values by a draw below 50 of 101 from that generator:
+  [0x11eebca4] to 0xf6c806dd or 0xf6c806de (0x107ca561-0x107ca57c). Each call for a character of that kind then
+  returns the value [0x11eebca4] does not hold and keeps it
+  (0x107ca375-0x107ca38b: 0xf6c806de when [0x11eebca4] is 0xf6c806dd, else 0xf6c806dd). So consecutive characters
+  alternate, and which of the two a process starts with follows the millisecond clock: t2's three entries
+  (dd, de, dd) and t4's (de, dd, de) are the two phases of one alternation. `constant_random_seed` does not reach
+  this generator, and the lifted build's `timeGetTime` passes the system's clock through
+  (`port/lifted_live/live_main.c`, `SHIM(timeGetTime)`), as the 32-bit game gets it from Windows: two runs of the
+  original can differ here the same way. This is not a difference the lifted build adds, and nothing in it is
+  fixed here; a save comparison has to allow this field to differ (the other six statics of 0x107c9f30, stored at
+  0x11eebc7c-0x11eebcac, alternate between pairs of their own values the same way, each set first from the same
+  clock-seeded draw). Read from the image and these two saves (2026-12-01, lane p-csave); what the field means to
+  the game is not established.
 
 All 477 record names, all 193 wide strings and the other 7736 strings are the same. So the lifted build's campaign,
 from the same start and input, reached the same state at the first turn's end in two runs, apart from wall-clock

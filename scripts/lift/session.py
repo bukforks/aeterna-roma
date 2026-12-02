@@ -59,6 +59,19 @@ tick 0x106c38f0: scripts/test_live_probes.py; not with the panel up in cb6_route
 PendingBattle 328.1 s, Attack 342.3 s, the battle's loading line at frame 516, conflict 508.9 s, the quit dialog
 542.5 s (phases 7, C, D at ticks 326, 700, 791), the results panel's tick at frame 1520, BattleCompleted 889.0 s, the
 campaign map up at the last frame.
+
+campaign_save (campaign start-up mode, main_rome): a save made through the game's own menus. The Game Menu's Save
+(0x111ce540's button_save branch) opens ui\\Campaign UI\\load-save_game in save mode; the name box is cleared with
+backspaces and the name typed with scripted keys (WM_KEYDOWN; the game's TranslateMessage makes the WM_CHAR its window
+procedure 0x100ed860 hands to 0x100d6580); the panel's OK (probe 0x111ce72d) saves (SavingGame, probe 0x107e6da0) into save_games of the run's
+profile, named after the box. The run ends 40 s after SavingGame (--stop-after). cs3_save, the same steps with RETURN for
+the OK: csave.save, 6780888 bytes, SavingGame at 548.3 s.
+
+frontend_load (front_end start-up mode, from a copy of the profile of the run labelled manual_save, battle_ticks.py
+--profile-from): that save loaded through the front end. The Campaigns panel's Load Campaign opens the Load Campaign
+screen (its list: the copy's saves); the save's row, then Load (the LoadGame callback 0x1125f440's button_load branch,
+probe 0x1125f65e); LoadingGame (probe 0x107e4301) and the loaded world's first tick (probe 0x106c3a92). The run ends
+20 s after that tick. A front-end run that loads nothing has neither LoadingGame nor a first tick (m_fe_sess).
 """
 from __future__ import annotations
 
@@ -269,6 +282,62 @@ ROUTES: dict[str, Route] = {
         screenshots="on1+40,on1+108,on1+345,on2+100,on2+240,on2+610,on2+660,on2+760,on2+820,on2+900,on2+1000,"
                     "on2+1100,on2+1200,on2+1300,on2+1450,on2+1650,on2+1900,on2+2200,on2+2600",
         phases=("7", "C", "D"), profile_from="t2_end_turn", stop_after="10753e83+90", last_frame=True),
+    "campaign_save": Route(
+        about="the Rome campaign started (campaign start-up mode, main_rome), the Game Menu's Save, the save panel's name "
+              "box cleared and \"csave\" typed, the panel's OK: the game saves under that name in the run's profile",
+        mode="campaign", mode_arg="main_rome", force_exit=False, ticks=None,
+        steps=(
+            Step("objective dialog", ("on:rom_politics_rome_council", f"200:click:1920,1298{CLIENT}"),
+                 "the tick of the \"Objective Issued!\" dialog, frames counted from the game's line "
+                 "rom_politics_rome_council (commit b17af8d: t1_end_turn frame 537)"),
+            Step("event panel", ("280:key:ESCAPE",),
+                 "ESC closes the \"You are Rome\" panel at the top left (cs2_save: up at frame_380, gone at frame_440 "
+                 "after the ESC at frame 385); the Game Menu does not come up (cs2_save's Save click 80 frames later "
+                 "found no menu: frame_470, frame_520)"),
+            Step("game menu", ("400:key:ESCAPE",), "a second ESC brings up the Game Menu (cs3_save frame_560)"),
+            Step("save", (f"480:click:1920,803{CLIENT}",),
+                 "Save, the Game Menu's second button (cs1_esc frame_600; cs3_save frame_560): the Save Game panel, its "
+                 "name box holding \"Rome 272 BC\" (cs3_save frame_620)"),
+            Step("clear the name", tuple(f"{580 + 5 * k}:key:BACK" for k in range(40)),
+                 "40 backspaces empty the name box, whose OK is then greyed (cs3_save frame_900)"),
+            Step("type the name", tuple(f"{800 + 6 * k}:key:{c}" for k, c in enumerate("CSAVE")),
+                 "the keys C, S, A, V, E: the box shows \"csave\" (cs3_save frame_950; without a shift state the game "
+                 "makes lower-case letters)"),
+            Step("ok", (f"860:click:1880,1165{CLIENT}",),
+                 "the panel's OK, the tick left of its cross under the name box (cs3_save frame_950). RETURN in the box "
+                 "saves too (cs3_save: csave.save written, SavingGame at 548.3 s) without passing the OK's branch of "
+                 "0x111ce540 (111ce72d=0)"),
+        ),
+        markers=(
+            Marker("first tick", probe(0x106C3A92)),
+            Marker("save panel's OK", probe(0x111CE72D)),
+            Marker("saving", probe(0x107E6DA0)),
+        ),
+        limit=1500, stall=600, screenshots="560,620,900,950,1000", stop_after="107e6da0+40", last_frame=True),
+    "frontend_load": Route(
+        about="the front end of a copy of the profile of the run labelled manual_save (route campaign_save), its "
+              "Campaigns panel's Load Campaign, the save in its list and Load: the saved campaign loads and its first "
+              "tick runs",
+        mode="front_end", mode_arg=None, force_exit=False, ticks=None,
+        steps=(
+            Step("campaigns panel", ("on:TIME TO FIRST FRAME", f"250:move:35,917{CLIENT}", f"290:move:150,917{CLIENT}"),
+                 "the eagle, first of the front end's round buttons at the left: hovering opens its Campaigns panel "
+                 "(cs4_fe frame_300, frame_400); the mouse then goes into the panel"),
+            Step("load campaign", (f"310:click:220,830{CLIENT}",),
+                 "Load Campaign, the panel's first entry (cs4_fe frame_400): the Load Campaign screen, its list the "
+                 "profile's saves (cs5_load frame_450: csave, turn 1)"),
+            Step("the save", (f"450:click:1770,1271{CLIENT}",), "the list's first row (cs5_load frame_690)"),
+            Step("load", (f"520:click:1722,1460{CLIENT}",), "the screen's Load, left of Delete under the list (cs5_load "
+                                                             "frame_690)"),
+        ),
+        markers=(
+            Marker("front end", probe(0x11056DBA)),
+            Marker("load button", probe(0x1125F65E)),
+            Marker("loading", probe(0x107E4301)),
+            Marker("first tick", probe(0x106C3A92)),
+        ),
+        limit=1500, stall=600, screenshots="450,560,700", profile_from="manual_save", stop_after="106c3a92+20",
+        last_frame=True),
 }
 
 
