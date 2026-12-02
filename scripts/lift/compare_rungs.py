@@ -32,7 +32,10 @@ Direct3D ones:
           (GetFileAttributes) one line, the junction's path, where on a real folder it is none (measured 2026-12-01
           with a probe of this machine, three times each). The lifted run's first line for data\\boot.pack is such
           a query, GetFileAttributesA("data\\boot.pack") by 0x100ff880 called at 0x1011ff3c, so the order differs
-          from the original's record, made in X:\\decompilation\\Total War Rome II itself, at that file.
+          from the original's record, made in X:\\decompilation\\Total War Rome II itself, at that file. A lifted
+          record for this rung is made from the checkout's game mirror instead (scripts/lift/game_mirror.py: real
+          folders and hard links to the game folder's files; watch_lifted.py --game-mirror), whose paths hold no
+          reparse point.
   window  <role>_windows.txt, written by scripts/lift/watch_rungs.py (`watch --windows`): the program's top-level
           windows as the window manager describes them to another program. Compared: each window's first state, in
           the order the windows were first seen: class, class style, style without WS_VISIBLE, extended style, the
