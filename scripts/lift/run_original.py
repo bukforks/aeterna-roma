@@ -2,6 +2,7 @@ r"""Starts the pinned 2023 Rome2.exe unattended, with every watcher armed, and e
 
     python scripts/lift/run_original.py --check [--records DIR]      every pre-flight check; launches nothing
     python scripts/lift/run_original.py menu [--records DIR]         one launch to the main menu (an elevated prompt)
+    python scripts/lift/run_original.py menu --reference             the same, its records also the rungs' reference
     python scripts/lift/run_original.py replay --replay FILE --ticks N    one replay played, its first N ticks logged
     python scripts/lift/run_original.py battle [--battle XML] --ticks N   one battle started, its first N ticks logged
     python scripts/lift/run_original.py manifest                     rewrite STATE/MANIFEST.tsv; launches nothing
@@ -53,12 +54,53 @@ WHAT THE 2023 BUILD READS AND WRITES OUTSIDE ITS FOLDER, from the image (Rome2.e
     21:07:22 and 21:08:22), so it acts on an exit up to about 60 s late; hence step 8's second look. The times
     coincide; which process wrote the file is not recorded.
 
+THE OWNER'S PREFERENCES. The owner, 2026-12-01: "let it change the rome II settings at will". A change of the owner's
+...\Rome2\scripts\preferences.script.txt (OWNER_PREFERENCES; NVIDIA App's "optimal settings", above) is accepted and
+LOGGED, not refused: the pre-flight's comparison with the last look, and each look of a launch (before, after,
+settled), give its size, modification time and SHA-256; the text at each look of a launch is copied to
+runs/<stamp>/owner_preferences/<look>.preferences.script.txt; what changed goes into launch.json ("owner_preferences")
+and one line into each provenance the run's watchers wrote ("owner_preferences"). Every other change in the owner's
+profile is refused as before (a folder's changed time among them), and so is a changed value in a key the Steam
+install shares and any change of the desktop's display mode (below). A stop note written for anything else stays
+until the owner removes it.
+
+WINDOWED, AND THE DISPLAY MODE. Left to itself the 2023 build asks for an exclusive full-screen swap chain: run
+20261130_210657's Direct3D record has IDXGIFactory::CreateSwapChain with Width=2560 Height=1440 ... Windowed=0, then
+SetFullscreenState(bFullscreen=1) = 887a0022; its window record has dpiawareness=0 (not DPI aware), window=3840x2160.
+So that no launch can change the desktop's display mode, each launch's own -sptest profile (Rome2_autotest, never the
+owner's) gets, just before the start, scripts\preferences.script.txt holding the one line (WINDOWED)
+    gfx_fullscreen false;
+The name and its words are the game's: the static initializer 0x100072e0 registers the preference "gfx_fullscreen"
+(0x11739e18) with the default true (the byte 1 stored at 0x100072f2), the variable 0x119f29b0 (its bool at +0x48),
+preference 0x46 of the table 0x119f2f10; the file the game wrote at that run's exit
+(runs/20261130_210657/profile/scripts/preferences.script.txt) has "gfx_fullscreen true; # gfx_fullscreen <bool>, Run
+the application in fullscreen or not #" and writes every bool as true or false, each line "<name> <value>;" ending
+in CR LF. The start-up handler 0x100e9490 reads it at 0x100e96a5 (the preferences object at [0x119f3140]+0x874, its
+slot +0x1c with 0x46: the bool's address, read at 0x100e96c0) and passes it as the last argument of the call at
+0x100e96ea, before it reads gfx_first_run (0x47) at 0x100e9778. That this call makes the window and the swap chain
+windowed is not established from the image: the run's own records say what the game did. Before the start the
+launcher reads the file back and starts nothing unless it holds exactly what was written, with gfx_fullscreen false.
+The display mode of every display attached to the desktop (run_log.desktop_modes, in pixels) is read before the
+start, every DISPLAY_POLL (0.25 s) while the game runs and until the restart window after it is over, after the run,
+and at the settle look. A reading that differs from the first ends the game at once (taskkill /F /T) and puts the
+change into the run's stop note, which then stays: the next launch waits for the owner. The launcher's lines:
+"display mode: <modes> before the launch", "display mode: unchanged during the run (N readings every 0.25 s)" or
+"DISPLAY MODE CHANGED ...", "display mode: <modes> after the run (unchanged|CHANGED)" and the same at the settle look.
+runs/<stamp>/launch.json ("display_mode") and <records>/conditions_<stamp>.json keep the readings and the run's
+conditions: the command line and its folder, the preferences written and read back, the game's windows as the
+window record has them (style, what it says of WS_POPUP and WS_CAPTION, position, window and client size, DPI
+awareness, dpi), the foreground window sampled with each display reading (the game's or another program's), the
+swap chain's lines of the Direct3D record (CreateSwapChain with its Windowed=, SetFullscreenState, ResizeTarget,
+ResizeBuffers), and the -sptest profile's files at the start and at the end with the display lines of the
+preferences.script.txt the game wrote at its exit.
+
 WHAT A LAUNCH DOES, in order (menu):
   1. The checks of --check; any failure ends it before anything is started. Among them: both hashes; no Rome2.exe,
      live.exe or orig32.exe running; no compatibility layer for the exe's path; no watch session or monitor of Rome2.exe
      open elsewhere; the OutputDebugString listener free; no Rome2_autotest folder (each run starts on an empty one);
      no run_original.blocked in STATE or in the records folder; the owner's profile as the last look saw it
-     (STATE/owner_profile_last_look.json, else the last run's launch.json). A `menu` refused for a change there
+     (STATE/owner_profile_last_look.json, else the last run's launch.json), but for OWNER_PREFERENCES, whose change
+     is said and accepted (above); the desktop's display mode readable. A `menu` refused for another change there
      adds it to STATE/run_original.blocked and takes the list now as the last look: the owner's removal of the note
      is what accepts it.
   2. The machine's live-run slot (scripts/lift/live_lock.py): at most one live.exe, orig32.exe or Rome2.exe. With the
@@ -69,22 +111,25 @@ WHAT A LAUNCH DOES, in order (menu):
      also to --reg-backup; a list (name, size, modification time) of every file of the owner's profile
      %APPDATA%\The Creative Assembly\Rome2 and of the game's folder. The owner's files of at most 1 MiB (preferences,
      logs; not the saves) are copied to runs/<stamp>/owner_profile_before/, so that a change can be undone by hand.
-  4. The watchers: scripts/lift/watch_game.py wait --out <records> (Direct3D record and file opens; elevated), and,
-     in this process, watch_rungs.py's window and OutputDebugString recorders. (battle and replay: --out
-     <records>/runs/<stamp>/records, below.)
-  5. Rome2.exe -sptest, its folder as the working directory, this process's environment unchanged, its standard
-     handles on NUL; the right to take the foreground passed on (run_log.allow_foreground).
+  4. The watchers: scripts/lift/watch_game.py wait --out runs/<stamp>/records (Direct3D record and file opens;
+     elevated), and, in this process, watch_rungs.py's window and OutputDebugString recorders, writing there too.
+     (menu --reference: --out <records>, the records folder's top level, below.)
+  5. Rome2_autotest\scripts\preferences.script.txt (WINDOWED, above), read back; then the display mode, read; then
+     Rome2.exe -sptest, its folder as the working directory, this process's environment unchanged, its standard
+     handles on NUL; the right to take the foreground passed on (run_log.allow_foreground). From the start the
+     display mode and the foreground window are read every 0.25 s.
   6. Waits for the game's "***  TIME TO FIRST FRAME" line, then --menu-seconds more, then posts WM_CLOSE to its
      top-level windows and waits --close-seconds for it to end; then taskkill /T, then taskkill /F /T. The same
      after --max-seconds without the line, or at once when the game shows a dialog (window class #32770 or
-     mod_question_dlg). A Rome2.exe that appears within 15 s after (the restart above) is ended the same way.
+     mod_question_dlg). A Rome2.exe that appears within 15 s after (the restart above) is ended the same way. A
+     changed display mode ends it at once with taskkill /F /T.
   7. The records: windows and log (watch_rungs), the monitor's (it is ended once it has written them, and its re-armed
      empty session stopped and its trace deleted), the game's mods.log.txt and gfx.log.txt (watch_rungs vfs-log). Each
      provenance the watchers wrote for the run then gets the launch: its stamp, mode, arguments, switches and replay
      (provenance.LAUNCH), and the comparisons refuse an original record of any launch but one to the menu.
-  8. reg export again and its differences; the lists again and theirs. A difference in a key the Steam install uses
-     (...\Rome2, ...\"Rome2", ...\Launcher), any change in the owner's profile, a dialog or a second Rome2.exe is a
-     BLOCKER. The blockers so far go into the note (still NOT COMPLETE) and into runs/<stamp>/launch.json before
+  8. reg export again and its differences; the lists again and theirs; the display mode again. A difference in a key
+     the Steam install uses (...\Rome2, ...\"Rome2", ...\Launcher), any change in the owner's profile but
+     OWNER_PREFERENCES (logged), a changed display mode, a dialog or a second Rome2.exe is a BLOCKER. The blockers so far go into the note (still NOT COMPLETE) and into runs/<stamp>/launch.json before
      anything else is done; only then does the list after the run become STATE/owner_profile_last_look.json and the
      Rome2_autotest folder move into the run's folder (the next run starts on an empty one and the owner's
      application data is left as it was).
@@ -92,28 +137,34 @@ WHAT A LAUNCH DOES, in order (menu):
      the registry and the owner's profile once more; its blockers go into the note before its list becomes the last
      look. Each look's whole list is kept: runs/<stamp>/owner_profile_{before,after,settled}.json, and the latest as
      the last look, which the next pre-flight compares (step 1): a change after the last look is caught there. Then
-     launch.json once more, with every record's size, and the note: with a blocker it stays, saying the blockers, and
-     no later launch starts until the owner has looked and removed it; with none it is taken away (unless another
-     hand changed it). Nothing here writes to the registry.
+     launch.json once more, with every record's size, <records>/conditions_<stamp>.json, the owner_preferences line
+     in the provenances, and the note: with a blocker it stays, saying the blockers, and no later launch starts until
+     the owner has looked and removed it; with none it is taken away (unless another hand changed it). Nothing here
+     writes to the registry.
  10. STATE/MANIFEST.tsv anew: every file of the records folder with its size and SHA-256, the run it belongs to, the
      build and the run's conditions (`manifest` rewrites it alone).
 
 BATTLE AND REPLAY. `battle` and `replay` do the same with the switches scripts/lift/battle_ticks.py gives a lifted run
 (battle_ticks.switches: constant_random_seed, DUMP_TICKLOGS N, force_exit_after_battle, game_startup_mode battle XML or
 replay det_input), written as Rome2_autotest\scripts\user.script.txt, and for `replay` the file as
-Rome2_autotest\replays\det_input.replay, just before the start (step 5): the profile is otherwise new, so there is no
-preferences.script.txt at the start, as in a lifted run. Step 6 then waits, instead of the menu line, for the game's
+Rome2_autotest\replays\det_input.replay, just before the start (step 5): the profile is otherwise new but for the
+preferences.script.txt of WINDOWED, which a lifted run's profile does not hold (ticks_provenance.json's
+preferences_at_start says it). Step 6 then waits, instead of the menu line, for the game's
 logs\sync_logger_tick_<N-1>(_replay).txt (the last tick asked for; the end of a replay cut off at its last tick is not
 known, so the game is ended there) and --after-ticks-seconds more, or for the game to leave by itself. A game ended by
 taskkill skips Rome2.exe's write of last_game_version (see above): the export after the run shows it, and it is a
 BLOCKER. Before Rome2_autotest moves, its tick logs and any replay_desync.txt are copied to runs/<stamp>/ticks with
 ticks_provenance.json (the image, its DLL, the switches; battle_ticks.write_tick_provenance), the original side of
-`battle_ticks.py compare <runs/<stamp>/ticks> <lifted ticks>`. The watchers of a battle or replay launch write their
-records (original.txt, original_files.txt, ..., their provenance, the monitor's trace and monitor.log) to
-runs/<stamp>/records only: the records folder's top level holds the records of the last run to the menu, the reference
-the rungs compare (compare_rungs.py, gate.py and milestones.py --records), and a battle or replay launch leaves them as
-they were. A run to the menu's records are also copied to runs/<stamp>/records, so two runs can be compared with each
-other (scripts/lift/rung_noise.py, which refuses two runs whose launches differ).
+`battle_ticks.py compare <runs/<stamp>/ticks> <lifted ticks>`.
+
+WHERE THE RECORDS GO. The watchers of a launch write their records (original.txt, original_files.txt, ..., their
+provenance, the monitor's trace and monitor.log) to runs/<stamp>/records. The records folder's top level holds the
+reference the rungs compare by default (compare_rungs.py, gate.py and milestones.py; --records names another folder,
+a runs/<stamp>/records among them): only `menu --reference` writes there, and copies its records to
+runs/<stamp>/records as well. Every launch since WINDOWED starts on that preferences.script.txt, which run
+20261130_210657, the reference at the top level, and the lifted runs did not: their records can differ by it, and
+which run is the reference is the rungs' decision, not a launch's. Two runs' records can be compared with each other
+(scripts/lift/rung_noise.py, which refuses two runs whose launches differ, the preferences of the launch among them).
 """
 from __future__ import annotations
 
@@ -158,6 +209,15 @@ RELAUNCH_SECONDS = 15.0
 MANIFEST = "MANIFEST.tsv"  # in STATE: every record with its SHA-256, run, build and conditions
 ROLE_RECORDS = tuple(provenance.RECORD[k].format(role="original") for k in provenance.RECORD) + tuple(
     f"original_{name}.json" for name in sorted(set(provenance.SIDECARS.values())))  # a run's records, copied to runs/<stamp>/records
+PREFERENCES = os.path.join("scripts", "preferences.script.txt")  # in a profile folder, as snapshot() names it
+OWNER_PREFERENCES = PREFERENCES  # the owner's file whose changes are logged, not refused (the owner, 2026-12-01)
+WINDOWED = ("gfx_fullscreen false",)  # the run profile's preferences.script.txt (the module text, WINDOWED)
+DISPLAY_POLL = 0.25  # seconds between two readings of the display mode while the game runs
+# The lines of the preferences.script.txt the game writes at its exit that say how it showed itself (names of the game's
+# own file of run 20261130_210657), kept in conditions_<stamp>.json.
+DISPLAY_PREFERENCES = ("gfx_fullscreen", "x_res", "y_res", "x_pos", "y_pos", "fix_res", "fix_window_pos", "gfx_first_run", "gfx_vsync")
+SWAP_CHAIN_CALLS = ("SwapChain(", "SetFullscreenState(", "ResizeTarget(", "ResizeBuffers(")  # the Direct3D record's lines kept
+WS_POPUP, WS_CAPTION = 0x80000000, 0x00C00000
 
 
 def seed_profile(run_profile: Path, lines: list[str], replay: Path | None) -> None:
@@ -167,6 +227,117 @@ def seed_profile(run_profile: Path, lines: list[str], replay: Path | None) -> No
     if replay is not None:
         (run_profile / "replays").mkdir()
         shutil.copy2(replay, run_profile / "replays" / "det_input.replay")
+
+
+def seed_preferences(run_profile: Path, lines: tuple[str, ...] = WINDOWED) -> bytes:
+    """The run profile's scripts\\preferences.script.txt with these lines, written as the game writes its own; returns
+    the bytes written. Refuses the owner's profile."""
+    if os.path.normcase(os.path.abspath(run_profile)) == os.path.normcase(os.path.abspath(PROFILE_ROOT / OWN_PROFILE)):
+        raise ValueError(f"{run_profile} is the owner's profile: preferences are written only to the run's own")
+    (run_profile / "scripts").mkdir(parents=True, exist_ok=True)
+    written = battle_ticks.script_bytes(list(lines))
+    (run_profile / PREFERENCES).write_bytes(written)
+    return written
+
+
+def preference_values(text: str) -> dict[str, list[str]]:
+    """Each "<name> <value>;" line of a preferences script (a "# ... #" comment after the semicolon): name -> its
+    values, in the order of the lines."""
+    found: dict[str, list[str]] = {}
+    for line in text.splitlines():
+        statement = line.split(";", 1)[0].strip() if ";" in line else ""
+        if statement and not statement.startswith("#"):
+            name, _, value = statement.partition(" ")
+            found.setdefault(name, []).append(value.strip())
+    return found
+
+
+def windowed_refusal(run_profile: Path, written: bytes) -> str | None:
+    """Why windowed mode is not established by the run profile's preferences.script.txt as read back now: not what
+    was written, or gfx_fullscreen not false once and only once. None when it is."""
+    path = run_profile / PREFERENCES
+    try:
+        back = path.read_bytes()
+    except OSError as error:
+        return f"{path} could not be read back: {error}"
+    if back != written:
+        return f"{path} read back is not what was written ({len(back)} bytes, {len(written)} written)"
+    values = preference_values(back.decode("ascii", errors="replace")).get("gfx_fullscreen")
+    if values != ["false"]:
+        return f"{path}: gfx_fullscreen is {values or 'not set'}, not false once"
+    return None
+
+
+def preferences_state(profile: Path) -> dict | None:
+    """The size, modification time and SHA-256 of a profile's preferences.script.txt; None when it has none."""
+    path = profile / PREFERENCES
+    try:
+        st = path.stat()
+        return {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "sha256": file_sha256(path)}
+    except OSError:
+        return None
+
+
+def owner_parts(snap: dict[str, tuple[int, int]]) -> tuple[dict, dict]:
+    """(the owner's preferences.script.txt's entry, every other entry) of a profile list."""
+    return ({k: v for k, v in snap.items() if k == OWNER_PREFERENCES}, {k: v for k, v in snap.items() if k != OWNER_PREFERENCES})
+
+
+def look_changes(last: dict | None, now: dict[str, tuple[int, int]]) -> tuple[list[str], list[str]]:
+    """(changes of OWNER_PREFERENCES, every other change) since that look. A look that kept only its digest cannot
+    tell them apart: its change is another one."""
+    if not last:
+        return [], []
+    if "list" not in last:
+        return [], since_look(last, now)
+    then = {name: tuple(entry) for name, entry in last["list"].items()}
+    (prefs_then, rest_then), (prefs_now, rest_now) = owner_parts(then), owner_parts(now)
+    return snapshot_diff(prefs_then, prefs_now), snapshot_diff(rest_then, rest_now)
+
+
+def state_text(state: dict | None | str) -> str:
+    if isinstance(state, str):
+        return state
+    return "no such file" if not state else f"{state['size']} bytes, modified {state['mtime_ns']} ns, SHA-256 {state.get('sha256') or 'not kept'}"
+
+
+def window_conditions(lines: list[str]) -> list[dict]:
+    """The windows of a window record (watch_rungs.py): each window's first and last state, its style read for
+    WS_POPUP and WS_CAPTION. Windows of no size (the IME's) are left out."""
+    states: dict[str, list[str]] = {}
+    for line in lines:
+        number, _, state = line.partition(" ")
+        if state and state != "gone":
+            states.setdefault(number, []).append(state)
+    out = []
+    for number, seen in states.items():
+        fields = [dict(part.split("=", 1) for part in s.split(" title=")[0].split() if "=" in part) for s in seen]
+        if all(f.get("window") in ("0x0", None) for f in fields):
+            continue
+        style = int(fields[-1].get("style", "0"), 16)
+        out.append({"window": number, "first": seen[0], "last": seen[-1], "states": len(seen),
+                    "popup": bool(style & WS_POPUP), "caption": (style & WS_CAPTION) == WS_CAPTION,
+                    "client": fields[-1].get("client"), "dpiawareness": fields[-1].get("dpiawareness"), "dpi": fields[-1].get("dpi")})
+    return out
+
+
+def swap_chain_conditions(lines: list[str]) -> dict:
+    """The swap chain's lines of a Direct3D record (SWAP_CHAIN_CALLS) and what they say: the Windowed= the game asked
+    for (IDXGIFactory::CreateSwapChain's description, 0 or 1), the one DXGI made (its "create SwapChain(" event, true or
+    false), and its calls of SetFullscreenState(TRUE) with their results. windowed: every swap chain asked and made
+    windowed, and no SetFullscreenState(TRUE) that returned 0."""
+    kept = [line for line in lines if any(call in line for call in SWAP_CHAIN_CALLS) and "Present(" not in line]
+
+    def values(which) -> list[str]:
+        return [part.split("=", 1)[1] for line in kept if which(line.partition(" ")[2])
+                for part in line.replace("}", " ").replace("{", " ").split() if part.startswith("Windowed=")]
+
+    asked = values(lambda call: "::CreateSwapChain" in call)
+    made = values(lambda call: call.startswith("create SwapChain("))
+    full = [line for line in kept if "SetFullscreenState(bFullscreen=1" in line]
+    yes = lambda found: bool(found) and all(v.lower() in ("1", "true") for v in found)  # noqa: E731
+    return {"lines": kept[:50], "lines_total": len(kept), "windowed_asked": asked, "windowed_made": made, "set_fullscreen_true": full,
+            "windowed": yes(asked) and yes(made) and not any(line.endswith(" = 0") for line in full)}
 
 
 def last_tick(ticks: int, replay: bool) -> str:
@@ -207,6 +378,8 @@ def manifest_rows(state: Path) -> list[list[str]]:
             said.append("switches " + "; ".join(r["switches"]))
         if r.get("replay_sha256"):
             said.append(f"replay sha256 {r['replay_sha256']}")
+        if r.get("preferences"):
+            said.append("preferences " + "; ".join(r["preferences"]))
         rows.append([rel.as_posix(), str(size), file_sha256(path), run, build_text, ", ".join(said)])
     return rows
 
@@ -331,10 +504,15 @@ def snapshot_diff(before: dict[str, tuple[int, int]], after: dict[str, tuple[int
     return out
 
 
-def look(snap: dict[str, tuple[int, int]], run: str, what: str) -> dict:
-    """One look at the owner's profile as it is kept: when, by which run, its digest and its whole list."""
+NOT_KEPT = "not kept by that look"  # a look made before the looks kept the owner's preferences' state
+
+
+def look(snap: dict[str, tuple[int, int]], run: str, what: str, preferences: dict | None | str = NOT_KEPT) -> dict:
+    """One look at the owner's profile as it is kept: when, by which run, its digest and its whole list, and the
+    state of its preferences.script.txt (preferences_state; null: no such file) when the look took it."""
     return {"run": run, "look": what, "time": datetime.datetime.now().isoformat(timespec="milliseconds"), "files": len(snap),
-            "digest": snapshot_digest(snap), "list": {name: list(entry) for name, entry in sorted(snap.items())}}
+            "digest": snapshot_digest(snap), "list": {name: list(entry) for name, entry in sorted(snap.items())},
+            **({"preferences": preferences} if preferences != NOT_KEPT else {})}
 
 
 def since_look(last: dict | None, now: dict[str, tuple[int, int]]) -> list[str]:
@@ -384,23 +562,30 @@ def write_look(path: Path, seen: dict) -> None:
 
 
 def note_profile_change(records: Path, run: str, what: str) -> list[str]:
-    """A change in the owner's profile since the last look: added to STATE/run_original.blocked, and the list now
-    becomes the last look, so that the owner's removal of the note is what accepts it. Returns the change (empty: none)."""
+    """A change in the owner's profile since the last look, OWNER_PREFERENCES's left out (accepted and logged): added
+    to STATE/run_original.blocked, and the list now becomes the last look, so that the owner's removal of the note is
+    what accepts it. Returns the change (empty: none)."""
     now = snapshot(PROFILE_ROOT / OWN_PROFILE)
     last = last_look(records)
-    changed = since_look(last, now)
+    _, changed = look_changes(last, now)
     if changed:
         STATE.mkdir(parents=True, exist_ok=True)
         with open(STATE / BLOCKED, "a", encoding="utf-8", newline="\n") as note:
             note.write(f"{datetime.datetime.now().isoformat(timespec='seconds')}, {what}: the owner's profile changed after the last look "
                        f"({last.get('look')}, run {last.get('run')}, {last.get('time', 'time not kept')}):\n" + "".join(f"  {line}\n" for line in changed))
-        write_look(STATE / LAST_LOOK, look(now, run, what))
+        write_look(STATE / LAST_LOOK, look(now, run, what, preferences_state(PROFILE_ROOT / OWN_PROFILE)))
     return changed
+
+
+def preferences_line(changes: list[str], then: dict | None, now: dict | None) -> str:
+    """What a change of the owner's preferences.script.txt is logged as."""
+    return (f"the owner's {OWNER_PREFERENCES} changed ({'; '.join(changes)}): {state_text(then)} -> {state_text(now)}; accepted "
+            "(the owner, 2026-12-01: \"let it change the rome II settings at will\") and logged")
 
 
 def stop_checks(records: Path) -> tuple[list[str], list[str]]:
     """(refusals, notes) of the stop note and the last look: a run_original.blocked in STATE or in the records folder,
-    and a change in the owner's profile since the last look."""
+    and a change in the owner's profile since the last look (a change of OWNER_PREFERENCES is a note, not a refusal)."""
     refusals, notes = [], []
     folders = stop_folders(records)
     for folder in folders:
@@ -412,13 +597,16 @@ def stop_checks(records: Path) -> tuple[list[str], list[str]]:
         notes.append(f"no {BLOCKED} in " + " or ".join(str(folder) for folder in folders))
     own = PROFILE_ROOT / OWN_PROFILE
     now, last = snapshot(own), last_look(records)
-    changed = since_look(last, now)
+    preferences, changed = look_changes(last, now)
     if changed:
         refusals.append(f"the owner's profile {own} changed after the last look ({last.get('look')}, run {last.get('run')}, "
                         f"{last.get('time', 'time not kept')}): {changed[:10]}; the owner must look at it first")
+    if preferences:
+        notes.append(preferences_line(preferences, last.get("preferences", NOT_KEPT), preferences_state(own))
+                     + f" (since the last look: {last.get('look')}, run {last.get('run')}, {last.get('time', 'time not kept')})")
     notes.append((f"the owner's profile {own}: {len(now)} files and folders" if own.is_dir() else f"no {own}")
-                 + (f", as the last look saw it ({last.get('look')}, run {last.get('run')})" if last and not changed
-                    else "; no earlier look" if not last else ""))
+                 + (f", as the last look saw it ({last.get('look')}, run {last.get('run')})" + (" but for its preferences" if preferences else "")
+                    if last and not changed else "; no earlier look" if not last else ""))
     return refusals, notes
 
 
@@ -461,6 +649,21 @@ user32.GetWindowThreadProcessId.restype = wintypes.DWORD
 user32.GetClassNameW.argtypes = user32.InternalGetWindowText.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
 user32.IsWindowVisible.argtypes = [wintypes.HWND]
 user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+user32.GetForegroundWindow.restype = wintypes.HWND
+
+
+def foreground_of(pids: set[int]) -> str:
+    """Whose the foreground window is: the game's (its class), another program's (its process id), or none."""
+    hwnd = user32.GetForegroundWindow()
+    if not hwnd:
+        return "no foreground window"
+    pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    if pid.value not in pids:
+        return f"another program's window (pid {pid.value})"
+    buf = ctypes.create_unicode_buffer(256)
+    user32.GetClassNameW(hwnd, buf, len(buf))
+    return f"the game's window class={buf.value}"
 
 
 def windows_of(pids: set[int]) -> list[tuple[int, str, str, bool]]:
@@ -563,8 +766,64 @@ def checks(exe: Path, records: Path, need_elevation: bool) -> tuple[list[str], l
     stop_refusals, stop_notes = stop_checks(records)
     refusals += stop_refusals
     notes += stop_notes
+    modes = display_modes()
+    (refusals if display_unreadable(modes) else notes).append(
+        f"display mode: {modes}" + (": a change could not be seen, so the game is not started" if display_unreadable(modes) else ""))
     notes.append("live-run slot: " + live_lock.status().replace("\n", "; "))
     return refusals, notes
+
+
+def display_modes() -> str:
+    import run_log
+    return run_log.desktop_modes()
+
+
+def display_unreadable(modes: str) -> bool:
+    """Whether a reading of run_log.desktop_modes says no mode (no display, or one not readable)."""
+    return modes.startswith("no display") or "not readable" in modes
+
+
+class DisplayWatch:
+    """Reads the display mode (read) and the foreground window (foreground) every `interval` seconds on its own
+    thread, from start() until stop(). The first reading is the one compared with: the first that differs is handed
+    to on_change(first, now, seconds since start) once, at once. Keeps how many readings it made and each change of
+    the foreground's answer with its time."""
+
+    def __init__(self, read, on_change, foreground=lambda: "", interval: float = DISPLAY_POLL):
+        self.read, self.on_change, self.foreground, self.interval = read, on_change, foreground, interval
+        self.first = read()
+        self.readings, self.changed = 1, None
+        self.foregrounds: list[tuple[float, str]] = []
+        self.errors: list[str] = []
+        self.halt = threading.Event()
+        self.thread = threading.Thread(target=self._run, name="display_watch", daemon=True)
+        self.t0 = 0.0
+
+    def start(self) -> None:
+        self.t0 = time.monotonic()
+        self.thread.start()
+
+    def _run(self) -> None:
+        while not self.halt.wait(self.interval):
+            try:
+                self.look()
+            except Exception as error:  # a failed reading is kept and the next one tried
+                self.errors.append(f"{type(error).__name__}: {error}")
+
+    def look(self) -> None:
+        now, seconds = self.read(), round(time.monotonic() - self.t0, 2)
+        self.readings += 1
+        front = self.foreground()
+        if not self.foregrounds or self.foregrounds[-1][1] != front:
+            self.foregrounds.append((seconds, front))
+        if now != self.first and self.changed is None:
+            self.changed = (seconds, now)
+            self.on_change(self.first, now, seconds)
+
+    def stop(self) -> None:
+        self.halt.set()
+        if self.thread.is_alive():
+            self.thread.join(10)
 
 
 # --- one launch ------------------------------------------------------------------------------------------------
@@ -572,7 +831,7 @@ def checks(exe: Path, records: Path, need_elevation: bool) -> tuple[list[str], l
 class Launch:
     def __init__(self, exe: Path, records: Path, reg_backup: Path | None, max_seconds: float, menu_seconds: float, close_seconds: float,
                  monitor_seconds: float, settle_seconds: float = SETTLE_SECONDS, mode: str = "menu", lines: list[str] | None = None,
-                 replay: Path | None = None, ticks: int = 0, after_ticks_seconds: float = 30.0):
+                 replay: Path | None = None, ticks: int = 0, after_ticks_seconds: float = 30.0, reference: bool = False):
         self.exe, self.records, self.reg_backup = exe, records, reg_backup
         self.max_seconds, self.menu_seconds, self.close_seconds, self.monitor_seconds = max_seconds, menu_seconds, close_seconds, monitor_seconds
         self.settle_seconds = settle_seconds
@@ -581,14 +840,22 @@ class Launch:
         self.stamp = time.strftime("%Y%m%d_%H%M%S")
         self.run = records / "runs" / self.stamp
         # The folder the watchers write this run's records to: the records folder's top level is the menu reference the
-        # rungs compare (compare_rungs.py, gate.py, milestones.py --records), so only a run to the menu writes there; a
-        # battle or replay launch writes to its own runs/<stamp>/records.
-        self.out = records if mode == "menu" else self.run / "records"
+        # rungs compare (compare_rungs.py, gate.py, milestones.py), so only `menu --reference` writes there; every other
+        # launch writes to its own runs/<stamp>/records (the module text, WHERE THE RECORDS GO).
+        if reference and mode != "menu":
+            raise ValueError("only a launch to the menu can be the rungs' reference")
+        self.reference = reference
+        self.out = records if reference else self.run / "records"
         self.t0 = self.wall0 = 0.0
         self.events: list[tuple[float, str]] = []
+        self.preferences = battle_ticks.script_bytes(list(WINDOWED))  # the run profile's preferences.script.txt
         self.report: dict = {"stamp": self.stamp, "exe": str(exe), "arguments": list(ARGS), "cwd": str(exe.parent), "mode": mode,
                              "switches": self.lines, "replay": str(replay) if replay else None,
-                             "replay_sha256": file_sha256(replay) if replay else None, "records_folder": str(self.out)}
+                             "replay_sha256": file_sha256(replay) if replay else None, "records_folder": str(self.out),
+                             "reference": reference, "preferences": list(WINDOWED)}
+        self.display: DisplayWatch | None = None
+        self.owner_line = ""  # the owner_preferences line of the provenances, once a look has found a change or none
+        self.owner_states: dict[str, dict | None] = {}  # look -> preferences_state of the owner's file
         self.menu = threading.Event()
         self.tail = ""
         self.blockers: list[str] = []
@@ -596,6 +863,8 @@ class Launch:
         self.started: dict[int, str] = {}  # the processes the game started
         self.game_pid = 0
         self.note_text = ""  # this run's text in STATE/run_original.blocked, as last written
+        self.note_lock = threading.Lock()  # the display watch writes the note from its own thread
+        self.pending: str | None = None  # what the note last said is not yet done (write_note)
 
     def say(self, text: str) -> None:
         with self.lock:
@@ -666,12 +935,13 @@ class Launch:
     def launch_block(self) -> dict:
         """What each provenance of this run says of the launch (provenance.LAUNCH)."""
         return {"by": "scripts/lift/run_original.py", "run": self.stamp, "mode": self.mode, "arguments": list(ARGS),
-                "switches": self.lines, "replay_sha256": self.report.get("replay_sha256")}
+                "switches": self.lines, "replay_sha256": self.report.get("replay_sha256"), "preferences": list(WINDOWED)}
 
     def stamp_launch(self) -> list[str]:
         """Adds the launch block to each provenance the watchers wrote in self.out for this run (written since its
         start), the dated copies too, so that a record of a battle or replay launch is refused as the menu reference
-        wherever it is put (provenance.original_refusal)."""
+        wherever it is put (provenance.original_refusal); and, once the looks have said it, the owner_preferences
+        line."""
         stamped = []
         for path in sorted(self.out.glob("original*provenance.json")) if self.wall0 else []:
             if path.stat().st_mtime < self.wall0 - 5:
@@ -682,9 +952,12 @@ class Launch:
                 self.say(f"{path}: not read ({error}), so it does not say the launch")
                 continue
             body[provenance.LAUNCH] = self.launch_block()
+            if self.owner_line:
+                body["owner_preferences"] = self.owner_line
             path.write_text(json.dumps(body, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
             stamped.append(path.name)
-        self.say(f"the launch ({self.mode}, run {self.stamp}) written into {', '.join(stamped) or 'no provenance'} in {self.out}")
+        self.say(f"the launch ({self.mode}, run {self.stamp})" + (" and the owner_preferences line" if self.owner_line else "")
+                 + f" written into {', '.join(stamped) or 'no provenance'} in {self.out}")
         return stamped
 
     def go(self) -> int:
@@ -721,17 +994,30 @@ class Launch:
         """This run's stop note, STATE/run_original.blocked, as things stand: with `pending` (what is not yet done) it
         says NOT COMPLETE, so that a launcher ended on the way leaves a stop and not a pass; then the blockers so far.
         The pre-flight refused any earlier note, so the file is this run's own."""
-        lines = [f"run {self.stamp} ({self.run}):"]
-        if pending is not None:
-            lines.append(f"NOT COMPLETE: {pending}. This note stays when the launcher ends before its last look after the run: "
-                         f"the registry (compare {self.run / 'reg_before.reg'} with a fresh export) and the owner's profile "
-                         f"({self.run / 'owner_profile_before.json'}; its small files in {self.run / 'owner_profile_before'}) are "
-                         f"then not known to be as before. {self.run / 'launch.txt'} says how far the run came.")
-        lines += self.blockers
-        text = "\n".join(lines) + "\n"
-        STATE.mkdir(parents=True, exist_ok=True)
-        (STATE / BLOCKED).write_text(text, encoding="utf-8", newline="\n")
-        self.note_text = text
+        with self.note_lock:
+            self.pending = pending
+            lines = [f"run {self.stamp} ({self.run}):"]
+            if pending is not None:
+                lines.append(f"NOT COMPLETE: {pending}. This note stays when the launcher ends before its last look after the run: "
+                             f"the registry (compare {self.run / 'reg_before.reg'} with a fresh export) and the owner's profile "
+                             f"({self.run / 'owner_profile_before.json'}; its small files in {self.run / 'owner_profile_before'}) are "
+                             f"then not known to be as before. {self.run / 'launch.txt'} says how far the run came.")
+            lines += self.blockers
+            text = "\n".join(lines) + "\n"
+            STATE.mkdir(parents=True, exist_ok=True)
+            (STATE / BLOCKED).write_text(text, encoding="utf-8", newline="\n")
+            self.note_text = text
+
+    def display_changed(self, first: str, now: str, seconds: float) -> None:
+        """The display watch's thread: the desktop's display mode is not the one read before the start. The game is
+        ended at once and the change goes into the run's stop note, which then stays for the owner."""
+        self.event(f"DISPLAY MODE CHANGED {seconds:.2f} s after the start: {first} before the launch, {now} now; ending the game at once")
+        if self.game_pid:
+            done = subprocess.run(["taskkill", "/F", "/T", "/PID", str(self.game_pid)], capture_output=True, text=True, errors="replace")
+            self.say(f"  taskkill /F /T: {(done.stdout + done.stderr).strip()}")
+        self.blockers.append(f"the desktop's display mode changed during the run, {seconds:.2f} s after the start: {first} before the "
+                             f"launch, {now} then; the game was ended at once (taskkill /F /T)")
+        self.write_note(self.pending)
 
     def take_note_away(self, why: str) -> None:
         """Removes this run's note: only when it is as this run wrote it (another hand's text stays)."""
@@ -746,11 +1032,48 @@ class Launch:
         elif text is not None:
             self.say(f"{note} is NOT taken away ({why}): it is not as this run wrote it")
 
+    def take_preferences(self, what: str) -> dict | None:
+        """The owner's preferences.script.txt copied now to runs/<stamp>/owner_preferences/<what>.preferences.script.txt,
+        and the copy's size, modification time and SHA-256 (None when there is no such file), kept for the look."""
+        source = PROFILE_ROOT / OWN_PROFILE / PREFERENCES
+        state = None
+        if source.is_file():
+            copy = self.run / "owner_preferences" / f"{what}.preferences.script.txt"
+            copy.parent.mkdir(exist_ok=True)
+            shutil.copy2(source, copy)
+            st = copy.stat()
+            state = {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "sha256": file_sha256(copy), "copy": str(copy)}
+        self.owner_states[what] = state
+        return state
+
     def look_at_profile(self, what: str, snap: dict) -> None:
-        """Keeps a look's whole list in the run's folder and as the last look (STATE)."""
-        seen = look(snap, self.stamp, what)
+        """Keeps a look's whole list in the run's folder and as the last look (STATE), with the state of the owner's
+        preferences.script.txt that take_preferences took for it (taken now if it took none)."""
+        state = self.owner_states[what] if what in self.owner_states else self.take_preferences(what)
+        seen = look(snap, self.stamp, what, state)
         write_look(self.run / f"owner_profile_{what}.json", seen)
         write_look(STATE / LAST_LOOK, seen)
+
+    def owner_changes(self, look_now: str, since: str, then: dict, now: dict) -> list[str]:
+        """The changes between two lists of the owner's profile: OWNER_PREFERENCES's are logged (launch.txt,
+        launch.json's owner_preferences, later the provenances' line); every other one is returned (a blocker)."""
+        (prefs_then, rest_then), (prefs_now, rest_now) = owner_parts(then), owner_parts(now)
+        prefs = snapshot_diff(prefs_then, prefs_now)
+        entry = {"since": since, "changes": prefs, "then": self.owner_states.get(since), "now": self.owner_states.get(look_now)}
+        self.report.setdefault("owner_preferences", {})[look_now] = entry
+        if prefs:
+            self.say(preferences_line(prefs, entry["then"], entry["now"]) + f" (between the looks {since} and {look_now}; the texts "
+                     f"in {self.run / 'owner_preferences'})")
+        return snapshot_diff(rest_then, rest_now)
+
+    def owner_summary(self) -> str:
+        """The owner_preferences line of the run's provenances: the owner's file at each look and whether it changed."""
+        found = self.report.get("owner_preferences") or {}
+        changed = [look_now for look_now, entry in found.items() if entry.get("changes")]
+        states = "; ".join(f"{look_now}: {state_text(state)}" for look_now, state in self.owner_states.items())
+        return (f"the owner's {OWNER_PREFERENCES} ({PROFILE_ROOT / OWN_PROFILE}) at the looks of run {self.stamp}: {states}; "
+                + (f"CHANGED (at the looks {', '.join(changed)}), accepted (the owner, 2026-12-01) and logged in launch.json"
+                   if changed else "unchanged") + f"; texts in {self.run / 'owner_preferences'}")
 
     def launch(self) -> int:
         import etw_scope as etw
@@ -765,7 +1088,14 @@ class Launch:
             self.say(f"registry backup: {backup}")
         own = PROFILE_ROOT / OWN_PROFILE
         own_before, game_before = snapshot(own), snapshot(self.exe.parent)
+        last = last_look(self.records)
         self.look_at_profile("before", own_before)
+        if last and "list" in last:  # the pre-flight let a change of the owner's preferences through: logged here
+            self.owner_states = {"last look": last.get("preferences", NOT_KEPT), **self.owner_states}
+            rest = self.owner_changes("before", "last look", {name: tuple(entry) for name, entry in last["list"].items()}, own_before)
+            self.report["owner_preferences"]["before"]["last_look"] = f"{last.get('look')}, run {last.get('run')}, {last.get('time', 'time not kept')}"
+            if rest:  # after the pre-flight's look and before this one: not let through
+                self.blockers.append(f"the owner's profile changed after the last look, before the launch: {rest[:10]}")
         copied, size, failed = copy_small(own, self.run / "owner_profile_before")
         self.report["owner_profile_before"] = {"files": len(own_before), "digest": snapshot_digest(own_before), "copied": [copied, size],
                                                "not_copied": failed}
@@ -815,10 +1145,29 @@ class Launch:
                 return 2
             self.say(f"watchers armed: {SESSION} with its monitor (records in {self.out}), the window and OutputDebugString recorders")
             self.report["build"] = {"exe_sha256": file_sha256(self.exe), "dll_sha256": file_sha256(self.exe.with_name("empire.retail.dll"))}
+            run_profile = PROFILE_ROOT / RUN_PROFILE
             if self.mode != "menu":
-                seed_profile(PROFILE_ROOT / RUN_PROFILE, self.lines, self.replay)
-                self.say(f"{PROFILE_ROOT / RUN_PROFILE}: scripts\\user.script.txt = {'; '.join(self.lines)}"
+                seed_profile(run_profile, self.lines, self.replay)
+                self.say(f"{run_profile}: scripts\\user.script.txt = {'; '.join(self.lines)}"
                          + (f"; replays\\det_input.replay = {self.replay} (SHA-256 {self.report['replay_sha256'][:16]}...)" if self.replay else ""))
+            written = seed_preferences(run_profile)
+            refused = windowed_refusal(run_profile, written)
+            self.report["preferences_read_back"] = refused or "as written: gfx_fullscreen false"
+            self.report["run_profile_at_start"] = {k: v[0] for k, v in sorted(snapshot(run_profile).items())}
+            if refused:
+                self.say(f"REFUSED: windowed mode is not established: {refused}; nothing was started")
+                shutil.move(str(run_profile), str(self.run / "profile"))
+                self.take_note_away("the game was not started")
+                return 2
+            self.say(f"{run_profile / PREFERENCES} = {written!r} (SHA-256 {hashlib.sha256(written).hexdigest()[:16]}...), read back: "
+                     "gfx_fullscreen false, windowed")
+            self.display = DisplayWatch(display_modes, self.display_changed, lambda: foreground_of({self.game_pid}))
+            self.say(f"display mode: {self.display.first} before the launch")
+            if display_unreadable(self.display.first):
+                self.say("REFUSED: the display mode is not readable, so a change could not be seen; nothing was started")
+                shutil.move(str(run_profile), str(self.run / "profile"))
+                self.take_note_away("the game was not started")
+                return 2
             self.t0, self.wall0 = time.monotonic(), time.time()
             self.report["started"] = datetime.datetime.now().isoformat(timespec="seconds")
             # Standard handles to NUL: the DLL prints each log line to stdout too (0x1011f6b0), and that must not reach this
@@ -826,6 +1175,7 @@ class Launch:
             proc = subprocess.Popen(command(self.exe), cwd=str(self.exe.parent), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                     stderr=subprocess.DEVNULL, close_fds=True)
             self.game_pid = proc.pid
+            self.display.start()
             self.event(f"started pid {proc.pid}: {subprocess.list2cmdline(command(self.exe))} in {self.exe.parent}")
             self.say(run_log.allow_foreground(proc.pid))
             ended = self.wait_menu(proc)
@@ -834,10 +1184,12 @@ class Launch:
             relaunched = self.relaunched()
             if relaunched:
                 self.blockers.append(relaunched)
+            self.stop_display()
         finally:
             if proc is not None and proc.poll() is None:
                 self.event("ending the game: the launcher is stopping")
                 subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
+            self.stop_display()
             if proc is None:
                 stop.set()
             if rungs.is_alive():
@@ -847,6 +1199,23 @@ class Launch:
                     rungs.join(10)
             self.collect_monitor(monitor, monitor_out, monitor_log, log_start, proc is not None)
         return self.after(proc, ended, held, program, reg_before, own_before, game_before, watch_rungs)
+
+    def stop_display(self) -> None:
+        """Ends the display watch (once) and says what it read."""
+        watch = self.display
+        if watch is None or watch.halt.is_set():
+            return
+        watch.stop()
+        self.report["display_mode"] = {"before": watch.first, "readings": watch.readings, "interval_seconds": watch.interval,
+                                       "changed": list(watch.changed) if watch.changed else None, "foreground": watch.foregrounds,
+                                       "failed_readings": watch.errors}
+        if watch.errors:
+            self.say(f"display mode: {len(watch.errors)} readings FAILED, the first: {watch.errors[0]}")
+        if watch.changed is None:
+            self.say(f"display mode: unchanged during the run ({watch.readings} readings every {watch.interval} s)")
+        else:
+            self.say(f"display mode: CHANGED during the run, {watch.changed[0]:.2f} s after the start: {watch.changed[1]}")
+        self.say("foreground window: " + "; ".join(f"{seconds:.2f} s {who}" for seconds, who in watch.foregrounds))
 
     def children(self, pid: int) -> None:
         """Notes each process the game starts (by its parent id), once."""
@@ -970,11 +1339,17 @@ class Launch:
             if shared(key):
                 self.blockers.append(f"the run changed a value the Steam install's game also reads: {key}: {what}")
         self.say(f"registry: {len(diff)} differences" if diff else "registry: no difference between the exports before and after")
+        self.look_at_display("after the run")
         own = PROFILE_ROOT / OWN_PROFILE
         own_after = snapshot(own)
-        own_diff = snapshot_diff(own_before, own_after)
-        self.report["owner_profile_after"] = {"files": len(own_after), "digest": snapshot_digest(own_after), "differences": own_diff}
-        self.say(f"the owner's profile {own}: " + ("unchanged (names, sizes, modification times)" if not own_diff else f"{len(own_diff)} CHANGES"))
+        self.take_preferences("after")
+        all_diff = snapshot_diff(own_before, own_after)
+        own_diff = self.owner_changes("after", "before", own_before, own_after)
+        self.report["owner_profile_after"] = {"files": len(own_after), "digest": snapshot_digest(own_after), "differences": all_diff}
+        self.say(f"the owner's profile {own}: " + ("unchanged (names, sizes, modification times)" if not all_diff else
+                                                   f"{len(own_diff)} CHANGES" + (f" and its {OWNER_PREFERENCES} changed (logged)"
+                                                                                 if len(all_diff) > len(own_diff) else "")
+                                                   if own_diff else f"only its {OWNER_PREFERENCES} changed (logged)"))
         if own_diff:
             self.blockers.append(f"the owner's profile changed: {own_diff[:10]}")
         game_after = snapshot(self.exe.parent)
@@ -1002,6 +1377,11 @@ class Launch:
         except (Exception, KeyboardInterrupt) as error:  # the blockers found so far must still be written
             self.blockers.append(f"the second look after the run did not complete ({type(error).__name__}: {error}): the owner's profile and "
                                  "the registry are not known to be as the first look saw them")
+        self.owner_line = self.owner_summary()
+        self.report["owner_preferences_line"] = self.owner_line
+        self.report["provenances_with_the_launch"] = self.stamp_launch()
+        self.copy_records()
+        self.write_conditions()
         if self.blockers:
             self.write_note(None)
             for blocker in self.blockers:
@@ -1019,8 +1399,10 @@ class Launch:
         ticks = self.run / "ticks"
         n = copy_ticks(PROFILE_ROOT / RUN_PROFILE / "logs", ticks)
         image = provenance.describe_image(self.exe, self.game_pid, 32, self.wall0 or None)
+        seeded = self.report.get("run_profile_at_start") is not None  # seed_preferences wrote the profile's preferences
+        at_start = f"sha256 {hashlib.sha256(self.preferences).hexdigest()} ({'; '.join(WINDOWED)})" if seeded else "none"
         battle_ticks.write_tick_provenance(ticks, "original", [image], command=command(self.exe), game_arguments=list(ARGS),
-                                           preferences_at_start="none", profile=str(PROFILE_ROOT / RUN_PROFILE), mode=self.mode,
+                                           preferences_at_start=at_start, profile=str(PROFILE_ROOT / RUN_PROFILE), mode=self.mode,
                                            switches=self.lines, verdict=ended, run=self.stamp)
         self.report["ticks"] = {"folder": str(ticks), "logs": n, "desync": (ticks / battle_ticks.DESYNC).exists(),
                                 "last_asked": last_tick(self.ticks, self.replay is not None),
@@ -1055,6 +1437,9 @@ class Launch:
         for path in sorted(self.out.iterdir()) if self.out.is_dir() else []:
             if path.is_file() and self.wall0 and path.stat().st_mtime >= self.wall0 - 5:
                 records[path.relative_to(self.records).as_posix()] = path.stat().st_size
+        conditions = self.records / str(self.report.get("conditions"))
+        if self.report.get("conditions") and conditions.is_file():
+            records[conditions.name] = conditions.stat().st_size
         self.report["records_written"] = records
         self.report["blockers"] = self.blockers
         self.report["complete"] = complete
@@ -1078,18 +1463,81 @@ class Launch:
                 self.blockers.append(f"after the first look, a value the Steam install's game also reads changed: {key}: {what}")
         self.say(f"registry, second look: {len(later)} differences the first look did not see" if later else
                  "registry, second look: no difference the first look did not see")
+        self.look_at_display("at the second look")
         own = PROFILE_ROOT / OWN_PROFILE
         own_settled = snapshot(own)
-        later_own = snapshot_diff(own_after, own_settled)
+        self.take_preferences("settled")
+        all_later = snapshot_diff(own_after, own_settled)
+        later_own = self.owner_changes("settled", "after", own_after, own_settled)
         self.report["owner_profile_settled"] = {"files": len(own_settled), "digest": snapshot_digest(own_settled),
                                                 "seconds_after_the_game_ended": round(time.monotonic() - self.game_end, 1) if self.game_end else None,
-                                                "differences_since_the_first_look": later_own,
+                                                "differences_since_the_first_look": all_later,
                                                 "differences_since_before": snapshot_diff(own_before, own_settled)}
-        self.say(f"the owner's profile {own}, second look: " + ("as at the first look" if not later_own else f"{len(later_own)} CHANGES since the first look"))
+        self.say(f"the owner's profile {own}, second look: " + ("as at the first look" if not all_later else
+                                                                f"{len(later_own)} CHANGES since the first look" if later_own else
+                                                                f"only its {OWNER_PREFERENCES} changed since the first look (logged)"))
         if later_own:
             self.blockers.append(f"the owner's profile changed after the first look after the run: {later_own[:10]}")
         self.write_note("the second look is done; launch.json is not yet complete")
         self.look_at_profile("settled", own_settled)
+
+    def look_at_display(self, when: str) -> None:
+        """The display mode read once more, against the reading before the launch: another is a blocker."""
+        now = display_modes()
+        first = self.display.first if self.display is not None else None
+        self.report.setdefault("display_mode", {})[when] = now
+        self.say(f"display mode: {now} {when} (" + ("unchanged" if now == first else "no reading before the launch to compare with"
+                                                   if first is None else "CHANGED") + ")")
+        if first is not None and now != first:
+            self.blockers.append(f"the desktop's display mode {when} is {now}, not {first} as before the launch")
+
+    def write_conditions(self) -> Path:
+        """<records>/conditions_<stamp>.json: the conditions the run's records were made under (the module text,
+        WINDOWED, AND THE DISPLAY MODE), from the launcher's own readings and the run's records."""
+        def lines_of(path: Path) -> list[str] | None:
+            return path.read_text(encoding="utf-8", errors="replace").splitlines() if path.is_file() else None
+
+        moved = self.run / "profile"
+        game_prefs = (moved if moved.is_dir() else PROFILE_ROOT / RUN_PROFILE) / PREFERENCES
+        if game_prefs.is_file():
+            values = preference_values(game_prefs.read_bytes().decode("latin-1"))
+            at_exit = {"path": str(game_prefs), "sha256": file_sha256(game_prefs),
+                       "lines": {name: values[name] for name in DISPLAY_PREFERENCES if name in values}}
+        else:
+            at_exit = f"no {game_prefs}"
+        windows, d3d = lines_of(self.out / "original_windows.txt"), lines_of(self.out / "original.txt")
+        found_windows = window_conditions(windows) if windows is not None else None
+        swap = swap_chain_conditions(d3d) if d3d is not None else None
+        display = self.report.get("display_mode") or {}
+        summary = [f"display mode {display.get('before')} before the launch, "
+                   + ("unchanged during the run" if display.get("readings") and not display.get("changed") else
+                      f"CHANGED during the run: {display.get('changed')}" if display.get("changed") else "not read during the run")
+                   + f" ({display.get('readings', 0)} readings), {display.get('after the run')} after it, {display.get('at the second look')} at the second look"]
+        if swap is not None:
+            summary.append(f"swap chain: Windowed= asked {', '.join(swap['windowed_asked']) or 'not in the record'}, made "
+                           f"{', '.join(swap['windowed_made']) or 'not in the record'}; SetFullscreenState(TRUE) called "
+                           f"{len(swap['set_fullscreen_true'])} times; {'windowed' if swap['windowed'] else 'NOT windowed throughout'}")
+        for w in found_windows or []:
+            summary.append(f"window {w['window']}: {'WS_POPUP' if w['popup'] else 'no WS_POPUP'}, {'WS_CAPTION' if w['caption'] else 'no WS_CAPTION'}, "
+                           f"client {w['client']}, dpiawareness {w['dpiawareness']}, dpi {w['dpi']}")
+        body = {"run": self.stamp, "mode": self.mode, "reference": self.reference, "records": str(self.out), "summary": summary,
+                "command_line": subprocess.list2cmdline(command(self.exe)), "cwd": str(self.exe.parent),
+                "environment_variables_handed_on": len(os.environ), "build": self.report.get("build"), "display_mode": display,
+                "preferences_written": {"path": str(PROFILE_ROOT / RUN_PROFILE / PREFERENCES), "lines": list(WINDOWED),
+                                        "sha256": hashlib.sha256(self.preferences).hexdigest(), "read_back": self.report.get("preferences_read_back")},
+                "windows": found_windows if found_windows is not None else f"no {self.out / 'original_windows.txt'}",
+                "foreground": display.get("foreground"),
+                "swap_chain": swap if swap is not None else f"no {self.out / 'original.txt'}",
+                "run_profile_at_start": self.report.get("run_profile_at_start"),
+                "run_profile_at_end": (self.report.get("run_profile") or {}).get("files"),
+                "preferences_at_exit": at_exit, "owner_preferences": self.owner_line, "blockers": self.blockers}
+        path = self.records / f"conditions_{self.stamp}.json"
+        path.write_text(json.dumps(body, indent=1, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+        self.report["conditions"] = path.name
+        for line in summary:
+            self.say(f"conditions: {line}")
+        self.say(f"written {path}")
+        return path
 
 
 def main(argv=None) -> int:
@@ -1112,9 +1560,13 @@ def main(argv=None) -> int:
     ap.add_argument("--monitor-seconds", type=float, default=900.0, help="wait this long for the monitor's records after the game ended")
     ap.add_argument("--settle-seconds", type=float, default=SETTLE_SECONDS,
                     help="the second look at the registry and the owner's profile, this long after the game ended (NvBackend acts on an exit up to 60 s late)")
+    ap.add_argument("--reference", action="store_true",
+                    help="menu: write the records to the records folder's top level, the rungs' reference, as well (module text, WHERE THE RECORDS GO)")
     args = ap.parse_args(argv)
     if args.settle_seconds < SETTLE_SECONDS:
         ap.error(f"--settle-seconds is at least {SETTLE_SECONDS:.0f}: NvBackend looks at the process list once a minute")
+    if args.reference and args.verb != "menu":
+        ap.error("--reference is for menu: only a launch to the menu is the rungs' reference")
     records = args.records.resolve()
     if args.verb == "manifest":
         print(f"written {write_manifest(records)}")
@@ -1139,7 +1591,7 @@ def main(argv=None) -> int:
     STATE.mkdir(parents=True, exist_ok=True)
     return Launch(args.exe, records, args.reg_backup, args.max_seconds, args.menu_seconds, args.close_seconds, args.monitor_seconds,
                   args.settle_seconds, args.verb, lines, args.replay.resolve() if args.verb == "replay" else None, args.ticks or 0,
-                  args.after_ticks_seconds).go()
+                  args.after_ticks_seconds, args.reference).go()
 
 
 if __name__ == "__main__":

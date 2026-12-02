@@ -166,15 +166,25 @@ class StandInProfile(unittest.TestCase):
         (self.own / "scripts").mkdir(parents=True)
         self.prefs = self.own / "scripts" / "preferences.script.txt"
         self.prefs.write_bytes(b"x_res 2560;\r\n")
+        self.other_file = self.own / "logs" / "stand_in.txt"  # any other file of the owner's profile
+        self.other_file.parent.mkdir()
+        self.other_file.write_bytes(b"a\r\n")
         self.records = root / "records"
         (self.records / "runs").mkdir(parents=True)
         self.enterContext(mock.patch.object(run_original, "STATE", self.records))
 
     def rewrite(self, seconds: float) -> None:
-        """The same number of bytes written again later, as the second write of the first launch was (4070 bytes)."""
+        """The owner's preferences, the same number of bytes written again later, as the second write of the first
+        launch was (4070 bytes): accepted and logged since the owner's answer of 2026-12-01."""
         self.prefs.write_bytes(b"x_res 3840;\r\n")
         later = time.time() + seconds
         os.utime(self.prefs, (later, later))
+
+    def rewrite_other(self, seconds: float) -> None:
+        """Another file of the owner's profile written again later: still refused."""
+        self.other_file.write_bytes(b"b\r\n")
+        later = time.time() + seconds
+        os.utime(self.other_file, (later, later))
 
     def keep(self, run: str, what: str) -> None:
         run_original.write_look(self.records / run_original.LAST_LOOK, run_original.look(run_original.snapshot(self.own), run, what))
@@ -194,11 +204,25 @@ class LookTests(StandInProfile):
         changed = run_original.since_look(run_original.last_look(self.records), run_original.snapshot(self.own))
         self.assertEqual(len(changed), 1, changed)
         self.assertTrue(changed[0].startswith("changed " + os.path.join("scripts", "preferences.script.txt") + ": size 13 -> 13, modified"), changed)
+        self.assertEqual(run_original.look_changes(run_original.last_look(self.records), run_original.snapshot(self.own)), (changed, []),
+                         "the owner's preferences apart from the rest")
+        self.rewrite_other(90)
+        prefs, rest = run_original.look_changes(run_original.last_look(self.records), run_original.snapshot(self.own))
+        self.assertEqual((prefs, len(rest)), (changed, 1))
+        self.assertTrue(rest[0].startswith("changed " + os.path.join("logs", "stand_in.txt") + ": size 3 -> 3, modified"), rest)
+
+    def test_a_change_of_the_owner_s_preferences_alone_is_not_noted(self) -> None:
+        """The owner, 2026-12-01: "let it change the rome II settings at will"."""
+        self.keep("20261130_210657", "after")
+        self.rewrite(80)
+        self.assertEqual(run_original.note_profile_change(self.records, "20261201_090000", "pre-flight"), [])
+        self.assertFalse((self.records / run_original.BLOCKED).exists())
+        self.assertEqual(run_original.last_look(self.records)["run"], "20261130_210657", "the last look stays as it was")
 
     def test_a_change_is_noted_once_and_the_owner_s_removal_of_the_note_accepts_it(self) -> None:
         self.keep("20261130_210657", "after")
         (self.records / run_original.BLOCKED).write_text("run 20261130_210657:\nan earlier blocker\n", encoding="utf-8")
-        self.rewrite(80)
+        self.rewrite_other(80)
         changed = run_original.note_profile_change(self.records, "20261201_090000", "pre-flight of run 20261201_090000 (refused)")
         self.assertEqual(len(changed), 1)
         note = (self.records / run_original.BLOCKED).read_text(encoding="utf-8")
@@ -206,6 +230,8 @@ class LookTests(StandInProfile):
         self.assertIn("pre-flight of run 20261201_090000 (refused): the owner's profile changed after the last look (after, run 20261130_210657", note)
         self.assertIn(changed[0], note)
         self.assertEqual(run_original.last_look(self.records)["run"], "20261201_090000", "the list now is the last look")
+        self.assertEqual(run_original.last_look(self.records)["preferences"]["sha256"], run_original.file_sha256(self.prefs),
+                         "the look keeps the owner's preferences' state")
         self.assertEqual(run_original.note_profile_change(self.records, "20261201_090100", "again"), [], "noted once")
         self.assertEqual((self.records / run_original.BLOCKED).read_text(encoding="utf-8"), note)
 
@@ -229,7 +255,7 @@ class LookTests(StandInProfile):
         (self.own / "save_games" / "big.save").write_bytes(b"s" * 64)
         before = run_original.snapshot(self.own)
         to = self.records / "runs" / "20261201_090000" / "owner_profile_before"
-        self.assertEqual(run_original.copy_small(self.own, to, limit=32), (1, 13, []))
+        self.assertEqual(run_original.copy_small(self.own, to, limit=32), (2, 13 + 3, []), "the preferences and the other stand-in file")
         copy = to / "scripts" / "preferences.script.txt"
         self.assertEqual(copy.read_bytes(), self.prefs.read_bytes())
         self.assertEqual(copy.stat().st_mtime_ns, self.prefs.stat().st_mtime_ns, "the time is kept")
@@ -251,11 +277,11 @@ class StopFolderTests(StandInProfile):
         self.state = self.records.parent / "state"
         self.state.mkdir()
         self.enterContext(mock.patch.object(run_original, "STATE", self.state))
-        self.other = self.records  # a --records folder that is not STATE
+        self.elsewhere = self.records  # a --records folder that is not STATE
 
     def test_a_note_in_state_stops_a_launch_with_any_records_folder(self) -> None:
         (self.state / run_original.BLOCKED).write_text("run 20261130_210657:\nthe owner's profile changed\n", encoding="utf-8")
-        refusals, _ = run_original.stop_checks(self.other)
+        refusals, _ = run_original.stop_checks(self.elsewhere)
         self.assertEqual(len(refusals), 1, refusals)
         self.assertTrue(refusals[0].startswith(f"{self.state / run_original.BLOCKED} exists"), refusals)
         self.assertIn("the owner's profile changed", refusals[0])
@@ -267,7 +293,7 @@ class StopFolderTests(StandInProfile):
         exe.write_bytes(b"MZ a stand-in")
         listener = mock.MagicMock()  # the OutputDebugString listener's names are not taken by a test
         with mock.patch("watch_rungs.Listener", listener), contextlib.redirect_stdout(io.StringIO()) as out:
-            code = run_original.main(["--check", "--records", str(self.other), "--exe", str(exe)])
+            code = run_original.main(["--check", "--records", str(self.elsewhere), "--exe", str(exe)])
         self.assertEqual(code, 1)
         self.assertIn(f"REFUSED {self.state / run_original.BLOCKED} exists", out.getvalue())
 
@@ -279,33 +305,43 @@ class StopFolderTests(StandInProfile):
         self.assertEqual(seen, [self.state.resolve()])
 
     def test_a_note_in_the_records_folder_also_stops_it(self) -> None:
-        (self.other / run_original.BLOCKED).write_text("a note\n", encoding="utf-8")
-        refusals, _ = run_original.stop_checks(self.other)
-        self.assertEqual([r.split(" exists")[0] for r in refusals], [str(self.other / run_original.BLOCKED)])
+        (self.elsewhere / run_original.BLOCKED).write_text("a note\n", encoding="utf-8")
+        refusals, _ = run_original.stop_checks(self.elsewhere)
+        self.assertEqual([r.split(" exists")[0] for r in refusals], [str(self.elsewhere / run_original.BLOCKED)])
         self.assertEqual(run_original.stop_checks(self.state)[0], [], "with --records STATE only STATE is looked at")
 
     def test_the_last_look_in_state_is_compared_with_any_records_folder(self) -> None:
         run_original.write_look(self.state / run_original.LAST_LOOK, run_original.look(run_original.snapshot(self.own), "20261130_210657", "settled"))
-        refusals, notes = run_original.stop_checks(self.other)
+        refusals, notes = run_original.stop_checks(self.elsewhere)
         self.assertEqual(refusals, [])
         self.assertTrue(any("as the last look saw it (settled, run 20261130_210657)" in n for n in notes), notes)
         self.rewrite(80)
-        refusals, _ = run_original.stop_checks(self.other)
+        refusals, notes = run_original.stop_checks(self.elsewhere)
+        self.assertEqual(refusals, [], "the owner's preferences changed: logged, not refused")
+        said = [n for n in notes if n.startswith("the owner's " + os.path.join("scripts", "preferences.script.txt") + " changed")]
+        self.assertEqual(len(said), 1, notes)
+        self.assertIn(f"{run_original.NOT_KEPT} -> 13 bytes, modified ", said[0])
+        self.assertIn(f"SHA-256 {run_original.file_sha256(self.prefs)}; accepted (the owner, 2026-12-01", said[0])
+        self.assertTrue(any(n.endswith("(settled, run 20261130_210657) but for its preferences") for n in notes), notes)
+        self.rewrite_other(80)
+        refusals, _ = run_original.stop_checks(self.elsewhere)
         self.assertEqual(len(refusals), 1, refusals)
         self.assertIn("changed after the last look (settled, run 20261130_210657", refusals[0])
+        self.assertIn("stand_in.txt", refusals[0])
+        self.assertNotIn("preferences.script.txt", refusals[0])
 
     def test_a_change_is_noted_in_state(self) -> None:
         run_original.write_look(self.state / run_original.LAST_LOOK, run_original.look(run_original.snapshot(self.own), "20261130_210657", "after"))
-        self.rewrite(80)
-        self.assertEqual(len(run_original.note_profile_change(self.other, "20261201_090000", "pre-flight")), 1)
+        self.rewrite_other(80)
+        self.assertEqual(len(run_original.note_profile_change(self.elsewhere, "20261201_090000", "pre-flight")), 1)
         self.assertTrue((self.state / run_original.BLOCKED).exists())
-        self.assertFalse((self.other / run_original.BLOCKED).exists())
-        self.assertFalse((self.other / run_original.LAST_LOOK).exists())
-        self.assertEqual(run_original.last_look(self.other)["run"], "20261201_090000")
+        self.assertFalse((self.elsewhere / run_original.BLOCKED).exists())
+        self.assertFalse((self.elsewhere / run_original.LAST_LOOK).exists())
+        self.assertEqual(run_original.last_look(self.elsewhere)["run"], "20261201_090000")
 
     def test_a_last_look_that_cannot_be_read_refuses(self) -> None:
         (self.state / run_original.LAST_LOOK).write_text("{not json", encoding="utf-8")
-        refusals, _ = run_original.stop_checks(self.other)
+        refusals, _ = run_original.stop_checks(self.elsewhere)
         self.assertEqual(len(refusals), 1, refusals)
         self.assertIn("which could not be read", refusals[0])
 
@@ -328,6 +364,8 @@ class NoteOrderTests(StandInProfile):
         self.launch = run_original.Launch(self.exe, self.records, None, 600, 30, 90, 900)
         self.launch.run.mkdir(parents=True)
         self.enterContext(mock.patch.object(run_original, "running", lambda images=None: []))
+        self.mode = r"\\.\DISPLAY1 3840x2160 240 Hz 32 bpp"  # the form run_log.desktop_modes gives (a stand-in reading)
+        self.enterContext(mock.patch.object(run_original, "display_modes", lambda: self.mode))
         self.reg_before = {self.SHARED: {"last_game_version": "dword:00020004"}}
         self.reg_now = dict(self.reg_before)
         self.launch.reg_export = lambda name: self.reg_now
@@ -386,7 +424,7 @@ class NoteOrderTests(StandInProfile):
         self.launch.game_end = time.monotonic()
         with mock.patch.object(run_original, "write_look", spy_look), mock.patch.object(run_original.shutil, "move", spy_move), \
                 mock.patch.object(run_original.time, "sleep", ended), self.assertRaises(SystemExit):
-            self.after(lambda: self.rewrite(5))
+            self.after(lambda: self.rewrite_other(5))
         for when in ("note at the last look", "note at the move"):
             self.assertIn("last_game_version: dword:00020004 -> (removed)", seen[when], when)
             self.assertIn("the owner's profile changed", seen[when], when)
@@ -416,17 +454,66 @@ class NoteOrderTests(StandInProfile):
                 seen["note"] = self.note()
             write_look(path, look)
 
-        def nvbackend(seconds):  # the owner's file written again while the launcher waits
-            self.rewrite(80)
+        def another(seconds):  # another file of the owner's written while the launcher waits
+            self.rewrite_other(80)
 
         self.launch.game_end = time.monotonic()
-        with mock.patch.object(run_original, "write_look", spy_look), mock.patch.object(run_original.time, "sleep", nvbackend):
+        with mock.patch.object(run_original, "write_look", spy_look), mock.patch.object(run_original.time, "sleep", another):
             self.assertEqual(self.after(), 1)
         self.assertIn("changed after the first look after the run", seen["note"])
         note = self.note()
         self.assertNotIn("NOT COMPLETE", note)
         self.assertIn("changed after the first look after the run", note)
         self.assertEqual(self.report()["complete"], True)
+
+    def test_the_owner_s_preferences_changed_in_the_run_are_logged_not_refused(self) -> None:
+        """NVIDIA App's two writes of 2026-11-30, while the game runs and in the settle wait: no blocker, and each look's
+        state of the file, its texts and the change are kept."""
+        texts = [self.prefs.read_bytes()]
+
+        def nvbackend(seconds):  # the second write, while the launcher waits for the second look
+            self.prefs.write_bytes(b"x_res 1920;\r\n")
+            later = time.time() + 160
+            os.utime(self.prefs, (later, later))
+            texts.append(self.prefs.read_bytes())
+
+        self.launch.take_preferences("before")
+        self.launch.game_end = time.monotonic()
+        with mock.patch.object(run_original.time, "sleep", nvbackend):
+            self.assertEqual(self.after(lambda: (self.rewrite(5), texts.append(self.prefs.read_bytes()))), 0)
+        self.assertIsNone(self.note(), "no stop note")
+        report = self.report()
+        self.assertEqual(report["blockers"], [])
+        found = report["owner_preferences"]
+        self.assertEqual([(look, len(found[look]["changes"])) for look in ("after", "settled")], [("after", 1), ("settled", 1)])
+        copies = self.launch.run / "owner_preferences"
+        for look, text in zip(("before", "after", "settled"), texts):
+            self.assertEqual((copies / f"{look}.preferences.script.txt").read_bytes(), text, look)
+            self.assertEqual(self.launch.owner_states[look]["sha256"], run_original.hashlib.sha256(text).hexdigest(), look)
+        self.assertEqual(found["after"]["then"]["sha256"], run_original.hashlib.sha256(texts[0]).hexdigest())
+        self.assertIn("CHANGED (at the looks after, settled), accepted (the owner, 2026-12-01) and logged", report["owner_preferences_line"])
+        self.assertEqual(run_original.last_look(self.records)["preferences"]["sha256"], run_original.hashlib.sha256(texts[2]).hexdigest())
+        self.assertEqual(run_original.stop_checks(self.records)[0], [])
+
+    def test_a_changed_display_mode_after_the_run_is_a_blocker(self) -> None:
+        self.launch.display = run_original.DisplayWatch(lambda: self.mode, lambda *a: None)
+        self.launch.game_end = time.monotonic() - run_original.SETTLE_SECONDS - 1
+        self.assertEqual(self.after(lambda: setattr(self, "mode", r"\\.\DISPLAY1 2560x1440 240 Hz 32 bpp")), 1)
+        self.assertEqual(self.report()["display_mode"]["after the run"], r"\\.\DISPLAY1 2560x1440 240 Hz 32 bpp")
+        self.assertIn(r"the desktop's display mode after the run is \\.\DISPLAY1 2560x1440 240 Hz 32 bpp, not \\.\DISPLAY1 3840x2160 240 Hz 32 bpp",
+                      self.note())
+
+    def test_a_display_mode_change_while_the_game_runs_ends_it_at_once(self) -> None:
+        self.launch.game_pid = 4242
+        self.launch.write_note("the launch began")
+        done = []
+        with mock.patch.object(run_original.subprocess, "run", lambda argv, **kw: done.append(argv) or mock.Mock(stdout="ended", stderr="")):
+            self.launch.display_changed(r"\\.\DISPLAY1 3840x2160 240 Hz 32 bpp", r"\\.\DISPLAY1 2560x1440 240 Hz 32 bpp", 1.25)
+        self.assertEqual(done, [["taskkill", "/F", "/T", "/PID", "4242"]])
+        note = self.note()
+        self.assertIn("NOT COMPLETE: the launch began", note, "the note says the run is not complete")
+        self.assertIn("the desktop's display mode changed during the run, 1.25 s after the start", note)
+        self.assertEqual(len(self.launch.blockers), 1)
 
     PINNED = {"pid": 1, "image": {"path": r"X:\decompilation\Total War Rome II\Rome2.exe", "sha256": provenance.PINNED_EXE_SHA256},
               "dll": {"sha256": provenance.PINNED_DLL_SHA256}, "layer": ""}
@@ -459,10 +546,17 @@ class NoteOrderTests(StandInProfile):
         return launch.after(mock.Mock(returncode=0), "ended after WM_CLOSE", {"result": ([f"1 {tag} window"], [f"{tag} message"], 0)}, None,
                             self.reg_before, own_before, game_before, watchers)
 
+    def reference_launch(self) -> run_original.Launch:
+        """menu --reference: its records are the records folder's top level."""
+        launch = run_original.Launch(self.exe, self.records, None, 600, 30, 90, 900, reference=True)
+        launch.run.mkdir(parents=True, exist_ok=True)
+        launch.reg_export = lambda name: self.reg_now
+        return launch
+
     def test_a_replay_launch_leaves_the_menu_reference_as_it_was(self) -> None:
         """The reviewer's case: menu runs, then a battle or replay launch; the records folder's top level must still be
         the menu run's afterwards, and the replay's records must say what launch they are of."""
-        self.assertEqual(self.watched(self.launch, "menu"), 0)
+        self.assertEqual(self.watched(self.reference_launch(), "menu"), 0)
         top = {p.name: p.read_bytes() for p in self.records.iterdir() if p.is_file() and p.name.startswith("original")}
         self.assertIn("original_log.txt", top)
         self.assertIsNone(provenance.original_refusal(self.records, "log"))
@@ -491,23 +585,43 @@ class NoteOrderTests(StandInProfile):
             self.assertEqual((block["mode"], block["run"], block["switches"], block["replay_sha256"]),
                              ("replay", replay.stamp, lines, run_original.file_sha256(replay_file)), name)
         report = json.loads((replay.run / "launch.json").read_text(encoding="utf-8"))
-        self.assertTrue(report["records_written"] and all(k.startswith(f"runs/{replay.stamp}/records/") for k in report["records_written"]),
-                        report["records_written"])
+        conditions = f"conditions_{replay.stamp}.json"
+        self.assertTrue(report["records_written"] and all(k.startswith(f"runs/{replay.stamp}/records/") for k in report["records_written"]
+                                                          if k != conditions), report["records_written"])
+        self.assertIn(conditions, report["records_written"], "the run's conditions, beside the records it names")
         self.assertEqual(report["provenances_with_the_launch"], stamped)
 
     def test_a_menu_run_s_provenances_say_the_launch(self) -> None:
         earlier = self.records / "original_20261130_210753_provenance.json"
         earlier.write_text('{"processes": []}\n', encoding="utf-8")
         os.utime(earlier, (time.time() - 600, time.time() - 600))
-        self.assertEqual(self.watched(self.launch, "menu"), 0)
+        launch = self.reference_launch()
+        self.assertEqual(self.watched(launch, "menu"), 0)
         self.assertEqual(earlier.read_text(encoding="utf-8"), '{"processes": []}\n', "an earlier run's provenance is not this run's")
-        for folder in (self.records, self.launch.run / "records"):
+        for folder in (self.records, launch.run / "records"):
             for name in ("original_provenance.json", "original_rungs_provenance.json", "original_profile_provenance.json"):
-                block = json.loads((folder / name).read_text(encoding="utf-8"))[provenance.LAUNCH]
-                self.assertEqual((block["mode"], block["run"], block["arguments"], block["switches"], block["replay_sha256"]),
-                                 ("menu", self.launch.stamp, ["-sptest"], [], None), folder / name)
+                body = json.loads((folder / name).read_text(encoding="utf-8"))
+                block = body[provenance.LAUNCH]
+                self.assertEqual((block["mode"], block["run"], block["arguments"], block["switches"], block["replay_sha256"], block["preferences"]),
+                                 ("menu", launch.stamp, ["-sptest"], [], None, ["gfx_fullscreen false"]), folder / name)
+                self.assertTrue(body["owner_preferences"].startswith("the owner's " + os.path.join("scripts", "preferences.script.txt")),
+                                folder / name)
+                self.assertIn("; unchanged; texts in ", body["owner_preferences"])
         for kind in provenance.RECORD:
             self.assertIsNone(provenance.original_refusal(self.records, kind), kind)
+
+    def test_a_menu_run_s_records_stay_in_its_folder_unless_it_is_the_reference(self) -> None:
+        """The records folder's top level is the rungs' reference: a launch to the menu without --reference leaves it."""
+        (self.records / "original_log.txt").write_text("the reference's\n", encoding="utf-8")
+        self.assertEqual(self.watched(self.launch, "menu"), 0)
+        self.assertEqual((self.records / "original_log.txt").read_text(encoding="utf-8"), "the reference's\n")
+        self.assertEqual((self.launch.run / "records" / "original_log.txt").read_text(encoding="utf-8"), "menu message\n")
+        self.assertIsNone(provenance.original_refusal(self.launch.run / "records", "log"), "a menu launch's own records can be compared")
+        conditions = json.loads((self.records / f"conditions_{self.launch.stamp}.json").read_text(encoding="utf-8"))
+        self.assertEqual((conditions["records"], conditions["reference"], conditions["command_line"]),
+                         (str(self.launch.run / "records"), False, subprocess.list2cmdline([str(self.exe), "-sptest"])))
+        self.assertEqual(conditions["preferences_written"]["lines"], ["gfx_fullscreen false"])
+        self.assertEqual(conditions["swap_chain"]["lines"], [], "the stand-in Direct3D record has no swap chain line")
 
     def test_a_note_another_hand_changed_stays(self) -> None:
         self.launch.write_note("the launch began")
@@ -600,17 +714,22 @@ class BattleModeTests(StandInProfile):
         self.assertIsNone(run_original.battle_ticks.unvouched(ticks, found))
 
     def test_the_watchers_folder(self) -> None:
-        """The records folder's top level for a run to the menu only; a battle or replay launch's own folder."""
-        menu = run_original.Launch(self.exe, self.records, None, 600, 30, 90, 900)
+        """The records folder's top level for menu --reference only; every other launch's own folder."""
+        menu = run_original.Launch(self.exe, self.records, None, 600, 30, 90, 900, reference=True)
         replay = self.launch()
         self.assertEqual(menu.out, self.records)
+        self.assertEqual(run_original.Launch(self.exe, self.records, None, 600, 30, 90, 900).out, menu.run / "records")
         self.assertEqual(replay.out, replay.run / "records")
+        with self.assertRaises(ValueError):
+            self.launch(reference=True)
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            run_original.main(["battle", "--ticks", "3", "--reference", "--records", str(self.records)])
         self.assertEqual(menu.monitor_command("wait")[-3:], ["wait", "--out", str(self.records)])
         self.assertEqual(replay.monitor_command("collect", "--no-rearm")[-4:], ["collect", "--no-rearm", "--out", str(replay.run / "records")])
         self.assertEqual(replay.report["records_folder"], str(replay.run / "records"))
 
     def test_a_menu_run_s_records_are_copied(self) -> None:
-        launch = run_original.Launch(self.exe, self.records, None, 600, 30, 90, 900)
+        launch = run_original.Launch(self.exe, self.records, None, 600, 30, 90, 900, reference=True)
         launch.run.mkdir(parents=True, exist_ok=True)
         launch.wall0 = time.time()
         for name in ("original.txt", "original_log.txt", "original_rungs_provenance.json", "lifted.txt"):
@@ -655,6 +774,149 @@ class BattleModeTests(StandInProfile):
         self.assertEqual(rows["runs/20261201_090000/launch.json"][3], "20261201_090000")
         self.assertEqual(rows["loose.txt"][3:], ["", "", ""])
         self.assertNotIn(run_original.MANIFEST, rows)
+
+
+def image_bytes(path: Path, va: int, size: int) -> bytes:
+    """`size` bytes of a PE file at a virtual address, through its section table (standard library only)."""
+    raw = path.read_bytes()
+    pe = int.from_bytes(raw[0x3C:0x40], "little")
+    count, optional = int.from_bytes(raw[pe + 6:pe + 8], "little"), int.from_bytes(raw[pe + 20:pe + 22], "little")
+    base = int.from_bytes(raw[pe + 52:pe + 56], "little")
+    for i in range(count):
+        at = pe + 24 + optional + 40 * i
+        rva, length, offset = (int.from_bytes(raw[at + k:at + k + 4], "little") for k in (12, 16, 20))
+        if rva <= va - base < rva + length:
+            return raw[offset + va - base - rva:offset + va - base - rva + size]
+    raise ValueError(f"{va:#x} is in no section of {path}")
+
+
+class WindowedTests(StandInProfile):
+    """The run profile's preferences.script.txt that keeps the game windowed, its reading back, and the image bytes
+    the module text cites for it."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.run_profile = run_original.PROFILE_ROOT / run_original.RUN_PROFILE
+
+    def test_the_preferences_written_and_read_back(self) -> None:
+        written = run_original.seed_preferences(self.run_profile)
+        self.assertEqual(written, b"gfx_fullscreen false;\r\n")
+        self.assertEqual((self.run_profile / "scripts" / "preferences.script.txt").read_bytes(), written)
+        self.assertIsNone(run_original.windowed_refusal(self.run_profile, written))
+        self.assertEqual(self.prefs.read_bytes(), b"x_res 2560;\r\n", "the owner's file is not touched")
+
+    def test_windowed_mode_not_established_is_refused(self) -> None:
+        written = run_original.seed_preferences(self.run_profile)
+        path = self.run_profile / "scripts" / "preferences.script.txt"
+        for text, said in ((b"gfx_fullscreen true;\r\n", "not what was written"), (b"", "not what was written")):
+            path.write_bytes(text)
+            self.assertIn(said, run_original.windowed_refusal(self.run_profile, written))
+        for text in (b"gfx_fullscreen true;\r\n", b"gfx_fullscreen false;\r\ngfx_fullscreen false;\r\n", b"x_res 2560;\r\n"):
+            path.write_bytes(text)
+            self.assertIn("not false once", run_original.windowed_refusal(self.run_profile, text), text)
+        path.unlink()
+        self.assertIn("could not be read back", run_original.windowed_refusal(self.run_profile, written))
+        with self.assertRaises(ValueError):
+            run_original.seed_preferences(self.own)
+
+    def test_the_game_s_own_lines_are_read(self) -> None:
+        """Lines as the game wrote them at the exit of run 20261130_210657 (runs/20261130_210657/profile/scripts/
+        preferences.script.txt, lines 4 and 12)."""
+        text = ("x_res 2560; # x_res <int32>, Fixed window width #\r\n"
+                "gfx_fullscreen true; # gfx_fullscreen <bool>, Run the application in fullscreen or not #\r\n")
+        self.assertEqual(run_original.preference_values(text), {"x_res": ["2560"], "gfx_fullscreen": ["true"]})
+
+    @unittest.skipUnless(run_original.EXE.with_name("empire.retail.dll").is_file(), "the pinned game folder is not on this machine")
+    def test_the_image_bytes_the_module_text_cites(self) -> None:
+        dll = run_original.EXE.with_name("empire.retail.dll")
+        self.assertEqual(image_bytes(dll, 0x11739E18, 15), b"gfx_fullscreen\0", "the preference's name")
+        self.assertEqual(image_bytes(dll, 0x100072F2, 5), bytes.fromhex("c644241b01"), "mov byte ptr [esp+0x1b], 1: the default true")
+        self.assertEqual(image_bytes(dll, 0x100072F8, 5), bytes.fromhex("68189e7311"), "push 0x11739e18: its registration")
+        self.assertEqual(image_bytes(dll, 0x100E96A5, 2), bytes.fromhex("6a46"), "push 0x46: the start-up handler's read")
+        self.assertEqual(image_bytes(dll, 0x100E96AF, 3), bytes.fromhex("ff501c"), "call [eax+0x1c]: the bool's address")
+        self.assertEqual(image_bytes(dll, 0x100E96C0, 2), bytes.fromhex("8a18"), "mov bl, [eax]: the value")
+        self.assertEqual(image_bytes(dll, 0x100E9778, 2), bytes.fromhex("6a47"), "push 0x47: gfx_first_run, read after")
+        self.assertEqual(image_bytes(dll, 0x11739E5C, 14), b"gfx_first_run\0")
+        self.assertEqual(run_original.WINDOWED, ("gfx_fullscreen false",))
+
+
+class DisplayTests(unittest.TestCase):
+    """The display watch and the conditions read from a run's records."""
+
+    def test_a_change_is_handed_on_once_at_once(self) -> None:
+        readings = iter(["A", "A", "B", "A", "B"])
+        changes = []
+        fronts = iter(["the game's window class=ROME 2"] * 2 + ["another program's window (pid 7)"] * 3)
+        watch = run_original.DisplayWatch(lambda: next(readings), lambda *a: changes.append(a), lambda: next(fronts), interval=0.01)
+        self.assertEqual(watch.first, "A")
+        for _ in range(4):
+            watch.look()
+        self.assertEqual(watch.readings, 5)
+        self.assertEqual([(first, now) for first, now, _ in changes], [("A", "B")], "once")
+        self.assertEqual([who for _, who in watch.foregrounds], ["the game's window class=ROME 2", "another program's window (pid 7)"])
+
+    def test_the_thread_reads_until_stopped(self) -> None:
+        count = [0]
+
+        def read() -> str:
+            count[0] += 1
+            return "A"
+
+        watch = run_original.DisplayWatch(read, lambda *a: None, interval=0.01)
+        watch.start()
+        time.sleep(0.2)
+        watch.stop()
+        self.assertFalse(watch.thread.is_alive())
+        self.assertGreater(watch.readings, 2)
+        self.assertEqual(watch.readings, count[0])
+        self.assertIsNone(watch.changed)
+
+    def test_an_unreadable_mode_is_refused(self) -> None:
+        self.assertTrue(run_original.display_unreadable("no display attached to the desktop"))
+        self.assertTrue(run_original.display_unreadable(r"\\.\DISPLAY1 mode not readable"))
+        self.assertFalse(run_original.display_unreadable(r"\\.\DISPLAY1 3840x2160 240 Hz 32 bpp; \\.\DISPLAY2 1920x1080 60 Hz 32 bpp"))
+
+    def test_the_conditions_of_run_20261130_210657(self) -> None:
+        """Lines of that run's records (X:\\Sandbox\\aeterna-k\\records\\runs\\20261130_210657\\records): its window record
+        and the swap chain's lines of its Direct3D record, shortened where marked."""
+        windows = ["1 class=ROME 2 classstyle=0x0000000b style=0x94000000 exstyle=0x00000000 pos=0,0 window=3840x2160 client=3840x2160 "
+                   "dpiawareness=0 dpi=96 visible=1 iconic=0 title=Total War: ROME 2",
+                   "2 class=MSCTFIME UI classstyle=0x00014000 style=0x8c000000 exstyle=0x00000000 pos=0,0 window=0x0 client=0x0 "
+                   "dpiawareness=0 dpi=96 visible=0 iconic=0 title=MSCTFIME UI", "1 gone", "2 gone"]
+        found = run_original.window_conditions(windows)
+        self.assertEqual(len(found), 1, "the IME's window of no size is left out")
+        self.assertEqual((found[0]["popup"], found[0]["caption"], found[0]["client"], found[0]["dpiawareness"], found[0]["dpi"]),
+                         (True, False, "3840x2160", "0", "96"))
+        d3d = ["1 create SwapChain(pIDXGISwapChain=* Width=2560 Height=1440 Usage=32 OutputWindow=* Windowed=true SwapEffect=0 Flags=2)",  # shortened
+               "1 IDXGIFactory::CreateSwapChain(pDevice=* pDesc={Width=2560 Height=1440 RefreshNumerator=0 RefreshDenominator=0 Format=28 "
+               "ScanlineOrdering=0 Scaling=0 SampleCount=1 SampleQuality=0 BufferUsage=32 BufferCount=2 Windowed=0 SwapEffect=0 Flags=2} "
+               "ppSwapChain=0) = 87a0001",
+               "1 IDXGISwapChain::SetFullscreenState(bFullscreen=1 pTarget=*) = 887a0022",
+               "1 IDXGISwapChain::Present(SyncInterval=0 dwFlags=0) = 0",
+               "1 IDXGISwapChain::SetFullscreenState(bFullscreen=0 pTarget=0) = 0"]
+        swap = run_original.swap_chain_conditions(d3d)
+        self.assertEqual((swap["windowed_asked"], swap["windowed_made"], swap["windowed"]), (["0"], ["true"], False))
+        self.assertEqual(swap["set_fullscreen_true"], [d3d[2]])
+        self.assertEqual(swap["lines_total"], 4, "Present is not a swap chain line kept")
+        asked_windowed = [line.replace("Windowed=0", "Windowed=1") for line in d3d if "bFullscreen=1" not in line]
+        self.assertTrue(run_original.swap_chain_conditions(asked_windowed)["windowed"])
+
+
+class TickPreferencesTests(StandInProfile):
+    def test_a_battle_launch_s_ticks_say_the_preferences_it_started_on(self) -> None:
+        exe = self.records.parent / "game" / "Rome2.exe"
+        exe.parent.mkdir()
+        exe.write_bytes(b"MZ a stand-in")
+        launch = run_original.Launch(exe, self.records, None, 600, 30, 90, 900, mode="battle", lines=run_original.battle_ticks.switches(3, False),
+                                     ticks=3)
+        launch.run.mkdir(parents=True)
+        (run_original.PROFILE_ROOT / run_original.RUN_PROFILE / "logs").mkdir(parents=True)
+        launch.report["run_profile_at_start"] = {"scripts": -1}
+        with contextlib.redirect_stdout(io.StringIO()):
+            launch.collect_ticks("ended")
+        found = run_original.battle_ticks.read_tick_provenance(launch.run / "ticks")
+        self.assertEqual(found["preferences_at_start"],
+                         f"sha256 {run_original.hashlib.sha256(b'gfx_fullscreen false;' + bytes([13, 10])).hexdigest()} (gfx_fullscreen false)")
 
 
 if __name__ == "__main__":
