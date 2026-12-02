@@ -2118,6 +2118,38 @@ static void run_on(intptr_t k, const ops *o, rec *r) {
     CloseHandle(t);
 }
 
+/* A named object of the guest is private to its live.exe process (private_name_w in live_sync.c): the plain name
+ * stays free for other processes (another live.exe's own check, 0x100df2d7), the private one is the object, and a
+ * second create in the same process still answers ERROR_ALREADY_EXISTS. */
+static int shim_private_name_check(void) {
+    wchar_t name[96], priv[160];
+    uint32_t m, m2, e1, e2;
+    HANDLE plain, opened;
+    int bad = 0;
+    O = &SHIMS;
+    swprintf(name, 96u, L"Local\\live_sync_%lu_private", GetCurrentProcessId());
+    swprintf(priv, 160u, L"%ls (live.exe %lu)", name, GetCurrentProcessId());
+    m = O->mutex_new(0, name);
+    e1 = O->get_error();
+    m2 = O->mutex_new(0, name);
+    e2 = O->get_error();
+    plain = CreateMutexW(NULL, FALSE, name); /* as another process would ask for the plain name */
+    bad |= plain == NULL || GetLastError() == ERROR_ALREADY_EXISTS;
+    opened = OpenMutexW(SYNCHRONIZE, FALSE, priv);
+    bad |= m == 0u || m2 == 0u || e1 != 0u || e2 != ERROR_ALREADY_EXISTS || opened == NULL;
+    printf("%s private names: shim create %08x then %08x, plain name free, private name opens: %s\n",
+           bad ? "FAILED  " : "same    ", e1, e2, opened != NULL ? "yes" : "no");
+    if (plain != NULL) {
+        CloseHandle(plain);
+    }
+    if (opened != NULL) {
+        CloseHandle(opened);
+    }
+    CloseHandle(H(m));
+    CloseHandle(H(m2));
+    return bad;
+}
+
 int main(int argc, char **argv) {
     static rec w, s;
     size_t k;
@@ -2173,6 +2205,10 @@ int main(int argc, char **argv) {
     }
     if (only == NULL || strcmp(only, "stop") == 0) {
         failed += shim_stop_check();
+        ++ran;
+    }
+    if (only == NULL || strcmp(only, "private") == 0) {
+        failed += shim_private_name_check();
         ++ran;
     }
     printf("test_live_sync: %d scenarios, %d values compared with Windows, %d notes, %s\n", ran, values, notes,
