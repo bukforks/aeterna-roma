@@ -3085,7 +3085,8 @@ typedef struct b11_mapping {
     void *host;
     size_t size;
     int write;
-    int mirrored; /* the shadow is a b11_mirror's: not freed at Unmap */
+    UINT type; /* D3D11_MAP */
+    struct b11_mirror *mirror; /* the shadow is this mirror's: not freed at Unmap */
     struct b11_mirror *written; /* WRITE_NO_OVERWRITE of a watched mirror: Unmap copies the pages written */
 } b11_mapping;
 
@@ -3101,6 +3102,7 @@ typedef struct b11_mirror {
     void *page0;
     size_t span;
     PVOID *pages;
+    ID3D11Buffer *check; /* checked Unmaps: the staging buffer the resource is read back through */
 } b11_mirror;
 /* Guest heap the shadows hold, in the sizes asked of galloc (d3d11_bridge_shadows): the mirrors', each for its
  * resource's lifetime, and the other maps', each until its Unmap; now and at most. */
@@ -3144,6 +3146,9 @@ static ULONG STDMETHODCALLTYPE b11_mirror_release(IUnknown *u) {
             b11_held(&b11_mirror_bytes, &b11_mirror_peak, -(LONG64)m->size);
         }
         free(m->pages);
+        if (m->check != NULL) {
+            ID3D11Buffer_Release(m->check);
+        }
         free(m);
     }
     return (ULONG)n;
@@ -3366,7 +3371,8 @@ B11_FN(ID3D11DeviceContext, Map) {
     map->host = m.pData;
     map->size = size;
     map->write = a[3] != D3D11_MAP_READ;
-    map->mirrored = mir != NULL;
+    map->type = a[3];
+    map->mirror = mir;
     map->written = mir != NULL && a[3] == D3D11_MAP_WRITE_NO_OVERWRITE && mir->pages != NULL ? mir : NULL;
     EnterCriticalSection(&b11_lock);
     map->next = b11_maps;
@@ -3379,9 +3385,77 @@ B11_FN(ID3D11DeviceContext, Map) {
     return (uint32_t)hr;
 }
 
+/* Checked Unmaps (d3d11_bridge.h): after the host's Unmap, the resource behind a mirror is read back through a
+ * staging buffer of its size and compared with the mirror's shadow. */
+#define B11_CHECK_LINES 16
+static int b11_check;
+static volatile LONG64 b11_checked[D3D11_BRIDGE_CHECK_STATS];
+void d3d11_bridge_check_unmaps(int on) { b11_check = on; }
+void d3d11_bridge_check_stats(uint64_t out[D3D11_BRIDGE_CHECK_STATS]) {
+    unsigned k;
+    for (k = 0u; k < D3D11_BRIDGE_CHECK_STATS; ++k) {
+        out[k] = (uint64_t)b11_checked[k];
+    }
+}
+static void b11_check_unmap(ID3D11DeviceContext *ctx, ID3D11Resource *res, b11_mirror *m, UINT type) {
+    D3D11_RESOURCE_DIMENSION dim = D3D11_RESOURCE_DIMENSION_UNKNOWN;
+    D3D11_MAPPED_SUBRESOURCE r;
+    const uint8_t *want = B11_GP(m->shadow), *got;
+    size_t i, first = 0u, differ = 0u;
+    HRESULT hr;
+    ID3D11Resource_GetType(res, &dim);
+    if (dim != D3D11_RESOURCE_DIMENSION_BUFFER || ID3D11DeviceContext_GetType(ctx) != D3D11_DEVICE_CONTEXT_IMMEDIATE) {
+        InterlockedIncrement64(&b11_checked[4]);
+        return;
+    }
+    if (m->check == NULL) {
+        D3D11_BUFFER_DESC d = {(UINT)m->size, D3D11_USAGE_STAGING, 0u, D3D11_CPU_ACCESS_READ, 0u, 0u};
+        ID3D11Device *dev = NULL;
+        ID3D11DeviceContext_GetDevice(ctx, &dev);
+        hr = dev != NULL ? ID3D11Device_CreateBuffer(dev, &d, NULL, &m->check) : E_FAIL;
+        if (dev != NULL) {
+            ID3D11Device_Release(dev);
+        }
+        if (FAILED(hr)) {
+            m->check = NULL;
+            b11_host.stop("checked Unmaps: no staging buffer of %zu bytes to read a dynamic buffer back through (%08lx)", m->size,
+                          (unsigned long)hr);
+            return;
+        }
+    }
+    ID3D11DeviceContext_CopyResource(ctx, (ID3D11Resource *)m->check, res);
+    hr = ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)m->check, 0u, D3D11_MAP_READ, 0u, &r);
+    if (FAILED(hr)) {
+        b11_host.stop("checked Unmaps: the staging copy of a dynamic buffer of %zu bytes cannot be read (%08lx)", m->size, (unsigned long)hr);
+        return;
+    }
+    got = r.pData;
+    if (memcmp(got, want, m->size) != 0) {
+        for (i = 0u; i < m->size; ++i) {
+            if (got[i] != want[i] && differ++ == 0u) {
+                first = i;
+            }
+        }
+    }
+    ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)m->check, 0u);
+    InterlockedIncrement64(&b11_checked[0]);
+    InterlockedExchangeAdd64(&b11_checked[1], (LONG64)m->size);
+    if (differ != 0u) {
+        const LONG64 n = InterlockedIncrement64(&b11_checked[2]);
+        InterlockedExchangeAdd64(&b11_checked[3], (LONG64)differ);
+        if (n <= B11_CHECK_LINES) {
+            printf("[d3d11 check] Unmap of a WRITE_%s map of a dynamic buffer of %zu bytes: %zu bytes of the buffer differ from the "
+                   "guest's, the first at offset %zu (Unmap %lld compared)%s\n", type == D3D11_MAP_WRITE_DISCARD ? "DISCARD" : "NO_OVERWRITE",
+                   m->size, differ, first, (long long)b11_checked[0], n == B11_CHECK_LINES ? "; later ones are only counted" : "");
+        }
+    }
+}
+
 B11_FN(ID3D11DeviceContext, Unmap) {
     ID3D11Resource *res;
     b11_mapping *map, **link;
+    b11_mirror *checked = NULL;
+    UINT type = 0u;
     LONG64 t0, t1, watch = 0;
     int bad = 0;
     B11_SELF(ID3D11DeviceContext)
@@ -3404,9 +3478,12 @@ B11_FN(ID3D11DeviceContext, Unmap) {
             memcpy(map->host, B11_GP(map->shadow), map->size);
             b11_count_copy(1u, map->size);
         }
-        if (!map->mirrored) {
+        if (map->mirror == NULL) {
             b11_host.gfree(map->shadow);
             b11_held(&b11_map_bytes, &b11_map_peak, -(LONG64)map->size);
+        } else if (b11_check && map->write) {
+            checked = map->mirror;
+            type = map->type;
         }
         free(map);
     }
@@ -3415,6 +3492,9 @@ B11_FN(ID3D11DeviceContext, Unmap) {
     InterlockedExchangeAdd64(&b11_unmap_qpc[0], watch);
     InterlockedExchangeAdd64(&b11_unmap_qpc[1], t1 - t0 - watch);
     InterlockedExchangeAdd64(&b11_unmap_qpc[2], b11_qpc() - t1);
+    if (checked != NULL) {
+        b11_check_unmap(self, res, checked, type);
+    }
     return 0u;
 }
 

@@ -12,6 +12,8 @@
  * (a driver's clean stop from outside, stop_file_thread). The instruction budget (--max-insns, 0 for none) ends it
  * with a STOP line and exit code 1. --import-times F times every import call from the F-th Present on and adds that
  * window's frames, instructions by thread, import times and Direct3D copies to the report (window_start).
+ * --d3d11-check-unmaps 1 reads every dynamic buffer the d3d11 bridge mirrors back from the GPU after each of its
+ * Unmaps and compares it with the guest's bytes (d3d11_bridge.h); the report counts what differed.
  *
  * The game's own end (launcher_end, process_exit): when entry_point returns, the runner does what Rome2.exe does
  * after it, and a guest ExitProcess ends the process as Windows does, with the DLL's DLL_PROCESS_DETACH; the exit
@@ -128,6 +130,7 @@ static uint64_t g_max_frames = 0ull;
 static uint64_t g_screenshot_frame = 0ull;
 static char g_screenshot_path[MAX_PATH] = "";
 static int g_log_d3d_fail = 0;
+static int g_d3d11_check = 0; /* --d3d11-check-unmaps: the d3d11 bridge's checked Unmaps (d3d11_bridge.h) */
 static uint32_t g_profile_top = 0u;
 static volatile LONG64 g_present_count = 0;
 static volatile LONG64 g_present_occluded = 0; /* of them, answered DXGI_STATUS_OCCLUDED: the window's content not visible */
@@ -6202,6 +6205,13 @@ static void report(int stopped) {
                d3d11_bridge_display_refusals() + (uint32_t)g_display_ignored, d3d11_bridge_display_refusals(),
                (long)g_display_ignored);
     }
+    if (g_d3d11_check) {
+        uint64_t k[D3D11_BRIDGE_CHECK_STATS];
+        d3d11_bridge_check_stats(k);
+        printf("d3d11 checked Unmaps:         %llu compared (%llu bytes), %llu with bytes that differ (%llu bytes), %llu not compared\n",
+               (unsigned long long)k[0], (unsigned long long)k[1], (unsigned long long)k[2], (unsigned long long)k[3],
+               (unsigned long long)k[4]);
+    }
     {
         uint64_t n[4];
         live_native_counts(n);
@@ -6368,6 +6378,9 @@ int main(int argc, char **argv) {
             GetFullPathNameA(argv[i + 1], sizeof g_cov_out, g_cov_out, NULL); /* before the game directory is entered */
         } else if (strcmp(argv[i], "--import-times") == 0) {
             g_window_from = strtoull(argv[i + 1], NULL, 0);
+        } else if (strcmp(argv[i], "--d3d11-check-unmaps") == 0) {
+            g_d3d11_check = atoi(argv[i + 1]) != 0;
+            d3d11_bridge_check_unmaps(g_d3d11_check);
         } else if (strcmp(argv[i], "--trace") == 0) {
             g_trace = strtoull(argv[i + 1], NULL, 0);
         } else if (strcmp(argv[i], "--survey") == 0) {
