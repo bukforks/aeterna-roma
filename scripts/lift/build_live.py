@@ -102,6 +102,7 @@ EXPORTS = (
     "lift_leave", "live_core_get", "live_fp_enter",
     "live_ctx_create_worker", "live_ctx_destroy_worker", "live_native_set",
     "live_probe_set", "live_native_counts", "live_native_capture_open", "live_native_capture_counts",
+    "live_native_tiles_stats", "live_native_skip",
 )
 LIVE_GEN_CFLAGS = ["/nologo", "/std:c17", "/TC", "/W0", "/O2", "/guard:cf-", "/GS-", "/bigobj"]
 EXTRA_SHARD_FUNCS = 600

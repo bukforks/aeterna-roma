@@ -29,9 +29,13 @@
 #include "dxt1_strip.h"
 #include "grid_cells.h"
 #include "native_cases.h"
+#include "tile_feedback.h"
 
 LIFT_NORETURN void atomic_1156a650(lift_ctx *c);
 LIFT_NORETURN void atomic_1018ce70(lift_ctx *c);
+LIFT_NORETURN void atomic_1156d710(lift_ctx *c);
+
+#define NATIVE_N 3u /* the stand-ins, in the order of live.exe's report: 0x1156a650, 0x1018ce70, 0x1156d710 */
 
 /* ---- on/off ---------------------------------------------------------------------------------------------
  * The stand-ins are on unless live.exe is given --native 0, which hands every call to the lifted function, so
@@ -41,10 +45,15 @@ LIFT_NORETURN void atomic_1018ce70(lift_ctx *c);
  * the database load. The cause was not the stand-ins: the PeekMessage shims gave Windows a host MSG for the null
  * lpMsg of the game's message drains, so with a WM_PAINT pending a drain never ended (commit 6f0559d; the hang
  * was seen with and without the stand-ins). live_native_set switches them (live.exe's option, a test harness). */
-static volatile long native_mode = 1;
+static volatile long native_mode = 1, native_skipped;
 
 static int native_on(void) {
     return (int)native_mode;
+}
+
+/* Stand-in k (the order of native_counts below) on: the stand-ins on and k not skipped (live.exe --native-skip). */
+static int native_on_k(unsigned k) {
+    return (int)native_mode && (native_skipped & (1l << k)) == 0;
 }
 
 int live_native_set(int on) {
@@ -52,17 +61,32 @@ int live_native_set(int on) {
     return (int)prev;
 }
 
+/* live.exe --native-skip ENTRY: that stand-in hands every call to its lifted function while the others run, so one
+ * build can be timed with and without it. 0 when ENTRY is not a stand-in's. */
+int live_native_skip(uint32_t entry) {
+    static const uint32_t entries[NATIVE_N] = {0x1156a650u, 0x1018ce70u, 0x1156d710u};
+    unsigned k;
+    for (k = 0u; k < NATIVE_N; ++k) {
+        if (entries[k] == entry) {
+            _InterlockedOr(&native_skipped, 1l << k);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* Calls at a stand-in's entry while the stand-ins are on: [2k] ran natively, [2k+1] handed to the lifted
- * function by a check, for k = 0 (0x1156a650) and 1 (0x1018ce70). live.exe prints them in its report. */
-static volatile __int64 native_counts[4];
+ * function by a check, for k = 0 (0x1156a650), 1 (0x1018ce70) and 2 (0x1156d710, whose "entries" are its four
+ * resume points, tile_feedback.h). live.exe prints them in its report. */
+static volatile __int64 native_counts[2u * NATIVE_N];
 
 static void native_count(unsigned k) {
     _InterlockedIncrement64(&native_counts[k]);
 }
 
-void live_native_counts(uint64_t out[4]) {
+void live_native_counts(uint64_t out[2u * NATIVE_N]) {
     unsigned k;
-    for (k = 0u; k < 4u; ++k) {
+    for (k = 0u; k < 2u * NATIVE_N; ++k) {
         out[k] = (uint64_t)native_counts[k];
     }
 }
@@ -71,19 +95,27 @@ void live_native_counts(uint64_t out[4]) {
  * At a stand-in's entry, with the stand-ins on or off and before either form runs, a sample of the calls is
  * written to FILE as native_cases.h records: the first CAP_FIRST calls of each function, then every CAP_EVERY-th,
  * at most CAP_CASES records of a function and CAP_BYTES bytes in all. A record holds the ranges the function's
- * core header names as read or written (dxt1_strip.h, grid_cells.h); a call with one of them unmapped, or with
- * more than CAP_CASE_BYTES of them, is not recorded (counted as skipped). Nothing guest-visible changes: the
- * x87 state is read with fxsave, MXCSR with stmxcsr. */
+ * core header names as read or written (dxt1_strip.h, grid_cells.h, tile_feedback.h); a call with one of them
+ * unmapped, or with more than CAP_CASE_BYTES of them, is not recorded (counted as skipped). 0x1156d710's records
+ * hold a read-back texture each: its calls (at its resume points) are sampled more thinly (CAP_TILES_FIRST,
+ * CAP_TILES_EVERY) and its records have a budget of their own (CAP_TILES_BYTES), so that they cannot crowd out the
+ * others'. The Pydna replay (388 ticks) makes 10241 calls at the resume points, and its records are about 12 MiB
+ * each (the grids' cells), so a sample of the first 64 and every 8th filled the budget with the first 63 calls
+ * (2026-12-01, native_admit_off): the first 4 and every 192nd spread about 57 over the whole battle.
+ * Nothing guest-visible changes: the x87 state is read with fxsave, MXCSR with stmxcsr. */
 #define CAP_FIRST 1024u
 #define CAP_EVERY 64u
+#define CAP_TILES_FIRST 4u
+#define CAP_TILES_EVERY 192u
 #define CAP_CASES 16384u
-#define CAP_CASE_BYTES 0x1000000u /* 16 MiB */
-#define CAP_BYTES 0x40000000ull   /* 1 GiB */
+#define CAP_CASE_BYTES 0x1000000u      /* 16 MiB */
+#define CAP_TILES_BYTES 0x30000000ull  /* 768 MiB */
+#define CAP_BYTES 0x80000000ull        /* 2 GiB */
 
 static HANDLE cap_file = INVALID_HANDLE_VALUE;
 static SRWLOCK cap_lock = SRWLOCK_INIT;
-static uint64_t cap_bytes;
-static volatile __int64 cap_calls[2], cap_written[2], cap_skipped[2];
+static uint64_t cap_bytes, cap_fn_bytes[NATIVE_N];
+static volatile __int64 cap_calls[NATIVE_N], cap_written[NATIVE_N], cap_skipped[NATIVE_N];
 
 int live_native_capture_open(const char *path) {
     native_cases_file h = {NATIVE_CASES_MAGIC, NATIVE_CASES_VERSION, (uint32_t)sizeof(native_case_head), 0u};
@@ -101,10 +133,11 @@ int live_native_capture_open(const char *path) {
     return 1;
 }
 
-/* [k]: 0 = 0x1156a650, 1 = 0x1018ce70: calls at the entry, records written, sampled calls not recorded. */
-void live_native_capture_counts(uint64_t calls[2], uint64_t written[2], uint64_t skipped[2]) {
+/* [k]: 0 = 0x1156a650, 1 = 0x1018ce70, 2 = 0x1156d710 (its resume points): calls at the entry, records written,
+ * sampled calls not recorded. */
+void live_native_capture_counts(uint64_t calls[NATIVE_N], uint64_t written[NATIVE_N], uint64_t skipped[NATIVE_N]) {
     unsigned k;
-    for (k = 0u; k < 2u; ++k) {
+    for (k = 0u; k < NATIVE_N; ++k) {
         calls[k] = (uint64_t)cap_calls[k];
         written[k] = (uint64_t)cap_written[k];
         skipped[k] = (uint64_t)cap_skipped[k];
@@ -113,7 +146,7 @@ void live_native_capture_counts(uint64_t calls[2], uint64_t written[2], uint64_t
 
 typedef struct cap_case {
     native_case_range rg[512];
-    native_case_ptr ptr[8];
+    native_case_ptr ptr[264]; /* 0x1156d710: six, and one for each grid of the table a texel can reach (255) */
     uint32_t n, np;
     int bad; /* a range unmapped, or too many */
 } cap_case;
@@ -163,8 +196,8 @@ static void cap_merge(cap_case *k) {
 
 /* Whether call number `call` of stand-in idx is in the sample. */
 static int cap_wanted(unsigned idx, uint64_t call) {
-    return cap_file != INVALID_HANDLE_VALUE && (call < CAP_FIRST || call % CAP_EVERY == 0u) &&
-           (uint64_t)cap_written[idx] < CAP_CASES;
+    uint64_t first = idx == 2u ? CAP_TILES_FIRST : CAP_FIRST, every = idx == 2u ? CAP_TILES_EVERY : CAP_EVERY;
+    return cap_file != INVALID_HANDLE_VALUE && (call < first || call % every == 0u) && (uint64_t)cap_written[idx] < CAP_CASES;
 }
 
 static void cap_write(lift_ctx *c, unsigned idx, uint64_t call, cap_case *k) {
@@ -218,10 +251,12 @@ static void cap_write(lift_ctx *c, unsigned idx, uint64_t call, cap_case *k) {
         p += pad;
     }
     AcquireSRWLockExclusive(&cap_lock);
-    ok = cap_bytes + size + data <= CAP_BYTES && (uint64_t)cap_written[idx] < CAP_CASES;
+    ok = cap_bytes + size + data <= CAP_BYTES && (uint64_t)cap_written[idx] < CAP_CASES &&
+         (idx != 2u || cap_fn_bytes[idx] + size + data <= CAP_TILES_BYTES);
     if (ok) {
         ok = WriteFile(cap_file, buf, (DWORD)(size + data), &wrote, NULL) && wrote == size + data;
         cap_bytes += wrote;
+        cap_fn_bytes[idx] += wrote;
     }
     ReleaseSRWLockExclusive(&cap_lock);
     free(buf);
@@ -309,6 +344,89 @@ static void cap_1018ce70(lift_ctx *c) {
     cap_write(c, 1u, call, &k);
 }
 
+/* 0x1156d710 at a resume point (tile_feedback.h): the frame [S, S + 0x2c), the object +0..0x14, the grid table
+ * entries a texel can reach, the cells of each such grid a texel can name (x < min(width, 0x1000), y < min(height,
+ * 0x1000): 12 bits each), the texel rows the loop reads from there on, and the array's data [data, data + 4 *
+ * max(capacity, count)), which a push writes and a grow copies. Pointers: ESP, ESI, the texels (EAX at 0x1156d749 /
+ * 0x1156d87c; EBX and the row's address S+0x14 at 0x1156d7fd / 0x1156d93d), object+0 (the table), object+0x10 (the
+ * data, when recorded) and each grid's +0 (its cells). A grid whose cells cannot be one range is not recorded. */
+static void cap_1156d710(lift_ctx *c) {
+    uint64_t call = (uint64_t)_InterlockedIncrement64(&cap_calls[2]) - 1u;
+    uint32_t S = c->r[LM_ESP], esi = c->r[LM_ESI], at = (uint32_t)native_tiles_entry(c->eip), swap = at >= 2u;
+    uint32_t grids, count, cap, size, data, reach, i, width, rows, pitch;
+    cap_case k;
+    if (!cap_wanted(2u, call)) {
+        return;
+    }
+    memset(&k, 0, sizeof k);
+    cap_range(&k, c->pt, S, 0x2cu, 0u);
+    cap_range(&k, c->pt, esi, 0x14u, 0u);
+    if (k.bad) {
+        cap_write(c, 2u, call, &k);
+        return;
+    }
+    cap_ptr(&k, NATIVE_PTR_REG, LM_ESP);
+    cap_ptr(&k, NATIVE_PTR_REG, LM_ESI);
+    grids = native_rd32(esi);
+    count = native_rd32(esi + 4u);
+    cap = native_rd32(esi + 8u);
+    size = native_rd32(esi + 0xcu);
+    data = native_rd32(esi + 0x10u);
+    reach = count < 255u ? count : 255u;
+    if (reach != 0u) {
+        cap_range(&k, c->pt, grids, 16ull * reach, 0u);
+        cap_ptr(&k, NATIVE_PTR_MEM, esi);
+    }
+    for (i = 0u; i < reach && !k.bad; ++i) {
+        uint32_t e = grids + 16u * i, cells = native_rd32(e), w = native_rd32(e + 4u), h = native_rd32(e + 8u);
+        uint64_t wx = w < 0x1000u ? w : 0x1000u, hy = h < 0x1000u ? h : 0x1000u, last;
+        if (wx == 0u || hy == 0u) {
+            continue;
+        }
+        last = (uint64_t)w * (hy - 1u) + (wx - 1u); /* the largest index imul/add can give */
+        if (last >= 0x80000000ull) {                /* lea edx, [eax+edi*2] would wrap */
+            k.bad = 1;
+            break;
+        }
+        cap_range(&k, c->pt, cells, 2u * (last + 1u), 0u);
+        cap_ptr(&k, NATIVE_PTR_MEM, e);
+        if (k.n > sizeof k.rg / sizeof k.rg[0] - 8u) {
+            cap_merge(&k);
+        }
+    }
+    width = native_rd32(S + (swap ? 0x18u : 0x10u));
+    if ((at & 1u) == 0u) {
+        uint32_t eax = c->r[LM_EAX];
+        rows = native_rd32(S + 0x28u);
+        pitch = native_rd32(S + 0x1cu) << 2;
+        if (eax != 0u && rows != 0u && rows <= NATIVE_TILES_ROWS_MAX && width != 0u) {
+            cap_range(&k, c->pt, eax, (uint64_t)(rows - 1u) * pitch + 4ull * width, 0u);
+            cap_ptr(&k, NATIVE_PTR_REG, LM_EAX);
+        }
+    } else {
+        uint32_t rowptr = native_rd32(S + 0x14u), ebp = c->r[LM_EBP], ebx = c->r[LM_EBX];
+        rows = native_rd32(S + (swap ? 0x10u : 0x18u));
+        pitch = native_rd32(S + 0x1cu);
+        if (ebp - 1u <= NATIVE_TILES_ROWS_MAX && rows - 1u <= NATIVE_TILES_ROWS_MAX) {
+            cap_range(&k, c->pt, ebx, 4ull * (ebp - 1u), 0u);
+            if (width != 0u && rows > 1u) {
+                if ((uint64_t)rowptr + pitch >= 0x100000000ull) {
+                    k.bad = 1;
+                } else {
+                    cap_range(&k, c->pt, rowptr + pitch, (uint64_t)(rows - 2u) * pitch + 4ull * width, 0u);
+                }
+            }
+            cap_ptr(&k, NATIVE_PTR_REG, LM_EBX);
+            cap_ptr(&k, NATIVE_PTR_MEM, S + 0x14u);
+        }
+    }
+    if (data != 0u && (cap > size ? cap : size) != 0u) {
+        cap_range(&k, c->pt, data, 4ull * (cap > size ? cap : size), 0u);
+        cap_ptr(&k, NATIVE_PTR_MEM, esi + 0x10u);
+    }
+    cap_write(c, 2u, call, &k);
+}
+
 /* ---- x87 -------------------------------------------------------------------------------------------------
  * The host x87 unit holds the guest's x87 state (as for the lifted code's own x87 thunks). */
 LIFT_THUNK(native_x87_fld_m32) = {0xd9, 0x01, 0xc3};   /* fld dword [rcx] */
@@ -346,7 +464,7 @@ void live_native_1156a650(lift_ctx *c) {
     if (cap_file != INVALID_HANDLE_VALUE && c->eip == 0x1156a650u) {
         cap_1156a650(c);
     }
-    if (c->eip != 0x1156a650u || !native_on()) {
+    if (c->eip != 0x1156a650u || !native_on_k(0u)) {
         atomic_1156a650(c);
     }
     if (!native_mapped(c->pt, esp0 - 0xa8u, 0xb0u)) {
@@ -380,7 +498,7 @@ void live_native_1018ce70(lift_ctx *c) {
     if (cap_file != INVALID_HANDLE_VALUE && c->eip == 0x1018ce70u) {
         cap_1018ce70(c);
     }
-    if (c->eip != 0x1018ce70u || !native_on()) {
+    if (c->eip != 0x1018ce70u || !native_on_k(1u)) {
         atomic_1018ce70(c); /* also every return into the function from the allocator or free */
     }
     if (!native_fp_default() || !native_cells(c->pt, c->r[LM_ECX], esp0, &o)) {
@@ -401,4 +519,56 @@ void live_native_1018ce70(lift_ctx *c) {
     c->r[LM_ESP] = esp0 + 0x10u; /* 1018d198 ret 0xc */
     c->eip = ret;
     lift_leave(c);
+}
+
+/* ---- 0x1156d710: the read-back texels' grid counts (tile_feedback.h) ------------------------------------
+ * The stand-in runs only at the function's four resume points; everywhere else, the entry included (it maps the
+ * texture through 0x1156df00), it hands over to the lifted function at the same address. From a resume point it
+ * runs the loop and hands over at DONE, PUSH or COUNT with the state the original has there. What the runs did,
+ * for live.exe's report: [0] ended at DONE, [1] at PUSH with the array full (0x100eaf40 grows it), [2] at PUSH for
+ * a slot the checks refused, [3] at COUNT; [4] texels read, [5] pushes made here. */
+static volatile __int64 tiles_stats[6];
+
+void live_native_tiles_stats(uint64_t out[6]) {
+    unsigned k;
+    for (k = 0u; k < 6u; ++k) {
+        out[k] = (uint64_t)tiles_stats[k];
+    }
+}
+
+void live_native_1156d710(lift_ctx *c) {
+    native_tiles_out o;
+    uint32_t i;
+    int at = native_tiles_entry(c->eip);
+    if (at >= 0 && cap_file != INVALID_HANDLE_VALUE) {
+        cap_1156d710(c);
+    }
+    if (at < 0 || !native_on_k(2u)) {
+        atomic_1156d710(c);
+    }
+    if (!native_tiles_run(c->pt, c->eip, c->r, &o)) {
+        native_count(5u);
+        atomic_1156d710(c);
+    }
+    native_count(4u);
+    if (o.eip == NATIVE_TILES_DONE_A || o.eip == NATIVE_TILES_DONE_B) {
+        i = 0u;
+    } else if (o.eip == NATIVE_TILES_PUSH_A || o.eip == NATIVE_TILES_PUSH_B) {
+        i = native_rd32(c->r[LM_ESI] + 0xcu) >= native_rd32(c->r[LM_ESI] + 8u) ? 1u : 2u;
+    } else {
+        i = 3u;
+    }
+    _InterlockedIncrement64(&tiles_stats[i]);
+    _InterlockedExchangeAdd64(&tiles_stats[4], (__int64)o.texels);
+    _InterlockedExchangeAdd64(&tiles_stats[5], (__int64)o.pushes);
+    for (i = 0u; i < 8u; ++i) {
+        c->r[i] = o.r[i]; /* ESP and ESI are unchanged */
+    }
+    if (o.fl_add) {
+        (void)lift_add32(c, o.fl_a, o.fl_b); /* 0x1156d7d3 add edi, edx */
+    } else {
+        (void)lift_sub32(c, o.fl_a, o.fl_b); /* 0x1156d816 sub edx, 1 / 0x1156d7e7 cmp eax, 1 */
+    }
+    c->eip = o.eip;
+    atomic_1156d710(c);
 }

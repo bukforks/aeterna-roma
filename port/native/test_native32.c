@@ -34,6 +34,7 @@
 #include "dxt1_strip.h"
 #include "grid_cells.h"
 #include "native_cases.h"
+#include "tile_feedback.h"
 
 /* grid_cells.h declares this and leaves the x87 instructions to the includer (live_native.c: byte thunks). */
 static int32_t native_x87_round2(const uint32_t *v, const uint32_t *m) {
@@ -1828,6 +1829,376 @@ static void rec_cells(const native_case_head *h, const char *head, rec_stats *st
     }
 }
 
+/* ==== 0x1156d710: the read-back texels' grid counts (tile_feedback.h) ====================================
+ * The core runs from one of the function's four resume points to where it hands back (DONE, PUSH or COUNT); the
+ * original bytes then run on from there to the call that follows DONE, `call [eax+0x9c]` through the object at
+ * 0x120f5ccc, whose method +0x9c this harness makes seg_stop: native, then original, as live.exe runs the stand-in
+ * and then the lifted function. That is compared with the original bytes run from the resume point to the same
+ * call: every byte of the case's blocks except the stack below the final ESP (S - 4), the harness heap the
+ * allocator stub hands out and the allocator and free calls, EAX..EDI, ESP, CF PF AF ZF SF OF, XMM0-7, MXCSR and the
+ * x87 state. 0x100eaf40 (the array's push) runs from its original bytes; its grow calls the stubs. A resume point
+ * the core declines must leave memory as it was. [S+0x20], the function's return address, is made seg_stop's
+ * address, so that the path for no mapped texture (0x1156d74f: the epilogue and `ret 8`) ends there too. */
+#define TILES_LO 0x1156d710u
+#define TILES_HI 0x1156d9b2u /* one past `ret 8` at 0x1156d9af */
+#define PUSH_LO 0x100eaf40u
+#define PUSH_HI 0x100eb017u /* one past `ret 4` at 0x100eb014 */
+#define DEVICE_PAGE 0x120f5000u
+#define DEVICE_OBJ 0x120f5d00u /* [0x120f5ccc] = DEVICE_OBJ, [DEVICE_OBJ] = DEVICE_VT, [DEVICE_VT + 0x9c] = seg_stop */
+#define DEVICE_VT 0x120f5d10u
+
+static uint32_t g_in_fl;
+
+/* Runs the guest from g_target with ESP = g_esp0, registers g_in (ESP aside), EFLAGS g_in_fl and the FP state
+ * fp_setup loads, without a call: the run ends when the guest reaches seg_stop. */
+static __declspec(naked) void jump_guest(void) {
+    __asm {
+        pushad
+        pushfd
+        cld
+        call fp_setup
+        mov g_host_esp, esp
+        push g_in_fl
+        popfd
+        mov esp, g_esp0
+        mov eax, dword ptr [g_in]
+        mov ecx, dword ptr [g_in+4]
+        mov edx, dword ptr [g_in+8]
+        mov ebx, dword ptr [g_in+12]
+        mov ebp, dword ptr [g_in+20]
+        mov esi, dword ptr [g_in+24]
+        mov edi, dword ptr [g_in+28]
+        jmp dword ptr [g_target]
+    }
+}
+
+/* The guest's call [eax+0x9c] (or its ret 8) lands here: the registers and EFLAGS as the guest has them. */
+static __declspec(naked) void seg_stop(void) {
+    __asm {
+        mov dword ptr [g_out+16], esp
+        mov dword ptr [g_out], eax
+        mov dword ptr [g_out+4], ecx
+        mov dword ptr [g_out+8], edx
+        mov dword ptr [g_out+12], ebx
+        mov dword ptr [g_out+20], ebp
+        mov dword ptr [g_out+24], esi
+        mov dword ptr [g_out+28], edi
+        pushfd
+        pop dword ptr [g_out_fl]
+        mov esp, g_host_esp
+        call fp_capture
+        popfd
+        popad
+        ret
+    }
+}
+
+static __declspec(noinline) int run_seg(uint32_t eip, const uint32_t r[8], uint32_t fl) {
+    int ok = 1;
+    memcpy(g_in, r, sizeof g_in);
+    g_esp0 = r[4];
+    g_target = eip;
+    g_in_fl = 0x202u | (fl & FLAGS_MASK);
+    __try {
+        jump_guest();
+    } __except (orig_filter(GetExceptionInformation())) {
+        ok = 0;
+    }
+    if (!ok) {
+        fp_reset();
+    }
+    return ok;
+}
+
+static __declspec(noinline) int run_native_tiles(uint32_t eip, const uint32_t r[8], native_tiles_out *o) {
+    int st = 1;
+    __try {
+        if (!native_tiles_run(NULL, eip, r, o)) {
+            st = 0;
+        }
+    } __except (orig_filter(GetExceptionInformation())) {
+        st = -1;
+    }
+    return st;
+}
+
+typedef struct tiles_stats {
+    int cases, mismatches, compared, raised, handed_back, at[4], stop[3], own, moved, unmapped, image_differs, grows, kinds[24];
+    unsigned long long texels, pushes;
+} tiles_stats;
+
+static uint8_t g_heap_res[0x10000];
+static uint32_t g_heap_res_used, g_res_alloc_n, g_res_free_n, g_res_alloc_size[4], g_res_free_ptr[4];
+
+/* The case: memory in g_runs (snapshot taken), registers r at the resume point `entry` (ESP = S), flags fl. */
+static void tiles_compare(uint32_t entry, const uint32_t r[8], uint32_t fl, const char *head, tiles_stats *st) {
+    native_tiles_out o;
+    cpu_state so, sn;
+    DWORD oc = 0u;
+    uint32_t S = r[4], ofl, i, oe = 0u, oa = 0u;
+    int nat, ok, ok2, bad = 0, k = native_tiles_entry(entry);
+    ++st->at[k < 0 ? 0 : k];
+    heap_reset();
+    nat = run_native_tiles(entry, r, &o);
+    if (nat < 0) {
+        rep("  the core raised 0x%08lx at eip 0x%08x (address 0x%08x)\n", (unsigned long)g_exc_code, g_exc_eip, g_exc_addr);
+        bad = 1;
+    } else if (nat == 0) {
+        ++st->handed_back;
+        bad |= rec_cmp("declined, but the core wrote memory", 0, 0u, 0u, 0);
+    } else {
+        runs_copy(2);
+        heap_reset();
+        ok = run_seg(entry, r, fl);
+        save_state(&so);
+        oc = g_exc_code;
+        oe = g_exc_eip;
+        oa = g_exc_addr;
+        runs_copy(1);
+        g_heap_res_used = g_heap_used < sizeof g_heap_res ? g_heap_used : (uint32_t)sizeof g_heap_res;
+        memcpy(g_heap_res, g_heap, g_heap_res_used);
+        g_res_alloc_n = g_alloc_n;
+        g_res_free_n = g_free_n;
+        memcpy(g_res_alloc_size, g_alloc_size, sizeof g_alloc_size);
+        memcpy(g_res_free_ptr, g_free_ptr, sizeof g_free_ptr);
+        st->grows += g_alloc_n != 0u;
+        runs_copy(2);
+        heap_reset();
+        (void)run_native_tiles(entry, r, &o);
+        ofl = o.fl_add ? add_flags(o.fl_a, o.fl_b) : sub_flags(o.fl_a, o.fl_b);
+        ok2 = run_seg(o.eip, o.r, ofl);
+        save_state(&sn);
+        if (!ok && !ok2 && oc == g_exc_code && oe == g_exc_eip && oa == g_exc_addr) {
+            /* the case's input makes the original fault: the composition must fault at the same instruction and
+             * address, with memory as the original left it (registers at the fault are not compared) */
+            ++st->raised;
+            bad |= rec_cmp("memory at the fault", 1, S - REC_MARGIN, S - 4u, 0);
+            bad |= cmp_u32("allocator calls", g_res_alloc_n, g_alloc_n);
+            bad |= cmp_u32("free calls", g_res_free_n, g_free_n);
+        } else if (!ok) {
+            rep("  the original raised 0x%08lx at eip 0x%08x (address 0x%08x)\n", (unsigned long)oc, oe, oa);
+            if (!ok2) {
+                rep("  the composition raised 0x%08lx at eip 0x%08x (address 0x%08x)\n", (unsigned long)g_exc_code,
+                    g_exc_eip, g_exc_addr);
+            }
+            bad = 1;
+        } else if (!ok2) {
+            rep("  the original, run on from the core's 0x%08x, raised 0x%08lx at eip 0x%08x (address 0x%08x)\n", o.eip,
+                (unsigned long)g_exc_code, g_exc_eip, g_exc_addr);
+            bad = 1;
+        } else {
+            ++st->compared;
+            ++st->stop[o.eip == NATIVE_TILES_DONE_A || o.eip == NATIVE_TILES_DONE_B ? 0 :
+                       o.eip == NATIVE_TILES_PUSH_A || o.eip == NATIVE_TILES_PUSH_B ? 1 : 2];
+            st->texels += o.texels;
+            st->pushes += o.pushes;
+            bad |= rec_cmp("memory", 1, S - REC_MARGIN, S - 4u, 0);
+            for (i = 0u; i < 8u; ++i) {
+                static const char *const names[8] = {"EAX", "ECX", "EDX", "EBX", "ESP", "EBP", "ESI", "EDI"};
+                bad |= cmp_u32(names[i], so.r[i], sn.r[i]);
+            }
+            bad |= cmp_u32("EFLAGS & 0x8d5", so.fl & FLAGS_MASK, sn.fl & FLAGS_MASK);
+            for (i = 0u; i < 8u; ++i) {
+                bad |= cmp_xmm((int)i, so.xmm[i], sn.xmm[i]);
+            }
+            bad |= cmp_fp(&so, &sn);
+            bad |= cmp_u32("allocator calls", g_res_alloc_n, g_alloc_n);
+            bad |= cmp_u32("free calls", g_res_free_n, g_free_n);
+            for (i = 0u; i < 4u && i < g_alloc_n; ++i) {
+                bad |= cmp_u32("allocator size", g_res_alloc_size[i], g_alloc_size[i]);
+            }
+            for (i = 0u; i < 4u && i < g_free_n; ++i) {
+                bad |= cmp_u32("freed pointer", g_res_free_ptr[i], g_free_ptr[i]);
+            }
+            bad |= cmp_u32("heap bytes handed out", g_heap_res_used,
+                           g_heap_used < sizeof g_heap_res ? g_heap_used : (uint32_t)sizeof g_heap_res);
+            if (g_heap_res_used == (g_heap_used < sizeof g_heap_res ? g_heap_used : (uint32_t)sizeof g_heap_res)) {
+                bad |= cmp_bytes("heap", (uint32_t)(uintptr_t)g_heap, g_heap_res, g_heap, g_heap_res_used);
+            }
+        }
+    }
+    if (bad) {
+        ++st->mismatches;
+        rep("  core: %s at 0x%08x, %u texels, %u pushes; registers in", nat > 0 ? "handed back" : "declined", o.eip,
+            nat > 0 ? o.texels : 0u, nat > 0 ? o.pushes : 0u);
+        for (i = 0u; i < 8u; ++i) rep(" %08x", r[i]);
+        rep("\n");
+        rep_print(head);
+    } else {
+        rep_clear();
+    }
+}
+
+/* ---- randomised cases: the frame in this thread's stack (as for the other functions' cases, so that a fault of
+ * the guest unwinds), the case's buffers in one 128 KiB block; both are compared. Aliases only put cells or slots
+ * over kept fields whose change the walk survives (the saved registers, the scratch dword, the object's count,
+ * capacity, size and data's low half, the low halves of the table's fields and its padding, the texels). */
+#define TREG_SIZE 0x20000u
+#define TSTK_BELOW (REC_MARGIN + 0x200u)
+#define TSTK_ABOVE 0x40u
+static uint32_t g_treg, g_thp;
+static rec_run g_trun[2];
+
+static uint32_t t_take(uint32_t n, uint32_t align) {
+    uint32_t a = (g_thp + 4u * rn(4) + align - 1u) & ~(align - 1u);
+    if ((uint64_t)a + n > (uint64_t)g_treg + TREG_SIZE - 64u) {
+        fatal("0x1156d710 case block full (%u bytes more)", n);
+    }
+    g_thp = a + n;
+    return a;
+}
+
+static uint16_t t_count(void) {
+    static const uint16_t k[] = {0u, 0u, 0u, 0u, 0u, 1u, 2u, 3u, 0xfffdu, 0xfffeu, 0xffffu, 0x7fffu};
+    return rn(4) == 0u ? (uint16_t)rnd() : k[rn(sizeof k / sizeof k[0])];
+}
+
+/* A texel naming cell (x, y) of grid b3 - 1 in byte order A (swap 0) or B. */
+static uint32_t t_texel(uint32_t b3, uint32_t x, uint32_t y, int swap) {
+    uint32_t lo = x & 0xffu, mid = (y & 0xffu), hi = ((x >> 8) & 0xfu) | ((y >> 8) & 0xfu) << 4;
+    return swap ? (hi | mid << 8 | lo << 16 | b3 << 24) : (lo | mid << 8 | hi << 16 | b3 << 24);
+}
+
+static void tiles_case(int it, tiles_stats *st) {
+    uint32_t at = rn(4), swap = at >= 2u, kind = rn(24), S, obj, grids, count, reach, i, tex, width, rows, pitchd;
+    uint32_t cap, size, data, gw[256], gh[256], gc[256], r[8], fl, rows_at = swap ? 0x10u : 0x18u, width_at = swap ? 0x18u : 0x10u;
+    char head[256];
+    ++st->cases;
+    ++st->kinds[kind];
+    for (i = 0u; i < TREG_SIZE; i += 4u) native_wr32(g_treg + i, rnd());
+    for (i = g_trun[1].lo; i < g_trun[1].hi; i += 4u) native_wr32(i, rnd());
+    S = g_stack_top - 4u * rn(64);
+    g_thp = g_treg + 0x40u;
+    width = rn(8) == 0u ? 0u : 1u + rn(20);
+    if ((at & 1u) != 0u && width == 0u) width = 1u + rn(4);
+    rows = 1u + rn(6);
+    pitchd = width + rn(3);
+    if (kind == 14u && width > 1u) pitchd = rn(width); /* rows that overlap */
+    count = rn(10) == 0u ? 255u + rn(40) : rn(7);
+    reach = count < 255u ? count : 255u;
+    grids = t_take(16u * reach + 4u, 4u);
+    for (i = 0u; i < reach; ++i) {
+        uint32_t e = grids + 16u * i, n, j;
+        if (i >= 8u) { /* many grids: the texels name only the first 8, the others hold no cells */
+            gw[i] = gh[i] = gc[i] = 0u;
+            native_wr32(e, rnd());
+            native_wr32(e + 4u, rn(2) ? 0u : rnd());
+            native_wr32(e + 8u, 0u);
+            continue;
+        }
+        gw[i] = rn(6) == 0u ? 0u : 1u + rn(10);
+        gh[i] = rn(6) == 0u ? 0u : 1u + rn(10);
+        if (i == 0u && rn(20) == 0u) { /* x reaches 0xfff */
+            gw[i] = 0xffeu + rn(4);
+            gh[i] = 1u + rn(2);
+        }
+        n = gw[i] * gh[i];
+        gc[i] = t_take(2u * n + 2u, rn(4) == 0u ? 1u : 2u);
+        for (j = 0u; j < n; ++j) native_wr16(gc[i] + 2u * j, t_count());
+        native_wr32(e, gc[i]);
+        native_wr32(e + 4u, gw[i]);
+        native_wr32(e + 8u, gh[i]);
+    }
+    tex = t_take(4u * (pitchd * (rows - 1u) + width) + 16u, 4u);
+    for (i = 0u; i < rows; ++i) {
+        uint32_t c;
+        for (c = 0u; c < width; ++c) {
+            uint32_t a = tex + 4u * (i * pitchd + c), b3, x, y, q = rn(10);
+            b3 = q < 3u ? 0u : q < 9u && reach != 0u ? 1u + rn(reach < 8u ? reach : 8u) : rn(256);
+            if (b3 != 0u && b3 - 1u < reach && gw[b3 - 1u] != 0u && gh[b3 - 1u] != 0u && rn(5) != 0u) {
+                x = rn(gw[b3 - 1u] < 0x1000u ? gw[b3 - 1u] : 0x1000u);
+                y = rn(gh[b3 - 1u]);
+                if (rn(10) == 0u) x = gw[b3 - 1u] + rn(3);
+                if (rn(10) == 0u) y = gh[b3 - 1u] + rn(3);
+            } else {
+                x = rn(0x1000u);
+                y = rn(0x1000u);
+            }
+            native_wr32(a, t_texel(b3, x & 0xfffu, y & 0xfffu, (int)swap));
+        }
+    }
+    cap = rn(5) == 0u ? 0u : rn(8);
+    size = cap != 0u ? rn(cap + 1u) : 0u;
+    if (rn(16) == 0u) size = cap + rn(3);
+    data = cap != 0u || size != 0u ? t_take(4u * (cap > size ? cap : size) + 8u, 4u) : (rn(2) ? 0u : t_take(8u, 4u));
+    obj = t_take(0x14u, 4u);
+    if (reach != 0u && gw[0] != 0u && gh[0] != 0u && gw[0] < 0x1000u) {
+        uint32_t len = 2u * gw[0] * gh[0], to = 0u;
+        static const uint32_t at_s[5] = {0u, 4u, 8u, 0xcu, 0x28u}, at_o[3] = {8u, 0xcu, 0x10u}, at_t[5] = {0u, 4u, 8u, 0xcu, 0xeu};
+        if (kind == 1u) to = tex + 2u * rn(2u * width * rows + 1u);   /* cells over the texels: COUNT */
+        if (kind == 2u) to = obj + at_o[rn(3)];                       /* over the object */
+        if (kind == 3u) to = S + at_s[rn(5)];                         /* over the frame */
+        if (kind == 4u) to = grids + 16u * rn(reach) + at_t[rn(5)];   /* over the grid table */
+        if (kind == 6u && data != 0u) { to = 0u; data = gc[0] + 2u * rn(gw[0] * gh[0]); } /* slots over cells */
+        if (kind == 7u && reach > 1u && gw[1] * gh[1] <= gw[0] * gh[0]) native_wr32(grids + 16u, gc[0]); /* shared cells */
+        (void)len;
+        if (to != 0u) { /* one cell, put over what it is put over */
+            native_wr32(grids, to);
+            native_wr32(grids + 4u, 1u);
+            native_wr32(grids + 8u, 1u);
+            gw[0] = gh[0] = 1u;
+        }
+    }
+    if (kind == 5u) { /* the one free slot lies over what the loop keeps (PUSH), in places whose change the walk survives */
+        static const uint32_t at_s[5] = {0u, 4u, 8u, 0xcu, 0x28u};
+        uint32_t q = rn(3), to = q == 0u ? tex + 4u * rn(width * rows + 1u) : q == 1u ? S + at_s[rn(5)] : obj + 0x10u;
+        size = rn(4);
+        cap = size + 1u;
+        data = to - 4u * size;
+    }
+    if (kind == 9u && reach != 0u) obj = grids + 4u * rn(4u * reach - 4u);       /* object over the table: declined */
+    if (kind == 10u) tex = S + 4u * rn(10);                                       /* texels over the frame: declined */
+    if (kind == 11u) { cap = 0u; size = 0u; data = 0u; }                          /* the first push allocates */
+    native_wr32(obj, grids);
+    native_wr32(obj + 4u, count);
+    native_wr32(obj + 8u, cap);
+    native_wr32(obj + 0xcu, size);
+    native_wr32(obj + 0x10u, data);
+    for (i = 0u; i < 8u; ++i) r[i] = rnd();
+    r[4] = S;
+    r[6] = obj;
+    native_wr32(S + 0x20u, (uint32_t)(uintptr_t)&seg_stop);
+    native_wr32(S + width_at, width);
+    if ((at & 1u) == 0u) {
+        r[0] = kind == 12u ? 0u : tex;
+        native_wr32(S + 0x28u, kind == 13u ? 0u : rows);
+        native_wr32(S + 0x1cu, pitchd);
+    } else {
+        uint32_t r0 = rn(rows), c = 1u + rn(width);
+        r[3] = tex + 4u * (r0 * pitchd + c);
+        r[5] = width - c + 1u;
+        native_wr32(S + 0x14u, tex + 4u * r0 * pitchd);
+        native_wr32(S + rows_at, rows - r0);
+        native_wr32(S + 0x1cu, 4u * pitchd);
+        if (kind == 15u) r[5] = 0u; /* 4 billion texels: declined */
+    }
+    fl = rnd() & FLAGS_MASK;
+    fp_case_setup(0x027fu, rn(4));
+    g_fx_mode = 0u;
+    g_nruns = 2u;
+    g_runs = g_trun;
+    runs_copy(0);
+    sprintf(head, "0x1156d710 case %d: at 0x%08x, kind %u, %u x %u texels (pitch %u dwords), %u grids, capacity %u, count %u",
+            it, at == 0u ? NATIVE_TILES_MAPPED_A : at == 1u ? NATIVE_TILES_PUSHED_A : at == 2u ? NATIVE_TILES_MAPPED_B
+            : NATIVE_TILES_PUSHED_B, kind, width, rows, pitchd, count, cap, size);
+    tiles_compare(at == 0u ? NATIVE_TILES_MAPPED_A : at == 1u ? NATIVE_TILES_PUSHED_A : at == 2u ? NATIVE_TILES_MAPPED_B
+                  : NATIVE_TILES_PUSHED_B, r, fl, head, st);
+    g_runs = NULL;
+    g_nruns = 0u;
+}
+
+/* A recorded call at a resume point: run_cases has mapped its blocks, written its bytes and moved its pointers. */
+static void rec_tiles(const native_case_head *h, const char *head, tiles_stats *st) {
+    uint32_t r[8], i, fl = 0u;
+    static const uint32_t bits[6] = {0x1u, 0x4u, 0x10u, 0x40u, 0x80u, 0x800u}; /* CF PF AF ZF SF OF */
+    for (i = 0u; i < 8u; ++i) r[i] = g_in[i];
+    r[4] = g_esp0;
+    for (i = 0u; i < 6u; ++i) fl |= h->flags[i] ? bits[i] : 0u;
+    native_wr32(g_esp0 + 0x20u, (uint32_t)(uintptr_t)&seg_stop); /* the return address */
+    runs_copy(0);
+    tiles_compare(h->entry, r, fl, head, st);
+}
+
 /* Delta 0 when every block is free here, else the first base address (from 0x80000000 up, then from 0x01000000)
  * that takes the lowest block of the case and leaves every block free. Returns 0 and sets *found when one fits. */
 static uint32_t pick_delta(const native_case_head *h, const native_case_range *const *rg, int *found) {
@@ -1851,6 +2222,7 @@ static uint32_t pick_delta(const native_case_head *h, const native_case_range *c
 static int run_cases(const char *path) {
     native_cases_file fh;
     rec_stats st[2];
+    tiles_stats tst;
     FILE *f = fopen(path, "rb");
     uint8_t *buf = NULL;
     size_t cap = 0u;
@@ -1861,6 +2233,7 @@ static int run_cases(const char *path) {
         fatal("%s: not a native cases file of version %u", path, NATIVE_CASES_VERSION);
     }
     memset(st, 0, sizeof st);
+    memset(&tst, 0, sizeof tst);
     for (n = 0u;; ++n) {
         native_case_head h;
         const native_case_ptr *ptr;
@@ -1869,7 +2242,8 @@ static int run_cases(const char *path) {
         const uint8_t *q, *end;
         uint32_t i, delta;
         int found, image_ok = 1;
-        rec_stats *s;
+        rec_stats *s, tiles_dummy;
+        int tiles;
         char head[256];
         if (fread(&h, sizeof h, 1u, f) != 1u) break;
         if (h.magic != NATIVE_CASE_MAGIC || h.size < sizeof h) fatal("%s: record %u: bad header", path, n);
@@ -1883,12 +2257,15 @@ static int run_cases(const char *path) {
             ++partial; /* the run ended in the middle of the record */
             break;
         }
-        if (h.entry != DXT_ENTRY && h.entry != CELLS_ENTRY) {
+        tiles = native_tiles_entry(h.entry) >= 0;
+        if (h.entry != DXT_ENTRY && h.entry != CELLS_ENTRY && !tiles) {
             ++other;
             continue;
         }
-        s = &st[h.entry == CELLS_ENTRY];
+        memset(&tiles_dummy, 0, sizeof tiles_dummy);
+        s = tiles ? &tiles_dummy : &st[h.entry == CELLS_ENTRY];
         ++s->cases;
+        tst.cases += tiles;
         ptr = (const native_case_ptr *)(buf + sizeof h);
         rg = malloc((h.n_ranges + 1u) * sizeof *rg);
         bytes = malloc((h.n_ranges + 1u) * sizeof *bytes);
@@ -1905,6 +2282,7 @@ static int run_cases(const char *path) {
         delta = pick_delta(&h, rg, &found);
         if (!found || !map_blocks()) {
             ++s->unmapped;
+            tst.unmapped += tiles;
             printf("NOT MAPPED %08x call %u: no offset gives its %u ranges free blocks in this process\n", h.entry, h.call,
                    h.n_ranges);
             free(rg);
@@ -1912,6 +2290,9 @@ static int run_cases(const char *path) {
             continue;
         }
         if (delta == 0u) ++s->own; else ++s->moved;
+        if (tiles) {
+            if (delta == 0u) ++tst.own; else ++tst.moved;
+        }
         for (i = 0u; i < g_nruns; ++i) { /* a pattern around the ranges */
             uint32_t a;
             for (a = g_runs[i].lo; a < g_runs[i].hi; a += 4u) native_wr32(a, rnd());
@@ -1952,8 +2333,12 @@ static int run_cases(const char *path) {
         if (!image_ok) {
             ++s->image_differs;
             ++s->mismatches;
+            tst.image_differs += tiles;
+            tst.mismatches += tiles;
             rep("  its recorded bytes of the image are not this image's\n");
             rep_print(head);
+        } else if (tiles) {
+            rec_tiles(&h, head, &tst);
         } else if (h.entry == DXT_ENTRY) {
             rec_dxt(&h, head, s);
         } else {
@@ -1977,18 +2362,30 @@ static int run_cases(const char *path) {
                s->cases, s->mismatches, s->compared, s->handed_back, s->own, s->moved, s->unmapped, s->image_differs,
                s->with_blocks, s->blocks, s->grows, s->appends);
     }
+    printf("recorded 0x1156d710: %d cases, %d mismatches, %d compared, %d faulted alike, %d handed back to the lifted body, %d at their own "
+           "addresses, %d moved, %d not mapped\n", tst.cases, tst.mismatches, tst.compared, tst.raised, tst.handed_back, tst.own, tst.moved,
+           tst.unmapped);
+    printf("RESULT original recorded 1156d710 cases=%d mismatches=%d compared=%d raised=%d handed_back=%d own=%d moved=%d unmapped=%d "
+           "image_differs=%d at_mapped_a=%d at_pushed_a=%d at_mapped_b=%d at_pushed_b=%d done=%d push=%d count=%d grows=%d "
+           "texels=%llu pushes=%llu\n", tst.cases, tst.mismatches, tst.compared, tst.raised, tst.handed_back, tst.own, tst.moved, tst.unmapped,
+           tst.image_differs, tst.at[0], tst.at[1], tst.at[2], tst.at[3], tst.stop[0], tst.stop[1], tst.stop[2], tst.grows,
+           tst.texels, tst.pushes);
     printf("recorded file %s: %u records read, %u of other functions, %u cut short at the end\n", path, n, other, partial);
-    return st[0].mismatches == 0 && st[1].mismatches == 0 && st[0].unmapped == 0 && st[1].unmapped == 0 ? 0 : 1;
+    return st[0].mismatches == 0 && st[1].mismatches == 0 && st[0].unmapped == 0 && st[1].unmapped == 0 &&
+           tst.mismatches == 0 && tst.unmapped == 0 ? 0 : 1;
 }
 
 /* ==== main ============================================================================================= */
 int main(int argc, char **argv) {
     static const uint8_t dxt_head[6] = {0x81u, 0xecu, 0x98u, 0x00u, 0x00u, 0x00u}; /* sub esp, 0x98 */
     static const uint8_t cells_head[6] = {0x55u, 0x8bu, 0xecu, 0x83u, 0xe4u, 0xf8u}; /* push ebp; mov ebp, esp; and esp, -8 */
-    static const uint8_t ret4[3] = {0xc2u, 0x04u, 0x00u}, retc[3] = {0xc2u, 0x0cu, 0x00u};
+    static const uint8_t ret4[3] = {0xc2u, 0x04u, 0x00u}, retc[3] = {0xc2u, 0x0cu, 0x00u}, ret8[3] = {0xc2u, 0x08u, 0x00u};
+    static const uint8_t tiles_head[8] = {0x83u, 0xecu, 0x10u, 0x53u, 0x8bu, 0x5cu, 0x24u, 0x18u}; /* sub esp, 0x10; push ebx; mov ebx, [esp+0x18] */
+    static const uint8_t push_head[4] = {0x56u, 0x8bu, 0xf1u, 0x57u};                              /* push esi; mov esi, ecx; push edi */
     static const uint8_t table[16] = {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0xf0u, 0x41u};
     dxt_stats ds;
     cells_stats cst;
+    tiles_stats tst;
     FILE *f;
     const char *cov, *cases = NULL;
     int iters = 20000, it;
@@ -2011,19 +2408,31 @@ int main(int argc, char **argv) {
     if (f == NULL) {
         fatal("cannot open %s", argv[1]);
     }
-    map_fixed(DXT_ENTRY, DXT_END, "0x1156a650");
+    map_fixed(DXT_ENTRY, TILES_HI, "0x1156a650 and 0x1156d710");
     map_fixed(CELLS_ENTRY, CELLS_END, "0x1018ce70");
+    map_fixed(PUSH_LO, PUSH_HI, "0x100eaf40");
+    map_fixed(DEVICE_PAGE, DEVICE_PAGE + 0x1000u, "the page of 0x120f5ccc");
     map_fixed(FREE_ENTRY, ALLOC_ENTRY + 6u, "0x100fcc50/0x100fcc80 stubs");
     map_fixed(TABLE_PAGE, TABLE_PAGE + 0x1000u, "image page 0x1173e000");
     read_image(f, DXT_ENTRY, DXT_END - DXT_ENTRY);
     read_image(f, CELLS_ENTRY, CELLS_END - CELLS_ENTRY);
     read_image(f, TABLE_PAGE, 0x1000u);
+    read_image(f, TILES_LO, TILES_HI - TILES_LO);
+    read_image(f, PUSH_LO, PUSH_HI - PUSH_LO);
     fclose(f);
     expect_bytes(DXT_ENTRY, dxt_head, 6u);
     expect_bytes(DXT_END - 3u, ret4, 3u);
     expect_bytes(CELLS_ENTRY, cells_head, 6u);
     expect_bytes(CELLS_END - 3u, retc, 3u);
     expect_bytes(TABLE_ADDR, table, 16u);
+    expect_bytes(TILES_LO, tiles_head, 8u);
+    expect_bytes(TILES_HI - 3u, ret8, 3u);
+    expect_bytes(PUSH_LO, push_head, 4u);
+    expect_bytes(PUSH_HI - 3u, ret4, 3u);
+    memset(NATIVE_GP(DEVICE_PAGE), 0, 0x1000u);
+    native_wr32(NATIVE_TILES_DEVICE, DEVICE_OBJ);
+    native_wr32(DEVICE_OBJ, DEVICE_VT);
+    native_wr32(DEVICE_VT + 0x9cu, (uint32_t)(uintptr_t)&seg_stop);
     put_stub(ALLOC_ENTRY, (uint32_t)(uintptr_t)&h_alloc);
     put_stub(FREE_ENTRY, (uint32_t)(uintptr_t)&h_free);
     FlushInstructionCache(GetCurrentProcess(), NULL, 0u);
@@ -2059,6 +2468,25 @@ int main(int argc, char **argv) {
     for (it = 0; it < iters; ++it) {
         cells_case_run(it, &cst);
     }
+    memset(&tst, 0, sizeof tst);
+    g_treg = (uint32_t)(uintptr_t)VirtualAlloc(NULL, TREG_SIZE + 0x10000u, MEM_RESERVE, PAGE_NOACCESS);
+    if (g_treg == 0u || VirtualAlloc(NATIVE_GP(g_treg), TREG_SIZE, MEM_COMMIT, PAGE_READWRITE) == NULL) {
+        fatal("cannot allocate the 0x1156d710 case block");
+    }
+    g_trun[0].lo = g_treg;
+    g_trun[0].hi = g_treg + TREG_SIZE;
+    g_trun[1].lo = (g_stack_top - 0x100u - TSTK_BELOW) & ~0xfu;
+    g_trun[1].hi = g_stack_top + TSTK_ABOVE;
+    for (it = 0; it < 2; ++it) {
+        g_trun[it].snap = (uint8_t *)malloc(g_trun[it].hi - g_trun[it].lo);
+        g_trun[it].res = (uint8_t *)malloc(g_trun[it].hi - g_trun[it].lo);
+    }
+    if (g_trun[0].snap == NULL || g_trun[0].res == NULL || g_trun[1].snap == NULL || g_trun[1].res == NULL) {
+        fatal("out of memory");
+    }
+    for (it = 0; it < iters; ++it) {
+        tiles_case(it, &tst);
+    }
     printf("0x1156a650: %d cases, %d mismatches, %d compared (%d ran blocks: %llu blocks, %llu all transparent, "
            "%llu opaque pixels given index 3; %d src/dst overlap, %d zero width, %d begin>=end, %d width%%4!=0, "
            "%d begin%%4!=0, %d rows%%4!=0, %d bottom-up pitch, %d pitch<row), %d delegated (%d plan_make=0, "
@@ -2075,6 +2503,11 @@ int main(int argc, char **argv) {
            cst.deleg, cst.d_st7, cst.d_alloc, cst.d_upfront, cst.d_slot, cst.d_fault, cst.partial, cst.alias, cst.alias_deleg,
            cst.x87_full, cst.fcw_n[0], cst.fcw_n[1], cst.fcw_n[2], cst.fcw_n[3], cst.fcw_n[4], cst.stepped,
            cov_count(g_cov_cells, sizeof g_cov_cells), CELLS_NINSN);
+    printf("0x1156d710: %d cases, %d mismatches, %d compared, %d where the original and the composition fault alike (from 0x1156d749/7fd/87c/93d %d/%d/%d/%d; ended at the last "
+           "row %d, at a push %d, at a count %d; %d grew the array; %llu texels, %llu pushes made by the core), "
+           "%d handed to the lifted body (declined at the resume point)\n", tst.cases, tst.mismatches, tst.compared, tst.raised,
+           tst.at[0], tst.at[1], tst.at[2], tst.at[3], tst.stop[0], tst.stop[1], tst.stop[2], tst.grows, tst.texels,
+           tst.pushes, tst.handed_back);
     cov = getenv("TEST_NATIVE32_COVERAGE"); /* optional: the reached instruction addresses, one per line */
     if (cov != NULL && cov[0] != '\0' && (f = fopen(cov, "w")) != NULL) {
         uint32_t a;
@@ -2090,5 +2523,5 @@ int main(int argc, char **argv) {
         }
         fclose(f);
     }
-    return ds.mismatches == 0 && cst.mismatches == 0 ? 0 : 1;
+    return ds.mismatches == 0 && cst.mismatches == 0 && tst.mismatches == 0 ? 0 : 1;
 }

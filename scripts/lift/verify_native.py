@@ -65,17 +65,19 @@ TICKS = 388
 LIMIT = 1500  # seconds a replay run may take (live.exe --max-seconds)
 RUNS = {"off": "native_admit_off", "on": "native_admit_on"}  # battle_ticks.py run labels
 # Each stand-in's core: the header live_native.c includes for it.
-CORES = {0x1156A650: "port/native/dxt1_strip.h", 0x1018CE70: "port/native/grid_cells.h"}
+CORES = {0x1156A650: "port/native/dxt1_strip.h", 0x1018CE70: "port/native/grid_cells.h",
+         0x1156D710: "port/native/tile_feedback.h"}
 COMMON = ("port/native/live_native.c", "port/native/native_guest.h")
 HARNESS = ("port/native/native_cases.h", "port/native/test_native32.c", "port/native/test_native64.c")
 
 RANDOM_LINE = re.compile(r"^\s*0x([0-9a-f]{8}): (\d+) cases, (\d+) mismatches(.*)$", re.M)
 RESULT_LINE = re.compile(r"^RESULT (original|lifted) recorded ([0-9a-f]{8}) (.*)$", re.M)
-NATIVE_LINE = re.compile(r"native stand-ins:\s+(on|off \(--native 0\)): 1156a650 ran (\d+), handed back (\d+); "
-                         r"1018ce70 ran (\d+), handed back (\d+)")
-CAPTURE_LINE = re.compile(r"native capture:\s+1156a650 (\d+) calls, (\d+) recorded, (\d+) not recorded; "
-                          r"1018ce70 (\d+) calls, (\d+) recorded, (\d+) not recorded")
-INDEX = {0x1156A650: 0, 0x1018CE70: 1}  # the stand-ins' order in live.exe's report lines
+# live.exe's report lines: one "<entry> ran N, handed back M" / "<entry> N calls, N recorded, N not recorded" per stand-in
+NATIVE_LINE = re.compile(r"^native stand-ins:\s+(on|off \(--native 0\)): (.*?) \(calls at their entry while on\)$", re.M)
+NATIVE_ITEM = re.compile(r"([0-9a-f]{8}) ran (\d+), handed back (\d+)")
+CAPTURE_LINE = re.compile(r"^native capture:\s+(.*)$", re.M)
+CAPTURE_ITEM = re.compile(r"([0-9a-f]{8}) (\d+) calls, (\d+) recorded, (\d+) not recorded")
+INDEX = {0x1156A650: 0, 0x1018CE70: 1, 0x1156D710: 2}  # the stand-ins' order in live.exe's report lines
 # Counts of a recorded-calls run that depend on where the 32-bit process has free memory (its build and layout),
 # not on the calls: how many went to their own addresses and how many were moved.
 PLACEMENT = ("own", "moved")
@@ -267,13 +269,12 @@ def run_lines(run_dir: Path) -> dict:
     capture = CAPTURE_LINE.findall(text)
     out = {"native": None, "capture": None}
     if native:
-        mode, *n = native[-1]
+        mode, items = native[-1]
         out["native"] = {"mode": "on" if mode == "on" else "off",
-                         **{hexa(e): {"ran": int(n[2 * k]), "handed_back": int(n[2 * k + 1])} for e, k in INDEX.items()}}
+                         **{e: {"ran": int(ran), "handed_back": int(back)} for e, ran, back in NATIVE_ITEM.findall(items)}}
     if capture:
-        n = capture[-1]
-        out["capture"] = {hexa(e): {"calls": int(n[3 * k]), "recorded": int(n[3 * k + 1]), "not_recorded": int(n[3 * k + 2])}
-                          for e, k in INDEX.items()}
+        out["capture"] = {e: {"calls": int(c), "recorded": int(w), "not_recorded": int(n)}
+                          for e, c, w, n in CAPTURE_ITEM.findall(capture[-1])}
     return out
 
 
@@ -364,8 +365,9 @@ def cmd_replay(args) -> int:
         OUT.mkdir(parents=True, exist_ok=True)
         CASES.unlink(missing_ok=True)
         for name, native in (("off", ["--native", "0", "--native-capture", str(CASES)]), ("on", ["--native", "1"])):
+            # --exclusive: a record two runs are compared for keeps the machine to itself (live_lock.py)
             cmd = [py, str(LIFT / "battle_ticks.py"), "run", RUNS[name], "--replay", str(REPLAY), "--ticks", str(TICKS),
-                   "--limit", str(args.limit), "--report", *native, *wait]
+                   "--limit", str(args.limit), "--report", "--exclusive", *native, *wait]
             print("replay: " + " ".join(cmd[1:]), flush=True)
             code = subprocess.run(cmd, cwd=ROOT).returncode
             if code == 3:

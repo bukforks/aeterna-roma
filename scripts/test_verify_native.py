@@ -32,8 +32,12 @@ RESULT original recorded 1156a650 cases=5 mismatches=0 compared=4 handed_back=1 
 RESULT lifted recorded 1018ce70 cases=7 mismatches=0 handed_back=2 unmapped=0 image_differs=0
 """
 REPORT = ("[t] native stand-ins: on\n"
-          "native stand-ins:             on: 1156a650 ran 12, handed back 1; 1018ce70 ran 345, handed back 6 (calls at their entry while on)\n"
-          "native capture:               1156a650 13 calls, 10 recorded, 3 not recorded; 1018ce70 351 calls, 300 recorded, 0 not recorded; X:\\c.bin\n")
+          "native stand-ins:             on: 1156a650 ran 12, handed back 1; 1018ce70 ran 345, handed back 6; "
+          "1156d710 ran 40, handed back 2 (calls at their entry while on)\n"
+          "native 1156d710 runs:         ended 30 at the last row, 9 at a push the array grows for, 0 at a push the checks "
+          "refused, 1 at a count the checks refused; 5000 texels read, 77 pushes made\n"
+          "native capture:               1156a650 13 calls, 10 recorded, 3 not recorded; 1018ce70 351 calls, 300 recorded, "
+          "0 not recorded; 1156d710 42 calls, 42 recorded, 0 not recorded; X:\\c.bin\n")
 INVENTORY_COLUMNS = "address\tbytes_sha256\tlift_sha256\tstatus\tmode\ttrials\tmatched\tinsn_total\tinsn_covered\textra\tinsn_static\tinsn_covered_static\tnote\n"
 HOT_COLUMNS = "address\tsource\tform\tlive_sha256\tchecked_sha256\tstatus\tmode\ttrials\tmatched\tinsn_total\tinsn_covered\tledger_insn_covered\textra\tnote\n"
 
@@ -55,8 +59,9 @@ class LinesTest(unittest.TestCase):
             (Path(tmp) / "run.txt").write_text(REPORT, encoding="utf-8")
             got = vn.run_lines(Path(tmp))
         self.assertEqual(got["native"], {"mode": "on", "1156a650": {"ran": 12, "handed_back": 1},
-                                         "1018ce70": {"ran": 345, "handed_back": 6}})
+                                         "1018ce70": {"ran": 345, "handed_back": 6}, "1156d710": {"ran": 40, "handed_back": 2}})
         self.assertEqual(got["capture"]["1156a650"], {"calls": 13, "recorded": 10, "not_recorded": 3})
+        self.assertEqual(got["capture"]["1156d710"], {"calls": 42, "recorded": 42, "not_recorded": 0})
 
     def test_the_rules_admitted_json_quotes(self):
         rules = vn.__doc__.split("\n\n")[1].strip()
@@ -114,9 +119,11 @@ class LedgerTest(unittest.TestCase):
 def identity(**over) -> dict:
     sides = {name: {"verdict": "ended", "clean": True, "desync": False, "lifted_dll_sha256": "d" * 64,
                     "native": {"mode": name, "1156a650": {"ran": 5 if name == "on" else 0, "handed_back": 0},
-                               "1018ce70": {"ran": 9 if name == "on" else 0, "handed_back": 1}},
+                               "1018ce70": {"ran": 9 if name == "on" else 0, "handed_back": 1},
+                               "1156d710": {"ran": 3 if name == "on" else 0, "handed_back": 0}},
                     "capture": {"1156a650": {"calls": 5, "recorded": 5, "not_recorded": 0},
-                                "1018ce70": {"calls": 9, "recorded": 9, "not_recorded": 0}} if name == "off" else None}
+                                "1018ce70": {"calls": 9, "recorded": 9, "not_recorded": 0},
+                                "1156d710": {"calls": 3, "recorded": 3, "not_recorded": 0}} if name == "off" else None}
              for name in ("off", "on")}
     r = {"ticks": {"a": vn.TICKS, "b": vn.TICKS, "both": vn.TICKS, "identical": vn.TICKS, "one_side_only": [], "differing": 0},
          "conditions": {"same": True, "different": [], "not_recorded": []}, "sides": sides}

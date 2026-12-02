@@ -6086,10 +6086,16 @@ static void cov_write(const uint8_t *cov, const uint32_t *entered, uint32_t fns,
 }
 
 /* port/native/live_native.c: calls at each stand-in's entry while they are on, run natively and handed back; with
- * --native-capture, calls at each entry, records written and sampled calls not recorded. */
-void live_native_counts(uint64_t out[4]);
-void live_native_capture_counts(uint64_t calls[2], uint64_t written[2], uint64_t skipped[2]);
+ * --native-capture, calls at each entry, records written and sampled calls not recorded; for 0x1156d710 (whose
+ * entries are its resume points) where its runs ended, the texels read and the pushes made. */
+#define LIVE_NATIVE_N 3
+static const char *const g_native_names[LIVE_NATIVE_N] = {"1156a650", "1018ce70", "1156d710"};
+void live_native_counts(uint64_t out[2 * LIVE_NATIVE_N]);
+void live_native_capture_counts(uint64_t calls[LIVE_NATIVE_N], uint64_t written[LIVE_NATIVE_N], uint64_t skipped[LIVE_NATIVE_N]);
+void live_native_tiles_stats(uint64_t out[6]);
+int live_native_skip(uint32_t entry);
 static int g_native_on = 1;           /* --native 0|1: the native stand-ins (live_native_set), on unless 0 */
+static char g_native_skip[64];        /* --native-skip ENTRY (repeatable): those stand-ins off while the others run */
 static char g_native_capture[MAX_PATH]; /* --native-capture FILE */
 
 static void report(int stopped) {
@@ -6207,18 +6213,32 @@ static void report(int stopped) {
                (long)g_display_ignored);
     }
     {
-        uint64_t n[4];
+        uint64_t n[2 * LIVE_NATIVE_N], t[6];
+        int k;
         live_native_counts(n);
-        printf("native stand-ins:             %s: 1156a650 ran %llu, handed back %llu; 1018ce70 ran %llu, handed back %llu "
-               "(calls at their entry while on)\n", g_native_on ? "on" : "off (--native 0)", (unsigned long long)n[0],
-               (unsigned long long)n[1], (unsigned long long)n[2], (unsigned long long)n[3]);
+        live_native_tiles_stats(t);
+        printf("native stand-ins:             %s: ", g_native_on ? "on" : "off (--native 0)");
+        for (k = 0; k < LIVE_NATIVE_N; ++k) {
+            printf("%s%s ran %llu, handed back %llu", k != 0 ? "; " : "", g_native_names[k], (unsigned long long)n[2 * k],
+                   (unsigned long long)n[2 * k + 1]);
+        }
+        printf(" (calls at their entry while on)\n");
+        if (g_native_skip[0] != '\0') {
+            printf("native stand-ins skipped:     %s (--native-skip)\n", g_native_skip);
+        }
+        printf("native 1156d710 runs:         ended %llu at the last row, %llu at a push the array grows for, %llu at a push "
+               "the checks refused, %llu at a count the checks refused; %llu texels read, %llu pushes made\n",
+               (unsigned long long)t[0], (unsigned long long)t[1], (unsigned long long)t[2], (unsigned long long)t[3],
+               (unsigned long long)t[4], (unsigned long long)t[5]);
         if (g_native_capture[0] != '\0') {
-            uint64_t calls[2], written[2], skipped[2];
+            uint64_t calls[LIVE_NATIVE_N], written[LIVE_NATIVE_N], skipped[LIVE_NATIVE_N];
             live_native_capture_counts(calls, written, skipped);
-            printf("native capture:               1156a650 %llu calls, %llu recorded, %llu not recorded; 1018ce70 %llu calls, "
-                   "%llu recorded, %llu not recorded; %s\n", (unsigned long long)calls[0], (unsigned long long)written[0],
-                   (unsigned long long)skipped[0], (unsigned long long)calls[1], (unsigned long long)written[1],
-                   (unsigned long long)skipped[1], g_native_capture);
+            printf("native capture:               ");
+            for (k = 0; k < LIVE_NATIVE_N; ++k) {
+                printf("%s%s %llu calls, %llu recorded, %llu not recorded", k != 0 ? "; " : "", g_native_names[k],
+                       (unsigned long long)calls[k], (unsigned long long)written[k], (unsigned long long)skipped[k]);
+            }
+            printf("; %s\n", g_native_capture);
         }
     }
     printf("guest heap:                   %llu allocations, %llu bytes live\n", (unsigned long long)g_heap_allocs,
@@ -6379,6 +6399,12 @@ int main(int argc, char **argv) {
         } else if (strcmp(argv[i], "--native") == 0) {
             if (strcmp(argv[i + 1], "0") != 0 && strcmp(argv[i + 1], "1") != 0) die("--native: 0 (off) or 1 (on, the default)");
             g_native_on = argv[i + 1][0] == '1';
+        } else if (strcmp(argv[i], "--native-skip") == 0) {
+            uint32_t entry = (uint32_t)strtoul(argv[i + 1], NULL, 16);
+            if (!live_native_skip(entry)) die("--native-skip: not a stand-in's entry (1156a650, 1018ce70, 1156d710)");
+            if (strlen(g_native_skip) + 10u < sizeof g_native_skip) {
+                sprintf(g_native_skip + strlen(g_native_skip), "%s%08x", g_native_skip[0] != '\0' ? " " : "", entry);
+            }
         } else if (strcmp(argv[i], "--native-capture") == 0) {
             GetFullPathNameA(argv[i + 1], sizeof g_native_capture, g_native_capture, NULL); /* before the game directory */
         } else if (strcmp(argv[i], "--cov-out") == 0) {
@@ -6445,6 +6471,7 @@ int main(int argc, char **argv) {
             "  --last-frame <path>    when --stop-after, --stop-file or --max-seconds ends the run, save the next frame\n"
             "                        presented to this .bmp first (waiting at most 10 s for it)\n"
             "  --native 0|1           the native stand-ins of port/native/ off or on (the default)\n"
+            "  --native-skip <entry>  that stand-in off while the others run (repeatable; hex entry, e.g. 1156d710)\n"
             "  --native-capture <path>  record sampled calls at the stand-ins' entries (port/native/native_cases.h)\n"
             INP_STOP_USAGE
             INP_USAGE);
