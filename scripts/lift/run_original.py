@@ -150,8 +150,9 @@ BATTLE AND REPLAY. `battle` and `replay` do the same with the switches scripts/l
 (battle_ticks.switches: constant_random_seed, DUMP_TICKLOGS N, force_exit_after_battle, game_startup_mode battle XML or
 replay det_input), written as Rome2_autotest\scripts\user.script.txt, and for `replay` the file as
 Rome2_autotest\replays\det_input.replay, just before the start (step 5): the profile is otherwise new but for the
-preferences.script.txt of WINDOWED, which a lifted run's profile does not hold (ticks_provenance.json's
-preferences_at_start says it). Step 6 then waits, instead of the menu line, for the game's
+preferences.script.txt of WINDOWED, which a lifted run's profile holds only when `battle_ticks.py run` is given
+--windowed (ticks_provenance.json's preferences_at_start says it on both sides, in battle_ticks.preferences_at_start's
+words; compare voids a pair whose preferences at the start differ). Step 6 then waits, instead of the menu line, for the game's
 logs\sync_logger_tick_<N-1>(_replay).txt (the last tick asked for; the end of a replay cut off at its last tick is not
 known, so the game is ended there) and --after-ticks-seconds more, or for the game to leave by itself. A game ended by
 taskkill skips Rome2.exe's write of last_game_version (see above): the export after the run shows it, and it is a
@@ -213,7 +214,7 @@ ROLE_RECORDS = tuple(provenance.RECORD[k].format(role="original") for k in prove
     f"original_{name}.json" for name in sorted(set(provenance.SIDECARS.values())))  # a run's records, copied to runs/<stamp>/records
 PREFERENCES = os.path.join("scripts", "preferences.script.txt")  # in a profile folder, as snapshot() names it
 OWNER_PREFERENCES = PREFERENCES  # the owner's file whose changes are logged, not refused (the owner, 2026-12-01)
-WINDOWED = ("gfx_fullscreen false",)  # the run profile's preferences.script.txt (the module text, WINDOWED)
+WINDOWED = battle_ticks.WINDOWED  # the run profile's preferences.script.txt (the module text, WINDOWED): gfx_fullscreen false
 DISPLAY_POLL = 0.25  # seconds between two readings of the display mode while the game runs
 # The lines of the preferences.script.txt the game writes at its exit that say how it showed itself (names of the game's
 # own file of run 20261130_210657), kept in conditions_<stamp>.json.
@@ -1427,7 +1428,7 @@ class Launch:
         n = copy_ticks(PROFILE_ROOT / RUN_PROFILE / "logs", ticks)
         image = provenance.describe_image(self.exe, self.game_pid, 32, self.wall0 or None)
         seeded = self.report.get("run_profile_at_start") is not None  # seed_preferences wrote the profile's preferences
-        at_start = f"sha256 {hashlib.sha256(self.preferences).hexdigest()} ({'; '.join(WINDOWED)})" if seeded else "none"
+        at_start = battle_ticks.preferences_at_start(self.preferences, WINDOWED) if seeded else "none"
         battle_ticks.write_tick_provenance(ticks, "original", [image], command=command(self.exe), game_arguments=list(ARGS),
                                            preferences_at_start=at_start, profile=str(PROFILE_ROOT / RUN_PROFILE), mode=self.mode,
                                            switches=self.lines, verdict=ended, run=self.stamp)

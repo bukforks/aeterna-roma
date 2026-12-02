@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -487,6 +488,26 @@ class RunTests(unittest.TestCase):
         self.assertEqual((s["verdict"], code), ("live.exe ended by itself, exit code 0", 0))
         self.assertEqual(sorted(f.name for f in (run_dir / "replays").iterdir()), ["det_input.replay"])
         self.assertEqual((run_dir / "replays" / "det_input.replay").read_bytes(), b"a replay to play")
+
+    def test_windowed_starts_on_the_original_s_preferences(self) -> None:
+        """--windowed: the run's profile starts with the preferences.script.txt of every launch of the original, in
+        place of the build profile's own, and ticks_provenance.json says it in the original's words (the string
+        test_run_original's TickPreferencesTests holds the original's launcher to); without it the build profile's file
+        is the run's."""
+        rome2 = self.live / "profile" / "The Creative Assembly" / "Rome2"
+        (rome2 / "scripts").mkdir(parents=True)
+        (rome2 / "scripts" / "preferences.script.txt").write_bytes(b"gfx_fullscreen true;\r\n")
+        self.fake_args = ["--lines", "guest: one", "--end", "exit"]
+        code, run_dir, _ = self.run_it("--windowed")
+        self.assertEqual(code, 0)
+        written = run_dir / "profile" / "The Creative Assembly" / "Rome2" / "scripts" / "preferences.script.txt"
+        self.assertEqual(written.read_bytes(), b"gfx_fullscreen false;\r\n")
+        self.assertEqual(battle_ticks.read_tick_provenance(run_dir / "ticks")["preferences_at_start"],
+                         f"sha256 {hashlib.sha256(b'gfx_fullscreen false;' + bytes([13, 10])).hexdigest()} (gfx_fullscreen false)")
+        code, run_dir, _ = self.run_it()
+        self.assertEqual(battle_ticks.read_tick_provenance(run_dir / "ticks")["preferences_at_start"],
+                         f"sha256 {hashlib.sha256(b'gfx_fullscreen true;' + bytes([13, 10])).hexdigest()} (from {self.live / 'profile'})")
+        self.assertEqual((rome2 / "scripts" / "preferences.script.txt").read_bytes(), b"gfx_fullscreen true;\r\n", "the build's profile is not changed")
 
     def test_a_shared_slot_unless_exclusive(self) -> None:
         """An ordinary run takes a shared live-run slot, --exclusive every slot; summary.json's live_slot says which."""
