@@ -1,20 +1,20 @@
 {
   "reached": [
     "DLL entry returned 1 for DLL_PROCESS_ATTACH (CRT start-up and static initializers ran)",
-    "guest address 11056dba, first at 105.019 s, thread 23880 (main)",
-    "guest address 10eba53b, first at 106.073 s, thread 23880 (main)",
-    "guest address 110fcbdd, first at 167.501 s, thread 23880 (main)",
-    "guest address 101857d0, first at 213.912 s, thread 25620",
-    "guest address 110c986c, first at 221.088 s, thread 23880 (main)",
-    "guest address 1018583f, first at 221.326 s, thread 25620",
-    "stopped 10 s after guest address 1018583f, 493 frames presented (--stop-after)"
+    "guest address 11056dba, first at 105.144 s, thread 20660 (main)",
+    "guest address 10eba53b, first at 106.202 s, thread 20660 (main)",
+    "guest address 110fcbdd, first at 168.268 s, thread 20660 (main)",
+    "guest address 110c986c, first at 214.155 s, thread 20660 (main)",
+    "guest address 101857d0, first at 214.374 s, thread 29904",
+    "guest address 1018583f, first at 215.014 s, thread 29904",
+    "stopped 10 s after guest address 1018583f, 445 frames presented (--stop-after)"
   ],
   "stopped_at": null,
   "extra_functions": 11827,
-  "instructions_executed": 208944647076,
-  "functions_executed": 28394,
+  "instructions_executed": 204942048408,
+  "functions_executed": 28389,
   "functions_linked": 93107,
-  "distinct_instructions_reached": 1510393,
+  "distinct_instructions_reached": 1509306,
   "instructions_linked": 6839732,
   "static_imports_with_shim": 379,
   "static_imports": 615,
@@ -24,8 +24,8 @@
     "guest_committed_mib": 1303.0,
     "guest_reserved_peak_mib": 1524.0,
     "guest_committed_peak_mib": 1319.0,
-    "guest_free_mib": 2791.6,
-    "guest_largest_free_mib": 1534.9,
+    "guest_free_mib": 2791.5,
+    "guest_largest_free_mib": 1534.0,
     "runner_heap_carved_mib": 92.1,
     "runner_heap_carved_peak_mib": 94.0,
     "runner_heap_held_peak_mib": 92.9,
@@ -33,13 +33,13 @@
     "runner_heap_free_pages_mib": 0.2,
     "d3d_mirrors_peak_mib": 87.5,
     "d3d_maps_peak_mib": 18.0,
-    "file_views": 40621,
-    "file_view_copy_ms": 1741,
-    "file_view_shim_ms": 1869,
-    "host_committed_peak_mib": 3964.3,
+    "file_views": 40618,
+    "file_view_copy_ms": 1706,
+    "file_view_shim_ms": 1839,
+    "host_committed_peak_mib": 3961.4,
     "at": {
       "11056dba": {
-        "reserved_mib": 1140.5,
+        "reserved_mib": 1140.4,
         "committed_mib": 1139.3,
         "free_mib": 2955.4,
         "largest_free_mib": 1436.9,
@@ -49,7 +49,7 @@
         "d3d_shadows_mib": 1.0,
         "file_views": 27483,
         "file_views_copied_mib": 1208.4,
-        "file_view_ms": 799
+        "file_view_ms": 812
       },
       "10eba53b": {
         "reserved_mib": 1142.7,
@@ -62,7 +62,7 @@
         "d3d_shadows_mib": 1.0,
         "file_views": 27509,
         "file_views_copied_mib": 1210.7,
-        "file_view_ms": 801
+        "file_view_ms": 814
       },
       "menu": {
         "reserved_mib": 1144.4,
@@ -75,67 +75,67 @@
         "d3d_shadows_mib": 29.4,
         "file_views": 27890,
         "file_views_copied_mib": 1282.8,
-        "file_view_ms": 840
+        "file_view_ms": 854
       },
       "110fcbdd": {
-        "reserved_mib": 1221.2,
-        "committed_mib": 1220.0,
-        "free_mib": 2874.7,
-        "largest_free_mib": 1542.4,
+        "reserved_mib": 1221.3,
+        "committed_mib": 1220.1,
+        "free_mib": 2874.5,
+        "largest_free_mib": 1540.9,
         "heap_carved_mib": 31.2,
         "heap_carved_peak_mib": 32.4,
         "heap_held_mib": 5.1,
         "d3d_shadows_mib": 2.7,
-        "file_views": 35309,
-        "file_views_copied_mib": 1756.5,
-        "file_view_ms": 1187
-      },
-      "101857d0": {
-        "reserved_mib": 1308.4,
-        "committed_mib": 1307.2,
-        "free_mib": 2787.5,
-        "largest_free_mib": 1534.9,
-        "heap_carved_mib": 90.8,
-        "heap_carved_peak_mib": 92.8,
-        "heap_held_mib": 89.7,
-        "d3d_shadows_mib": 86.5,
-        "file_views": 40510,
-        "file_views_copied_mib": 2770.4,
-        "file_view_ms": 1848
+        "file_views": 35302,
+        "file_views_copied_mib": 1756.2,
+        "file_view_ms": 1205
       },
       "110c986c": {
-        "reserved_mib": 1308.4,
-        "committed_mib": 1307.2,
-        "free_mib": 2787.5,
-        "largest_free_mib": 1534.9,
+        "reserved_mib": 1308.5,
+        "committed_mib": 1307.3,
+        "free_mib": 2787.4,
+        "largest_free_mib": 1534.0,
         "heap_carved_mib": 90.8,
         "heap_carved_peak_mib": 92.8,
         "heap_held_mib": 89.7,
         "d3d_shadows_mib": 86.5,
-        "file_views": 40516,
-        "file_views_copied_mib": 2770.7,
-        "file_view_ms": 1852
+        "file_views": 40499,
+        "file_views_copied_mib": 2769.9,
+        "file_view_ms": 1822
+      },
+      "101857d0": {
+        "reserved_mib": 1308.5,
+        "committed_mib": 1307.3,
+        "free_mib": 2787.4,
+        "largest_free_mib": 1534.0,
+        "heap_carved_mib": 90.8,
+        "heap_carved_peak_mib": 92.8,
+        "heap_held_mib": 89.7,
+        "d3d_shadows_mib": 86.5,
+        "file_views": 40504,
+        "file_views_copied_mib": 2770.0,
+        "file_view_ms": 1822
       },
       "1018583f": {
-        "reserved_mib": 1308.4,
-        "committed_mib": 1307.2,
-        "free_mib": 2787.5,
-        "largest_free_mib": 1534.9,
+        "reserved_mib": 1307.1,
+        "committed_mib": 1306.0,
+        "free_mib": 2788.7,
+        "largest_free_mib": 1534.0,
         "heap_carved_mib": 91.0,
         "heap_carved_peak_mib": 92.8,
         "heap_held_mib": 89.9,
         "d3d_shadows_mib": 86.5,
-        "file_views": 40517,
-        "file_views_copied_mib": 2770.7,
-        "file_view_ms": 1852
+        "file_views": 40530,
+        "file_views_copied_mib": 2771.4,
+        "file_view_ms": 1825
       }
     }
   },
-  "log_sha256": "8c62469957d2ae12953ac9a5f05c67c1553a94dd0ca1900b837e8d499ad39f7f",
+  "log_sha256": "7aeea3e9206ff85f236ffeacf3faf6c43b2adf805d3bdfa054cbafd07b690739",
   "command": "python scripts/lift/build_live.py --run --run-only -- --max-insns 0 --max-seconds 900 --stop-after 1018583f+10 --input \"on:TIME TO FIRST FRAME;250:click:1920,2118@3840x2160;300:click:1920,2118@3840x2160;350:click:1920,2118@3840x2160;400:click:1920,2118@3840x2160;450:click:1920,2118@3840x2160;500:click:1920,2118@3840x2160;550:click:1920,2118@3840x2160;600:click:1920,2118@3840x2160;650:click:1920,2118@3840x2160;700:click:1920,2118@3840x2160;750:click:1920,2118@3840x2160;800:click:1920,2118@3840x2160;850:click:1920,2118@3840x2160;900:click:1920,2118@3840x2160;950:click:1920,2118@3840x2160;1000:click:1920,2118@3840x2160;1050:click:1920,2118@3840x2160;1100:click:1920,2118@3840x2160;1150:click:1920,2118@3840x2160;1200:click:1920,2118@3840x2160;1250:click:1920,2118@3840x2160;1300:click:1920,2118@3840x2160;1350:click:1920,2118@3840x2160;1400:click:1920,2118@3840x2160;1450:click:1920,2118@3840x2160;1500:click:1920,2118@3840x2160\"",
-  "live_exe_sha256": "512af97399b7f7d1e32d929ddf3e52eb735cbfded597d735f2007c4da35c9851",
-  "lifted_dll_sha256": "5b0a503e3d7beab6802ac487dfde2680b9b922c8b8de3e7fb746f8c17553ffa0",
-  "source_commit": "2bd81fc1a57e8b900a393f0aa26d3fc5e96a63d6",
+  "live_exe_sha256": "7675fcf94603222824aa6b088d0a966bf1db2dd259e8a1fdbdbb1e47785f6737",
+  "lifted_dll_sha256": "6327399f7c420be4de0dc9cfb00b84d9570033560931303bfd718a36ebb86ae5",
+  "source_commit": "0e55159b7828d62582a4f7b3f993bc5f5c053411",
   "source_changed": false,
   "live_args": [
     "--max-insns",
@@ -153,5 +153,5 @@
   "display_mode_after": "\\\\.\\DISPLAY1 3840x2160 240 Hz 32 bpp; \\\\.\\DISPLAY2 1920x1080 60 Hz 32 bpp",
   "live_slot": "exclusive",
   "display_mode_changed": null,
-  "archive": "20261202-070559-2bd81fc1a5"
+  "archive": "20261202-083113-0e55159b78"
 }

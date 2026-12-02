@@ -1,12 +1,12 @@
 {
   "run": {
-    "instructions_executed": 208944647076,
+    "instructions_executed": 204942048408,
     "stopped_at": null,
-    "log_sha256": "8c62469957d2ae12953ac9a5f05c67c1553a94dd0ca1900b837e8d499ad39f7f",
-    "archive": "20261202-070559-2bd81fc1a5",
+    "log_sha256": "7aeea3e9206ff85f236ffeacf3faf6c43b2adf805d3bdfa054cbafd07b690739",
+    "archive": "20261202-083113-0e55159b78",
     "command": "python scripts/lift/build_live.py --run --run-only -- --max-insns 0 --max-seconds 900 --stop-after 1018583f+10 --input \"on:TIME TO FIRST FRAME;250:click:1920,2118@3840x2160;300:click:1920,2118@3840x2160;350:click:1920,2118@3840x2160;400:click:1920,2118@3840x2160;450:click:1920,2118@3840x2160;500:click:1920,2118@3840x2160;550:click:1920,2118@3840x2160;600:click:1920,2118@3840x2160;650:click:1920,2118@3840x2160;700:click:1920,2118@3840x2160;750:click:1920,2118@3840x2160;800:click:1920,2118@3840x2160;850:click:1920,2118@3840x2160;900:click:1920,2118@3840x2160;950:click:1920,2118@3840x2160;1000:click:1920,2118@3840x2160;1050:click:1920,2118@3840x2160;1100:click:1920,2118@3840x2160;1150:click:1920,2118@3840x2160;1200:click:1920,2118@3840x2160;1250:click:1920,2118@3840x2160;1300:click:1920,2118@3840x2160;1350:click:1920,2118@3840x2160;1400:click:1920,2118@3840x2160;1450:click:1920,2118@3840x2160;1500:click:1920,2118@3840x2160\"",
-    "live_exe_sha256": "512af97399b7f7d1e32d929ddf3e52eb735cbfded597d735f2007c4da35c9851",
-    "lifted_dll_sha256": "5b0a503e3d7beab6802ac487dfde2680b9b922c8b8de3e7fb746f8c17553ffa0",
+    "live_exe_sha256": "7675fcf94603222824aa6b088d0a966bf1db2dd259e8a1fdbdbb1e47785f6737",
+    "lifted_dll_sha256": "6327399f7c420be4de0dc9cfb00b84d9570033560931303bfd718a36ebb86ae5",
     "live_args": [
       "--max-insns",
       "0",
@@ -19,7 +19,7 @@
     ],
     "client_area": "3840x2160",
     "compat_layer": "none",
-    "source_commit": "2bd81fc1a57e8b900a393f0aa26d3fc5e96a63d6",
+    "source_commit": "0e55159b7828d62582a4f7b3f993bc5f5c053411",
     "source_changed": false
   },
   "rungs": [
@@ -49,7 +49,7 @@
       "means": "the game logs \"Finished VFS load_release\" (its own wording)",
       "rule": "see scripts/lift/milestones.py",
       "reached": true,
-      "evidence": "guest: PRE_DB_APP_INIT: Done Finished VFS load_release (23511ms delta, 23545ms total, 0MB allocated total, 0 bytes delta allocated, total UniStrings:0)",
+      "evidence": "guest: PRE_DB_APP_INIT: Done Finished VFS load_release (23489ms delta, 23522ms total, 0MB allocated total, 0 bytes delta allocated, total UniStrings:0)",
       "compared": true,
       "comparison": "the game's mods.log.txt: 108 lines of the lifted run against the original's 108, the same; the first opens of the data folder's .pack files: 36 files of the lifted run against the original's 36, the same"
     },
@@ -89,7 +89,7 @@
       "means": "the game presents a frame (IDXGISwapChain::Present, slot 8)",
       "rule": "see scripts/lift/milestones.py",
       "reached": true,
-      "evidence": "IDXGISwapChain#8 called 493 times",
+      "evidence": "IDXGISwapChain#8 called 445 times",
       "compared": false,
       "comparison": "compare_d3d.py on the watched records through the first \"IDXGISwapChain::Present(\" line: 260 lines of the lifted run against the original's 267, threads that differ: 1; thread 1 is the same for 75 calls, then original: create Adapter(pIDXGIAdapter=* pIDXGIFactory=* KMTAdapterHandle=h ThunkDLLHandle=* SharedResources=true) | lifted: create Texture2D(pID3D11Resource=* pIDXGISurface=* pID3D11Device=* Dimension=3 Usage=0 Width=2560 Height=1440 Depth=1 MipLevels=1 ArraySize=1 Format=28 SampleCount=1 SampleQuality=0 BindFlags=32 CPUAccessFlags=0 MiscFlags=8 StructureByteStride=0 hKMResource=h hUMResource=* UMResourceMiscFlags=8)"
     },
@@ -109,7 +109,7 @@
       "means": "the battle's conflict phase starts: 0x10185780 passes the game's BattleConflictPhaseCommenced event on (the call at 0x1018583f)",
       "rule": "see scripts/lift/milestones.py",
       "reached": true,
-      "evidence": "REACHED: guest address 1018583f, first at 221.326 s, thread 25620",
+      "evidence": "REACHED: guest address 1018583f, first at 215.014 s, thread 29904",
       "compared": true,
       "comparison": "battle_ticks.py compare of the Pydna replay (pydna_I.replay: saved by the lifted run I_click of script\\py_pydna\\py_battle.xml, cut off at its 388th tick), SHA-256 9371485c6b4c1aca...: 388 ticks logged on both sides (original 388, lifted 388), 388 identical (5,738 entries), tick 0 identical; the conflict phase (MANAGER::set_battle_phase 7) at tick 276 on both; no replay desync"
     }
