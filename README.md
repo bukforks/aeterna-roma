@@ -65,7 +65,10 @@ layers.
   threads run as host threads, guest SEH (`RaiseException`, `RtlUnwind`) is
   dispatched as Windows does, and each file view is a private copy of the
   file's bytes made when it is mapped (read-only when the game maps it for
-  reading). Direct3D 11 goes through `d3d11_bridge.c` and DirectSound 8
+  reading; writes through a view do not reach the file, two views of one
+  pagefile-backed section do not share memory, and the gate's battle run
+  copies about 2.8 GiB in 41,000 views, 1.8 s of it under the runner's lock).
+  Direct3D 11 goes through `d3d11_bridge.c` and DirectSound 8
   through `audio_bridge.c` (the lifted Wwise plays sound; XAudio2 stays refused
   because it calls the guest back on its own threads); 379 of 615 static
   imports have a shim. It renders the main menu: the game's own "TIME TO FIRST
@@ -77,7 +80,13 @@ layers.
   prologue, loads "The Siege of Capua", plays the battle's opening cutscene
   and starts its conflict phase: the battle rung, the probe at `0x1018583f` of
   `port/lifted_live/probes.tsv`, first hit 319.983 s into that run at frame
-  437, where its 50 frames from 400 to 450 came at 3.35 a second. The full
+  437, where its 50 frames from 400 to 450 came at 3.35 a second. Since then
+  357 functions of the battle's conflict phase, chosen from profiles of the
+  Pydna replay (`port/lifted_live/battle_profile.tsv`), are compiled `/O2` as
+  well (757 hot forms, each verified): over ticks 280-387 of that replay the
+  battle went from 3.02 to 5.30 ticks a second and frames 200-350 from 6.24 to
+  10.62 a second, with all 388 tick logs identical to the reference replay
+  (lane m-perf, 2026-12-01). The full
   `scripts/lift/gate.py` builds, compares start-up and `entry_point`, runs the
   self-tests and replays that run (443 s and 454 s in its two recordings). No
   run changes the desktop's display mode: the bridge creates the game's
@@ -87,17 +96,35 @@ layers.
   start-up (`compare_orig.py`: 10,916 import calls identical, 0 dwords
   unexplained) and `entry_point` from inside (`compare_orig.py --entry`: both
   runs to the call of `0x100ed3c0`, 61,257 import calls identical, 0 dwords
-  unexplained; `port/lifted_live/verify_entry.json`). Open: comparisons for
-  rungs 3-9. The original's records are one run to the menu of the pinned 2023
-  build (`scripts/lift/run_original.py`, 2026-11-30); against it the menu
-  rung's game log differs from its fourth line on (the original logs
-  `SteamAPI_Init() failed`), and the VFS, adapter, device, window and
-  first-Present rungs lack only watched records of the lifted run (`watch_game.py`,
-  `watch_rungs.py`; `compare_rungs.py` says what each compares). The battle
-  rung needs one replay played by both games (`battle_ticks.py`; see
-  `docs/lifted_tier.md`, "Gameplay identity"), and no original battle has been
-  run: the stop note `run_original.blocked` in the canonical records folder
-  stops every launch of the original until the owner removes it. Explained,
+  unexplained; `port/lifted_live/verify_entry.json`), and on to the main
+  thread's first `_beginthreadex` (`compare_orig.py --entry 1169b63d`, the
+  gate's `first-thread` step, no rung: 61,463 import calls identical, 0 dwords
+  unexplained; `verify_first_thread.json`). The original with its threads
+  running repeats its calls from run to run to the VFS line `0x100e8e69`,
+  except where the engine allocator calls `VirtualAlloc`
+  (`compare_orig.py --repeat`, `repeat_100e8e69.json`). The original's
+  watched records are one run to the menu of the pinned 2023 build
+  (`scripts/lift/run_original.py`, 2026-11-30). Against it, from watched runs
+  of `live.exe` to the menu (`scripts/lift/watch_lifted.py --menu --dpi-aware
+  0`, the original's DPI condition; `port/lifted_live/verify_rungs.json`), the
+  adapter rung (73 Direct3D lines) and the device rung (74) are the same, and
+  so is the game's `gfx.log.txt` (13 lines). Not compared, each difference
+  classed in `docs/live_import_policy.md` (every constant answer of the
+  shims, with file:line and callers): VFS (the lane's game folder is a
+  junction, which adds one attribute query of `data\boot.pack`;
+  `mods.log.txt` is the same), window (DirectInput's `DIEmWin` window,
+  because the lifted window had the foreground and the original's did not),
+  first Present (4 lines of the bridge's display policy, and 12 original and
+  5 lifted DXGI lines whose cause is not established) and menu
+  (`steam_api.dll`'s own 2-line message, `SteamAPI_Init() failed`); in every
+  rung the lifted guest has no `-sptest`. Lifted run-to-run noise
+  (`rung_noise.py`, two runs): none on any rung part; the original's own is not
+  measured. The battle rung needs one replay played by both games
+  (`battle_ticks.py`; see `docs/lifted_tier.md`, "Gameplay identity"), and no
+  original battle has been run: the stop note `run_original.blocked` stopped
+  every launch of the original from 2026-11-30 until the owner resolved it on
+  2026-12-01 (`run_original.blocked.resolved_20261201.txt` in the canonical
+  records folder). Explained,
   not defects: the DLL-init comparison's 19
   former differences (FLS slots, heap and handle values, clocks, the TLS index
   and encoded pointers, counted as `environment_answer` and
@@ -117,7 +144,10 @@ layers.
   the environment has `LIVE_NATIVE=1` (a8afbd9). That default followed two
   battle-load runs with them on that hung; the hang was the `PeekMessageW`
   shim's handling of a null message pointer, seen with the stand-ins off too
-  and fixed in 6f0559d, and the default has not been revisited since. Not
+  and fixed in 6f0559d. On the Pydna replay the stand-ins cut the battle load
+  from about 102 s to about 69 s with identical tick logs, and `live.exe`
+  reports their call counts (lane m-perf, 2026-12-01); the default stays off
+  until the owner decides. Not
   started: structure headers at original layout, adapters between native and
   lifted code, an admission gate bit-exact against the lifted function (the
   `verify_native.py` that `docs/lua_binding_audit.md` names; not written), its
@@ -126,7 +156,27 @@ layers.
   entries (the image's Lua is 5.1 with `float` numbers, not stock 5.1.4;
   `docs/lua_binding_audit.md` finds it replaceable at its 70 entries), and
   engine data above 4 GiB, which lifted code with 32-bit pointers cannot
-  address.
+  address. What the guest uses now (the gate's battle run, `f9c5eb0`): at most
+  1,524 MiB reserved and 1,320 MiB committed of its 4,095.8 MiB range; at the
+  conflict probe `0x1018583f` 1,307.8 MiB reserved and 2,788.0 MiB free, the
+  largest free run 1,532.6 MiB. The runner's heap gives blocks over 64 KiB
+  whole pages from the top of its range (94.0 MiB at most of its 240 MiB, 87.5
+  MiB of it Direct3D mirror shadows). Every run's `status.json` has these
+  under `memory`.
+- **Live coverage:** a battle run of the gate's recipe with
+  `live.exe --cov-out` executed 28,269 functions and 1,500,698 distinct
+  instructions. `live_verify.py live-gaps` holds them against the ledger's
+  replayed trials: 124,708 (8.3%, in 1,559 functions) are reached by no
+  matching trial, down from 142,794 (9.5%, 1,787 functions) after a longer
+  directed search over those functions (`scripts/lift/merge_trials.py`, 0
+  mismatching trials). The rest is mostly trial shaping (of the first count:
+  null or small-integer faults 39.5%, conditional branches 25.6%, loop entries
+  19.9%); 3,271 instructions are behind reference give-ups, and 725 in 251
+  functions run a live-only atomic form. The live build runs VEX-encoded and
+  x87-environment instructions in the form the ledger verified, and
+  `scripts/lift/check_live_rt.py` (gate step `live-rt`) holds the runtime's
+  own code, `live_rt.c`, to what it stands in for (at `e99317d`: 601,524 cases, 0
+  mismatches, 8 of 8 mutants caught).
 - **Next x64 milestone:** not yet frozen. The `entry_point` (`0x100edd70`)
   entry decision is admitted up to the hard stops `0x100edf41` and
   `0x100edf94`. Past them lie the installed tail, exception gap, common
@@ -150,11 +200,31 @@ layers.
   export its local-only tests fail (`initterm_e_int` finds 7 exact joins where
   1 is pinned). Re-pinning needs a reviewed admission, not a hash update.
 - **Game integration:** the main loop, the Direct3D 11 renderer and the
-  audio run as lifted code and reach the start of the prologue battle's
-  conflict phase (see Live execution); none of it is compared with the
-  original past `entry_point`. Still to reach: battle play beyond the start
-  of the conflict phase, the campaign, UI beyond the front end, networking and
-  the save system; then hot paths moved to native pointer width.
+  audio run as lifted code. Scripted sessions of the lifted build
+  (`scripts/lift/battle_ticks.py run`, `scripts/lift/session.py`) are recorded
+  apart from the start-up ladder in `port/lifted_live/gameplay_ladder.json`
+  (`scripts/lift/gameplay_ladder.py`; each rung names its run log in the run
+  archive and the source commit of its build). 9 of its 10 rungs are reached,
+  none compared with the original. One whole session (`m_fe_sess`, 522 s, no
+  new shim) boots to the front end, goes to Battles > Historical Battle >
+  Pydna, starts, concedes and ends the battle (phases 7, C and D), shows its
+  results screen, returns to the front end and ends by the front end's Quit
+  and its tick: `DestroyWindow`, `PostQuitMessage(0)`, `entry_point` returns
+  0, process exit code 0. The game also ends by its own quit on a window
+  close. A grand campaign started through `user.script.txt`
+  (`game_startup_mode campaign main_rome`) reaches its first tick and the
+  campaign map, ends Rome's first turn by scripted clicks, runs all 115 AI
+  factions' turns to Rome's second turn, writes its autosave to the run's
+  private profile and loads it back to the campaign map
+  (`game_startup_mode campaign_load auto_save`); two runs of the same input
+  wrote saves whose unpacked models differ only in wall-clock values and one
+  swap of two values in three records (`scripts/lift/save_compare.py`). Not
+  established: the BattleCompleted rung (probe `0x10753e83`). The engine's
+  sync logger writes no campaign sum in single player
+  (`docs/gameplay_identity.md`), and its own target tick rate is not
+  established. Still to reach: comparisons with the original past
+  `entry_point` and its threads, the campaign past Rome's second turn,
+  networking; then hot paths moved to native pointer width.
 - **Post-validation rewrite:** After decompilation and validation are complete, the
   engine will be rewritten in Rust for memory safety, modern tooling, and long-term
   maintainability. See `docs/rust_rewrite_decision.md`.

@@ -501,6 +501,93 @@ evidence: `port/lifted_live/milestones.json`.
     run. No battle tick logs of the original exist, so the battle rung has
     nothing to be compared with, and launches of the original stay stopped by
     the note until the owner removes it.
+- [x] Eight lanes (2026-12-01), merged on `lane/m-integ` in the order m-mem,
+  m-inside, m-cov, m-perf, m-session, m-campaign, m-rungs, m-docs:
+  - m-mem: guest memory at the menu and at each probe, the runner heap by
+    class, the Direct3D shadows and the file views in every run's
+    `status.json` (`0398988`, `eda375e`); the runner heap gives blocks over
+    64 KiB whole pages from the top of its range (`f9c5eb0`); gate steps
+    `atomic` (`check_atomic.py`) and `heap` (`check_heap.py`). File views are
+    copies: `MapViewOfFile(Ex)` copies the file's bytes into new guest memory
+    under `g_lock`, so a view is a private snapshot, writes through it do not
+    reach the file, and two views of one pagefile-backed section do not share
+    memory; the battle run copies about 2.8 GiB in 41,000 views, 1.8 s under
+    the lock.
+  - m-inside: `compare_orig.py --entry 1169b63d`, the main thread's first
+    `_beginthreadex`, is identical for 61,463 import calls with 0 unexplained
+    dwords in the writable sections (2,098,567) and VirtualAlloc regions
+    (966,656) (`port/lifted_live/verify_first_thread.json`, gate step
+    `first-thread`). Kernel handles, TLS indexes and clock readings are
+    explained only at the addresses the image stores them at, each by the
+    call whose result is stored there (`7beb082`).
+  - m-cov: `live.exe --cov-out` and `live_verify.py live-gaps` (`c7f21ff`);
+    `check_live_rt.py`, the gate's `live-rt` step (`e99317d`: 601,524 cases,
+    0 mismatches, 8 of 8 mutants caught); the VEX-encoded and
+    x87-environment instructions run in the ledger's form, the live-only
+    `live_v*`/`live_x87_*` forms are gone, and `lift_leave` keeps the guest's
+    x87 status word across transfers (`3d8de7d`); a longer directed search
+    over the functions a battle run executed untested (`4dc4ef2`,
+    `merge_trials.py`) took the instructions no matching trial reached from
+    142,794 (9.5%, 1,787 functions) to 124,708 (8.3%, 1,559) and the lifted
+    tier to 5,605,036 of 6,570,415 instructions (85.3%), with 0 mismatching
+    trials. The menu run still reaches 180 frames and `compare_orig.py`
+    still reports identical import calls and 0 differing dwords.
+  - m-perf: the Pydna replay's 388 tick logs are identical to the
+    2026-11-28 lifted `J_replay` through the conflict phase
+    (`MANAGER::set_battle_phase 7` at tick 276); records in
+    `X:\Sandbox\aeterna-k\records\lifted` (`MANIFEST.tsv`).
+    `port/lifted_live/battle_profile.tsv` is where the conflict phase's
+    processor time goes (6,559 look rounds about 5 ms apart): after the first
+    frame the main thread is busy 86% of the time, `/Od` lifted functions
+    with their helpers take 62% of wall time, `/O2` code 2% and the Direct3D
+    bridge 7.5%. Two rounds of profile-chosen `/O2` functions (144 in
+    `598362e`, 213 in `f72276e`) took ticks 280-387 from 3.02 to 5.30 ticks a
+    second and frames 200-350 from 6.24 to 10.62 a second, every run's 388
+    ticks identical. The bridge's `Unmap` time is 90% `GetWriteWatch`, not
+    copies (`da61157`). `battle_ticks.py bench` and `profile_live.py
+    --replay` time and profile tick windows; `--stop-file` ends a run cleanly.
+  - m-session: `battle_ticks.py run` drives a whole session (start-up modes,
+    `user.script.txt` switches, a clean stop by stop file); the game's own
+    end (WM_CLOSE input, the launcher's `FreeLibrary`/`ExitProcess` tail,
+    `ExitProcess` as Windows ends a process); `scripts/lift/session.py`
+    routes. Run `m_fe_sess` (route `frontend_pydna`, 522 s, no STOP, no new
+    import shim): front end, Battles > Historical Battle > Pydna, the battle
+    started, conceded and ended (phases 7, C and D) to its results screen,
+    back to the front end, then its Quit: `DestroyWindow`,
+    `PostQuitMessage(0)`, `entry_point` returns 0, exit code 0. Also
+    `pydna_concede` (about 390 s) and `pydna_ai` (both sides computer
+    players, no input, 1,931 s).
+  - m-campaign: a grand campaign started through `user.script.txt` reaches
+    its first tick (NewCampaignStarted `0x106bc068` at 305 s,
+    FirstTickAfterNewCampaignStarted `0x106c3a5e` at 452 s) with the map
+    presented; Rome's first turn is ended by scripted clicks and all 115 AI
+    factions' turns run to Rome's second turn (FactionTurnEnd 116,
+    FactionTurnStart 117, 271 BC on screen); the autosave goes to the run's
+    private profile (6,780,888 bytes) and `campaign_load auto_save` loads it
+    back to the campaign map. `--last-frame`, `--survey`, `--profile-from`,
+    `save_compare.py`; `docs/gameplay_identity.md`: the sync logger writes no
+    campaign sum in single player.
+  - The gameplay record, `port/lifted_live/gameplay_ladder.json`
+    (`gameplay_ladder.py`, apart from the start-up ladder, nothing compared):
+    9 of 10 rungs reached (menu, the game's own quit, the front end's Quit,
+    battle conflict and battle over from `m_fe_sess`; campaign world, turn
+    end, save and load from the campaign runs). Not established:
+    BattleCompleted (probe `0x10753e83`).
+  - m-rungs: rungs 3-8 against the original's one record of 2026-11-30, from
+    `watch_lifted.py --menu --dpi-aware 0` runs (`port/lifted_live/verify_rungs.json`):
+    adapters (73 Direct3D lines) and device (74) the same, `gfx.log.txt` the
+    same (13 lines). VFS, window, present and menu not compared, each
+    difference classed in `docs/live_import_policy.md`, which lists every
+    constant answer of the shims with file:line and callers
+    (`scripts/test_live_import_policy.py` holds it to the shim table).
+    Lifted run-to-run noise: none on any rung part (`rung_noise.py`, which
+    refuses one run's records twice). The original's own noise is not
+    measured: one record, and the stop note stood while the lane ran.
+  - m-docs: README and progress on what the lifted build runs; the gate's
+    NOT CHECKED lines as GitHub warnings; `docs/continuous_integration.md`
+    names every gate step; the native CI jobs take `vcvars64.bat`'s
+    environment from a script; capstone (and pefile for the OpenSSL check)
+    named as the lifted tier's needs.
 - Native migration plan (approved by the owner on 2026-11-25; the plan text is
   kept outside the repository), where each milestone stands:
   - M1, the identity-mapped 4 GiB guest space: done (`1fc6895`). Guest
@@ -518,7 +605,18 @@ evidence: `port/lifted_live/milestones.json`.
     and `CreateThread` as host threads (34 worker threads in the ladder's
     run: 4 ended, 30 still running at its end).
     Step 7, calls compared per thread, is open: `compare_orig.py --entry`
-    stops before the game's first `CreateThread`.
+    stops before the game's first `CreateThread`; its furthest stop is the
+    main thread's first `_beginthreadex` (`0x1169b63d`, the gate's
+    `first-thread` step). The original with its threads running is
+    repeatable to the VFS line (`compare_orig.py --repeat`,
+    `port/lifted_live/repeat_100e8e69.json`): the 25 threads the DLL starts
+    make identical calls from run to run, and the main thread's 1,406,481
+    calls differ only where the engine allocator calls `VirtualAlloc`
+    (returning to `0x10123fbb`). `TryAcquireSRWLockExclusive` and
+    `SleepConditionVariableSRW` (exclusive mode) are shimmed and tested
+    against Windows (`0398988`); `check_atomic.py` (the gate's `atomic` step)
+    holds the `live_lock_*` helpers to the locked instructions, also with
+    eight threads on shared cells.
   - M3, exceptions and page protections: done (`070f13f`, merged as
     `95f91be`): `RaiseException` and `RtlUnwind` walk the guest `fs:[0]`
     chain, `VirtualProtect` applies to the host pages, and a host fault at a
@@ -533,8 +631,11 @@ evidence: `port/lifted_live/milestones.json`.
   - M4, the native tier and its pilot: two stand-ins only (`2538c25`;
     `0x1156a650` and `0x1018ce70`, checked by `check_native.py`), off unless
     `LIVE_NATIVE=1` since `a8afbd9`. The hang behind that default was the
-    `PeekMessageW` shim's null message pointer, fixed in `6f0559d`; the
-    default has not been revisited. Not started: structure headers, the
+    `PeekMessageW` shim's null message pointer, fixed in `6f0559d`. On the
+    Pydna replay the stand-ins cut the battle load from about 102 s to about
+    69 s with identical tick logs, and they count their calls, which
+    `live.exe` reports (`5e20459`); the default stays off until the owner
+    decides. Not started: structure headers, the
     adapter generator, the bit-exact admission gate, the pilot and a status
     axis for native functions.
   - M5, scale-out: not started. For the third-party code it would bind,
@@ -547,7 +648,14 @@ evidence: `port/lifted_live/milestones.json`.
     `0x10102350`: the second sets the flag `0x11af4229` when `ullTotalVirtual`
     of the `GlobalMemoryStatusEx` result the first caches at `0x11af4098` is
     above `0x80000000`; the runner's shim answers `g_vm_hi`, `0xfffe0000`
-    unless `--mirror` is given, so the flag is set.
+    unless `--mirror` is given, so the flag is set. Guest memory in the
+    gate's battle run (`f9c5eb0`, 2026-12-01): at most 1,524 MiB reserved and
+    1,320 MiB committed of the 4,095.8 MiB guest range; at the conflict probe
+    `0x1018583f` 1,307.8 MiB reserved, 2,788.0 MiB free, the largest free run
+    1,532.6 MiB. The runner heap carves blocks over 64 KiB in whole pages from
+    the top: 94.0 MiB carved at most of 240 MiB (155.5 MiB before), 92.9 MiB
+    held, 87.5 MiB of it Direct3D mirror shadows. Every run's `status.json`
+    has these under `memory`.
 
 ## Type-recovery layers
 
