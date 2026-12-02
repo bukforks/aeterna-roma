@@ -216,6 +216,30 @@ static void test_filter(void) {
     CHECK(take(4u, &m) == WM_KEYUP);
 }
 
+/* F:close: a WM_CLOSE with wParam and lParam 0 at the mouse's position; it moves nothing and holds nothing. */
+static void test_close(void) {
+    MSG m;
+    char buf[256];
+    uint8_t di[16] = {0};
+    reset("0:move:10,20;on:TIME TO FIRST FRAME;100:close");
+    CHECK(g_s.n == 2u && g_s.ev[1].kind == INP_CLOSE && g_s.ev[1].group == 1u);
+    CHECK(take(0u, &m) == WM_MOUSEMOVE);
+    CHECK(take(5000u, &m) == 0u); /* waits for its line */
+    CHECK(inp_log(&g_s, "***  TIME TO FIRST FRAME: 146seconds", 28u));
+    CHECK(take(127u, &m) == 0u);
+    CHECK(take(128u, &m) == WM_CLOSE && m.wParam == 0u && m.lParam == 0 && m.pt.x == 1010 && m.pt.y == 220);
+    CHECK(g_s.x == 10 && g_s.y == 20 && g_s.buttons == 0u && !inp_vk_down(&g_s, VK_LBUTTON));
+    inp_di_mouse(&g_s, di, 16u);
+    CHECK(((LONG *)di)[0] == 10 && ((LONG *)di)[1] == 20 && di[12] == 0u); /* the move's motion only */
+    CHECK(take(1000u, &m) == 0u);
+    reset("3:close");
+    CHECK(!inp_next(&g_s, 3u, WM_KEYFIRST, WM_KEYLAST, 1, ORIGIN, CLIENT, &m)); /* a filter that leaves it out */
+    CHECK(take(3u, &m) == WM_CLOSE);
+    memset(&g_s, 0, sizeof g_s);
+    CHECK(strcmp(inp_parse(&g_s, "3:close:1,2", buf, sizeof buf), "close takes no argument") == 0);
+    CHECK(strstr(INP_USAGE, "F:close") != NULL);
+}
+
 static void test_triggers(void) {
     MSG m;
     /* lines of the game's log from a recorded run */
@@ -313,6 +337,7 @@ int main(void) {
     test_modifiers();
     test_filter();
     test_triggers();
+    test_close();
     CHECK(strstr(INP_USAGE, "on:TEXT") != NULL && strstr(INP_USAGE, "client area") != NULL);
     if (g_failed != 0u) {
         printf("test_live_input: %u of %u checks FAILED\n", g_failed, g_checks);

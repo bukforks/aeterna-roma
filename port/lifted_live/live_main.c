@@ -2,15 +2,20 @@
  * live_main.c - live runner for the lifted engine code.
  *
  *   live.exe --image <image.bin> [--game-dir <dir>] [--max-insns <n>] [--max-frames <n>] [--max-seconds <s>]
- *            [--stop-after SPEC[+S]] [--trace <n>] [--input <events>]  (scripted keyboard and mouse: live_input.c)
+ *            [--stop-after SPEC[+S]] [--stop-file <path>] [--trace <n>] [--input <events>]
+ *            (scripted keyboard and mouse: live_input.c)
  *
  * --max-frames and --max-seconds end the run cleanly at that many presented frames, or seconds after the DLL entry
  * call: every guest thread leaves at its next import call, the report (counts, imports called, probe hits) is printed
  * and the exit code is 0. --stop-after does the same S seconds after a probe address is first executed or the game
- * first logs a line holding a text (INP_STOP_USAGE). The instruction budget (--max-insns, 0 for none) ends it with a
- * STOP line and exit code 1. --import-times F times every import call from the F-th Present on and adds that
+ * first logs a line holding a text (INP_STOP_USAGE); --stop-file within a second of a file of that path appearing
+ * (a driver's clean stop from outside, stop_file_thread). The instruction budget (--max-insns, 0 for none) ends it
+ * with a STOP line and exit code 1. --import-times F times every import call from the F-th Present on and adds that
  * window's frames, instructions by thread, import times and Direct3D copies to the report (window_start).
- * --stop-file PATH ends the run as --max-seconds does once PATH exists (stop_file_thread).
+ *
+ * The game's own end (launcher_end, process_exit): when entry_point returns, the runner does what Rome2.exe does
+ * after it, and a guest ExitProcess ends the process as Windows does, with the DLL's DLL_PROCESS_DETACH; the exit
+ * code is then Rome2.exe's 0 or the guest's.
  *
  * Loads the mapped game image into a flat 4 GiB guest address space, binds
  * every import slot to a host implementation (shim) where one exists, and
@@ -130,6 +135,9 @@ static volatile LONG64 g_present_background = 0; /* of them, made while the game
 static volatile LONG g_frame_limit_hit = 0;
 static uint64_t g_max_seconds = 0ull;    /* --max-seconds: wall-clock limit from the DLL entry call, 0 none */
 static volatile LONG g_time_limit_hit = 0;
+static char g_stop_file[MAX_PATH] = "";  /* --stop-file: the run ends cleanly once a file of this path exists */
+static volatile LONG g_stop_file_hit = 0;
+static uint64_t g_stop_file_ms;          /* when it was seen, from the DLL entry call */
 static volatile LONG g_d3d_fail_logged = 0;
 
 static HWND g_main_hwnd = NULL;
@@ -256,6 +264,26 @@ static void stop(const char *fmt, ...) {
 static void die(const char *what) {
     fprintf(stderr, "live: %s\n", what);
     exit(2);
+}
+
+/* ---- the process's end (process_exit) ----
+ * g_exit_tid is the thread that ends the process (a guest ExitProcess, or the launcher's end once entry_point has
+ * returned). ExitProcess ends every other thread before the DLLs get DLL_PROCESS_DETACH; here every other guest
+ * thread stops at its next transfer of control and never runs guest code again (a thread waiting inside a shim stays
+ * there). It holds no runner lock there: the DLL entry calls of a worker (thread attach and detach) check first.
+ * g_self_refs counts the references to the game DLL as the Windows loader would: Rome2.exe's LoadLibrary, and one
+ * more for each GetModuleHandleEx or LoadLibrary of it that takes one (the CRT's _beginthreadex: 0x1169b624), one less
+ * for each FreeLibrary and FreeLibraryAndExitThread of it (the CRT's thread end: 0x1169b5df). */
+static volatile LONG g_exit_tid, g_exit_parked;
+static volatile LONG g_self_refs = 1, g_self_pinned;
+
+static void exit_park_if_other(void) {
+    if (g_exit_tid != 0 && (DWORD)g_exit_tid != GetCurrentThreadId()) {
+        _InterlockedIncrement(&g_exit_parked);
+        for (;;) {
+            Sleep(INFINITE);
+        }
+    }
 }
 
 /* ---- guest virtual memory ---------------------------------------------------------
@@ -549,18 +577,23 @@ static uint32_t import_addr(const char *dll, const char *name, uint32_t iat) {
     return IMPORT_BASE + i * IMPORT_STEP;
 }
 
-/* Module handle for a file name; the path and a missing ".dll" do not matter. */
-static uint32_t module_handle(const char *path) {
-    char name[64];
+/* A module's file name as the runner keeps it: lower case, without the path, ".dll" added when there is no dot. */
+static void module_key(const char *path, char *name, size_t cap) {
     const char *base = path, *p;
-    uint32_t i;
     for (p = path; *p != '\0'; ++p) {
         if (*p == '\\' || *p == '/') {
             base = p + 1;
         }
     }
-    snprintf(name, sizeof name, strchr(base, '.') != NULL ? "%s" : "%s.dll", base);
+    snprintf(name, cap, strchr(base, '.') != NULL ? "%s" : "%s.dll", base);
     _strlwr(name);
+}
+
+/* Module handle for a file name; the path and a missing ".dll" do not matter. */
+static uint32_t module_handle(const char *path) {
+    char name[64];
+    uint32_t i;
+    module_key(path, name, sizeof name);
     if (strcmp(name, SELF_DLL) == 0) {
         return LM_IMAGE_BASE;
     }
@@ -711,8 +744,28 @@ SHIM(OutputDebugStringW) {
     input_log(buf);
     return 0u;
 }
-SHIM(ExitProcess) { stop("guest called ExitProcess(%u)", a[0]); return 0u; }
-SHIM(TerminateProcess) { stop("guest called TerminateProcess(%08x, %u)", a[0], a[1]); return 0u; }
+static int process_exit(const char *why);
+static void report(int stopped);
+/* The process ends as ExitProcess(code) ends it on Windows: the other guest threads stop, the DLL gets
+ * DLL_PROCESS_DETACH (lpReserved 1) on this thread, then the report, and live.exe's exit code is the guest's (1 when
+ * the display mode changed, as for every run). The DLL CRT's exit() comes here from 0x1168d2a7. A second
+ * ExitProcess while the first one's detach runs ends the process at once, as on Windows. */
+SHIM(ExitProcess) {
+    int stopped = 0;
+    (void)c;
+    printf("REACHED: guest ExitProcess(%u), called from %08x on thread %lu at frame %llu\n", a[0], a[-1],
+           GetCurrentThreadId(), (unsigned long long)g_present_count);
+    if (g_exit_tid == 0) {
+        stopped = process_exit("the guest's ExitProcess");
+    }
+    report(stopped && g_stop[0] != '\0');
+    fflush(NULL);
+    TerminateProcess(GetCurrentProcess(), g_display_changed || (stopped && g_stop[0] != '\0') ? 1u : a[0]);
+    return 0u;
+}
+/* TerminateProcess stays a STOP that names its caller: the image refers to its import slot at 188 places, the CRT's
+ * exit path (0x1168d295) only when its process-end policy (0x116a8c48) does not say ExitProcess. */
+SHIM(TerminateProcess) { stop("guest called TerminateProcess(%08x, %u) from %08x", a[0], a[1], a[-1]); return 0u; }
 
 /* ---- shims: guest x86 SEH (RaiseException, RtlUnwind) ------------------------------------------ */
 
@@ -1211,17 +1264,86 @@ SHIM(GetTickCount64) {
 
 /* Modules. Handles other than the game DLL stand for a name; GetProcAddress
  * hands out an import slot, so an unimplemented function stops the run only
- * when it is called. */
-SHIM(GetModuleHandleA) { return a[0] == 0u ? FAKE_EXE : module_handle((const char *)GP(a[0])); }
+ * when it is called.
+ *
+ * GetModuleHandle answers only for a module the original process has: the executable, the game DLL, the DLLs of
+ * the image's import table, ntdll.dll, kernel32.dll and kernelbase.dll (in every process), the API set names
+ * (api-ms-win-*, which resolve to them), and a name a LoadLibrary shim has answered with a handle. Any other name is
+ * a module never loaded: NULL and ERROR_MOD_NOT_FOUND, and one [module] line per name. The image's GetModuleHandle
+ * sites name kernel32 (0x10004755, 0x10104d0d, 0x1011573b), ntdll.dll (0x11303a9e), d3d9.dll (0x11462541, an import),
+ * api-ms-win-core-synch-l1-2-0.dll and kernel32.dll (0x11683938, 0x11683949, 0x11686de8), XAudio2_7.dll
+ * (0x1166c539, once XAudio2 is made) and mscoree.dll (0x1168d2ff, the DLL CRT's exit path, which calls
+ * CorExitProcess only when that module is there). */
+static uint32_t data_dir(uint32_t n);
+static char g_loaded[64][64], g_absent[32][64];
+static uint32_t g_nloaded, g_nabsent;
+
+static int module_present(const char *path) {
+    char name[64];
+    uint32_t d, i;
+    module_key(path, name, sizeof name);
+    if (strcmp(name, SELF_DLL) == 0 || strcmp(name, "ntdll.dll") == 0 || strcmp(name, "kernel32.dll") == 0
+        || strcmp(name, "kernelbase.dll") == 0 || strncmp(name, "api-ms-win-", 11u) == 0) {
+        return 1;
+    }
+    for (d = data_dir(1u); d != 0u && rd32(d + 12u) != 0u; d += 20u) {
+        if (_stricmp((const char *)GP(LM_IMAGE_BASE + rd32(d + 12u)), name) == 0) {
+            return 1;
+        }
+    }
+    for (i = 0u; i < g_nloaded; ++i) {
+        if (strcmp(g_loaded[i], name) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+/* A LoadLibrary shim answered path with a handle: the module is in the process from now on. */
+static void module_now_loaded(const char *path) {
+    char name[64];
+    module_key(path, name, sizeof name);
+    if (!module_present(name) && g_nloaded < sizeof g_loaded / sizeof g_loaded[0]) {
+        strcpy(g_loaded[g_nloaded++], name);
+    }
+    if (strcmp(name, SELF_DLL) == 0) {
+        _InterlockedIncrement(&g_self_refs);
+    }
+}
+/* GetModuleHandle of a name: its handle, or 0 with ERROR_MOD_NOT_FOUND for a module never loaded. */
+static uint32_t module_lookup(const char *path, const char *api, uint32_t caller) {
+    char name[64];
+    uint32_t i;
+    if (module_present(path)) {
+        return module_handle(path);
+    }
+    module_key(path, name, sizeof name);
+    for (i = 0u; i < g_nabsent && strcmp(g_absent[i], name) != 0; ++i) {
+    }
+    if (i == g_nabsent && g_nabsent < sizeof g_absent / sizeof g_absent[0]) {
+        strcpy(g_absent[g_nabsent++], name);
+        printf("[module] %s(\"%s\") from %08x: not loaded, NULL\n", api, path, caller);
+    }
+    wr32(FS_BASE + TEB_LAST_ERROR, ERROR_MOD_NOT_FOUND);
+    return 0u;
+}
+/* A reference to the game DLL taken (GetModuleHandleEx without GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT). */
+static void self_reference(uint32_t flags) {
+    if ((flags & GET_MODULE_HANDLE_EX_FLAG_PIN) != 0u) {
+        _InterlockedExchange(&g_self_pinned, 1);
+    } else {
+        _InterlockedIncrement(&g_self_refs);
+    }
+}
+SHIM(GetModuleHandleA) { return a[0] == 0u ? FAKE_EXE : module_lookup((const char *)GP(a[0]), "GetModuleHandleA", a[-1]); }
 SHIM(GetModuleHandleW) {
     char name[MAX_PATH];
     if (a[0] == 0u) {
         return FAKE_EXE;
     }
     narrow(a[0], name, sizeof name);
-    return module_handle(name);
+    return module_lookup(name, "GetModuleHandleW", a[-1]);
 }
-static uint32_t module_handle_ex(uint32_t flags, uint32_t name_or_addr, int is_wide, uint32_t out_ptr) {
+static uint32_t module_handle_ex(uint32_t flags, uint32_t name_or_addr, int is_wide, uint32_t out_ptr, uint32_t caller) {
     uint32_t h = 0u;
     if (out_ptr == 0u) {
         wr32(FS_BASE + TEB_LAST_ERROR, ERROR_INVALID_PARAMETER);
@@ -1237,6 +1359,9 @@ static uint32_t module_handle_ex(uint32_t flags, uint32_t name_or_addr, int is_w
             wr32(FS_BASE + TEB_LAST_ERROR, ERROR_MOD_NOT_FOUND);
             return 0u;
         }
+        if (h == LM_IMAGE_BASE && (flags & GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT) == 0u) {
+            self_reference(flags);
+        }
         wr32(out_ptr, h);
         return 1u;
     }
@@ -1245,15 +1370,18 @@ static uint32_t module_handle_ex(uint32_t flags, uint32_t name_or_addr, int is_w
     } else if (is_wide) {
         char name[MAX_PATH];
         narrow(name_or_addr, name, sizeof name);
-        h = module_handle(name);
+        h = module_lookup(name, "GetModuleHandleExW", caller);
     } else {
-        h = module_handle((const char *)GP(name_or_addr));
+        h = module_lookup((const char *)GP(name_or_addr), "GetModuleHandleExA", caller);
+    }
+    if (h == LM_IMAGE_BASE && (flags & GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT) == 0u) {
+        self_reference(flags);
     }
     wr32(out_ptr, h);
     return h != 0u ? 1u : 0u;
 }
-SHIM(GetModuleHandleExA) { return module_handle_ex(a[0], a[1], 0, a[2]); }
-SHIM(GetModuleHandleExW) { return module_handle_ex(a[0], a[1], 1, a[2]); }
+SHIM(GetModuleHandleExA) { return module_handle_ex(a[0], a[1], 0, a[2], a[-1]); }
+SHIM(GetModuleHandleExW) { return module_handle_ex(a[0], a[1], 1, a[2], a[-1]); }
 static int is_optional_absent_dll(const char *path) {
     static const char *const absent[] = {
         "atiadlxx.dll", "atiadlxy.dll", "aticfx32.dll", "aticfx64.dll",
@@ -1276,6 +1404,7 @@ SHIM(LoadLibraryA) {
         wr32(FS_BASE + TEB_LAST_ERROR, ERROR_MOD_NOT_FOUND);
         return 0u;
     }
+    module_now_loaded(p);
     return module_handle(p);
 }
 SHIM(LoadLibraryW) {
@@ -1290,11 +1419,17 @@ SHIM(LoadLibraryW) {
         wr32(FS_BASE + TEB_LAST_ERROR, ERROR_MOD_NOT_FOUND);
         return 0u;
     }
+    module_now_loaded(name);
     return module_handle(name);
 }
 SHIM(LoadLibraryExA) { return sh_LoadLibraryA(c, a); }
 SHIM(LoadLibraryExW) { return sh_LoadLibraryW(c, a); }
-SHIM(FreeLibrary) { return 1u; }
+SHIM(FreeLibrary) {
+    if (a[0] == LM_IMAGE_BASE) {
+        _InterlockedDecrement(&g_self_refs);
+    }
+    return 1u;
+}
 /* Every name GetProcAddress finds gets an address, shim or not: a null answer would send the caller (the CRT's table
  * of newer Windows functions, for one) down another path than the original's, and a call of a name without a shim
  * stops the run. Each name handed out without a shim is one "[getprocaddress]" line, the first time, and a row of the
@@ -2103,6 +2238,7 @@ static DWORD WINAPI worker_thread_proc(LPVOID raw) {
         wr32(p->teb + 0x1000u, p->tls_block);
     }
 
+    exit_park_if_other(); /* not into the DLL entry while another thread ends the process */
     if (g_dll_entry != 0u && g_stopping == 0) {
         EnterCriticalSection(&g_loader_lock);
         if (g_stopping == 0) {
@@ -2114,6 +2250,7 @@ static DWORD WINAPI worker_thread_proc(LPVOID raw) {
         guest_call(p->start, 1u, &p->param);
     }
     exit_code = g_thread_exiting ? g_thread_exit_code : g_c->r[LM_EAX];
+    exit_park_if_other(); /* a thread ExitProcess ends gets no DLL_THREAD_DETACH */
     if (g_stopping == 0) {
         g_thread_exiting = 0;
         for (i = 0u; i < TLS_SLOTS && g_stopping == 0; ++i) {
@@ -2146,6 +2283,42 @@ static DWORD WINAPI worker_thread_proc(LPVOID raw) {
     g_c = NULL;
     free(p);
     return exit_code;
+}
+
+/* The process ends as ExitProcess ends it (Windows: the other threads end, then every DLL gets DLL_PROCESS_DETACH with
+ * lpReserved nonzero, on the exiting thread, under the loader lock): the other guest threads stop at their next
+ * transfer (up to 2 s is given for it; a thread that waits inside a shim stays there), then the DLL entry runs with
+ * DLL_PROCESS_DETACH and lpReserved 1. The loader lock is taken when it is free within 2 s: a thread that was stopped
+ * cannot hold it (exit_park_if_other runs before a worker's DLL entry calls). Returns 1 when the run stopped. */
+static int process_exit(const char *why) {
+    uint32_t args[3] = {LM_IMAGE_BASE, DLL_PROCESS_DETACH, 1u};
+    DWORD t0 = GetTickCount();
+    LONG others;
+    int stopped = 0, locked = 0;
+    _InterlockedExchange(&g_exit_tid, (LONG)GetCurrentThreadId());
+    AcquireSRWLockShared(&g_workers_lock);
+    others = (LONG)g_nworkers; /* the workers and the main thread, less this one */
+    ReleaseSRWLockShared(&g_workers_lock);
+    while (g_exit_parked < others && GetTickCount() - t0 < 2000u) {
+        Sleep(10u);
+    }
+    while (!(locked = TryEnterCriticalSection(&g_loader_lock)) && GetTickCount() - t0 < 4000u) {
+        Sleep(10u);
+    }
+    printf("[exit] %s: %ld of %ld other guest threads stopped at their next transfer, the rest wait inside a call; "
+           "DLL_PROCESS_DETACH (lpReserved 1) on thread %lu%s, module references %ld%s\n", why, (long)g_exit_parked,
+           (long)others, GetCurrentThreadId(), locked ? "" : " without the loader lock (not free in 4 s)",
+           (long)g_self_refs, g_self_pinned ? " (pinned)" : "");
+    if (g_dll_entry != 0u) {
+        stopped = guest_call(g_dll_entry, 3u, args);
+        if (!stopped) {
+            printf("REACHED: DLL entry returned %u for DLL_PROCESS_DETACH (process exit, lpReserved 1)\n", g_c->r[LM_EAX]);
+        }
+    }
+    if (locked) {
+        LeaveCriticalSection(&g_loader_lock);
+    }
+    return stopped;
 }
 
 SHIM(CreateThread) {
@@ -2199,7 +2372,14 @@ SHIM(CreateThread) {
     return HANDLE32(h);
 }
 SHIM(ExitThread) { g_thread_exit_code = a[0]; g_thread_exiting = 1; return 0u; }
-SHIM(FreeLibraryAndExitThread) { g_thread_exit_code = a[1]; g_thread_exiting = 1; return 0u; }
+SHIM(FreeLibraryAndExitThread) {
+    if (a[0] == LM_IMAGE_BASE) {
+        _InterlockedDecrement(&g_self_refs);
+    }
+    g_thread_exit_code = a[1];
+    g_thread_exiting = 1;
+    return 0u;
+}
 SHIM(ResumeThread) { uint32_t r = ResumeThread(H(a[0])); LAST_ERROR(); return r; }
 SHIM(SetThreadPriority) { uint32_t r = (uint32_t)SetThreadPriority(H(a[0]), (int)a[1]); LAST_ERROR(); return r; }
 SHIM(SetThreadAffinityMask) {
@@ -4991,6 +5171,9 @@ static int run(uint32_t ceil) {
         if (g_stopping != 0) {
             goto done;
         }
+        if (g_exit_tid != 0) {
+            exit_park_if_other(); /* another thread ends the process: this one runs no more guest code */
+        }
         if (g_thread_exiting) {
             stopped = 0;
             goto done;
@@ -5378,6 +5561,88 @@ call:
     return guest_call(entry, 9u, args);
 }
 
+/* What Rome2.exe does once entry_point has returned (the pinned Rome2.exe, 0x4024c3-0x402590 of WinMain, then its C
+ * runtime): AL is kept (0x4024c3) and the DLL freed (FreeLibrary at 0x4024c6); a nonzero AL makes it start itself
+ * again (GetStartupInfoW, GetCommandLineW, CreateProcessW at 0x4024ff); it writes last_game_version = 0x20004 under
+ * HKCU (RegSetValueExA at 0x40257a) and WinMain returns 0 (0x402587), which its C runtime passes to exit (0x40abba):
+ * ExitProcess(0), its process-end policy being that of a desktop program (0x4152de). The FreeLibrary sends the DLL
+ * DLL_PROCESS_DETACH (lpReserved 0) only when it drops the last reference; otherwise the DLL gets it from the
+ * ExitProcess, lpReserved 1, after the other threads have ended. The runner starts nothing and writes no registry
+ * value: it says so. Returns 1 when the run stopped. */
+static int launcher_end(uint32_t al) {
+    LONG refs = _InterlockedDecrement(&g_self_refs);
+    uint32_t workers;
+    int stopped = 0;
+    AcquireSRWLockShared(&g_workers_lock);
+    workers = g_nworkers;
+    ReleaseSRWLockShared(&g_workers_lock);
+    printf("[launcher] FreeLibrary of the game DLL (Rome2.exe 0x4024c6): %ld module references left%s, %u guest worker "
+           "threads running\n", (long)refs, g_self_pinned ? ", pinned" : "", workers);
+    if (refs <= 0 && !g_self_pinned && g_dll_entry != 0u) {
+        uint32_t args[3] = {LM_IMAGE_BASE, DLL_PROCESS_DETACH, 0u};
+        EnterCriticalSection(&g_loader_lock);
+        stopped = guest_call(g_dll_entry, 3u, args);
+        LeaveCriticalSection(&g_loader_lock);
+        if (!stopped) {
+            printf("REACHED: DLL entry returned %u for DLL_PROCESS_DETACH (FreeLibrary, lpReserved 0)\n", g_c->r[LM_EAX]);
+        }
+    }
+    if (al != 0u) {
+        printf("[launcher] entry_point returned %u: Rome2.exe would start itself again (CreateProcessW at 0x4024ff); "
+               "this runner does not\n", al);
+    }
+    printf("[launcher] Rome2.exe's RegSetValueExA of last_game_version = 0x20004 under HKCU (0x40257a) is skipped: a "
+           "run writes no registry value\n");
+    if (stopped || g_stopping != 0) {
+        return stopped;
+    }
+    printf("[launcher] WinMain returns 0 (Rome2.exe 0x402587); its C runtime ends the process: ExitProcess(0)\n");
+    if (refs > 0 || g_self_pinned) {
+        stopped = process_exit("Rome2.exe's ExitProcess(0)");
+    }
+    if (!stopped && g_stopping == 0) {
+        printf("REACHED: process exit, code 0\n");
+    }
+    return stopped;
+}
+
+/* The executable's headers at its base (FAKE_EXE), read-only, as the loader maps them: the DLL CRT's exit path reads
+ * them through GetModuleHandleW(NULL) (0x1168d2b0-0x1168d2e2: is it a managed program?). Rome2.exe of the game folder;
+ * not with --mirror, whose executable is another. */
+static void map_exe_headers(void) {
+    char path[MAX_PATH + 16];
+    uint8_t head[0x1000];
+    size_t n;
+    FILE *f;
+    snprintf(path, sizeof path, "%s\\Rome2.exe", g_game_dir);
+    f = fopen(path, "rb");
+    n = f != NULL ? fread(head, 1u, sizeof head, f) : 0u;
+    if (f != NULL) {
+        fclose(f);
+    }
+    if (n < 0x40u || head[0] != 'M' || head[1] != 'Z') {
+        printf("launcher: %s not readable: the executable's headers are not mapped\n", path);
+        return;
+    }
+    {
+        uint32_t nt, size_of_headers;
+        memcpy(&nt, head + 0x3cu, 4u);
+        if (nt > n - 0x40u || memcmp(head + nt, "PE\0\0", 4u) != 0) {
+            printf("launcher: %s is not a PE file: the executable's headers are not mapped\n", path);
+            return;
+        }
+        memcpy(&size_of_headers, head + nt + 24u + 60u, 4u); /* the rest of the page is zero, as mapped */
+        if (size_of_headers < n) {
+            n = size_of_headers;
+        }
+    }
+    vm_set(FAKE_EXE, FAKE_EXE + 0x1000u, PG_COMMITTED, KEEP_BASE);
+    memcpy(GP(FAKE_EXE), head, n);
+    if (g_page_prot) {
+        vm_protect(FAKE_EXE, FAKE_EXE + 0x1000u, PAGE_READONLY);
+    }
+}
+
 static void bind_imports(void) {
     uint32_t d = data_dir(1u);
     for (; d != 0u && rd32(d + 12u) != 0u; d += 20u) {
@@ -5613,16 +5878,19 @@ static DWORD WINAPI time_limit_thread(LPVOID unused) {
     return 0u;
 }
 
-/* --stop-file PATH: a host thread that ends the run the way --max-seconds does once PATH exists (it looks every
- * 250 ms), so that a launcher watching what live.exe cannot see (battle_ticks.py: the battle's last tick log) can end
+/* --stop-file: a host thread that looks for the file once a second and, when it is there, ends the run the way
+ * --max-seconds does (a driver's clean stop: the report is printed and the exit code is 0), so that a launcher
+ * watching what live.exe cannot see (battle_ticks.py: the battle's last tick log, a line of the run's output) can end
  * the run with its report. */
-static char g_stop_file[MAX_PATH];
-static volatile LONG g_file_stop_hit = 0;
 static DWORD WINAPI stop_file_thread(LPVOID unused) {
     (void)unused;
-    while (WaitForSingleObject(g_stop_event, 250u) == WAIT_TIMEOUT) {
+    while (WaitForSingleObject(g_stop_event, 1000u) == WAIT_TIMEOUT) {
         if (GetFileAttributesA(g_stop_file) != INVALID_FILE_ATTRIBUTES) {
-            _InterlockedExchange(&g_file_stop_hit, 1);
+            LARGE_INTEGER now, freq;
+            QueryPerformanceCounter(&now);
+            QueryPerformanceFrequency(&freq);
+            g_stop_file_ms = (uint64_t)(now.QuadPart - g_started.QuadPart) * 1000u / (uint64_t)freq.QuadPart;
+            _InterlockedExchange(&g_stop_file_hit, 1);
             _InterlockedExchange(&g_stopping, 1);
             SetEvent(g_stop_event);
             break;
@@ -5808,12 +6076,13 @@ static void report(int stopped) {
     } else if (g_time_limit_hit != 0 && g_stop[0] == '\0') {
         printf("REACHED: ran %llu s, %llu frames presented (stopped at --max-seconds %llu)\n",
                (unsigned long long)g_max_seconds, (unsigned long long)g_present_count, (unsigned long long)g_max_seconds);
-    } else if (g_file_stop_hit != 0 && g_stop[0] == '\0') {
-        printf("REACHED: stopped when %s appeared, %llu frames presented (--stop-file)\n", g_stop_file,
-               (unsigned long long)g_present_count);
     } else if (g_event_stop_hit != 0 && g_stop[0] == '\0') {
         printf("REACHED: stopped %u s after %s, %llu frames presented (--stop-after)\n", g_stop_after.seconds,
                g_stop_after_what, (unsigned long long)g_present_count);
+    } else if (g_stop_file_hit != 0 && g_stop[0] == '\0') {
+        printf("REACHED: stop file seen after %llu.%03llu s, %llu frames presented (--stop-file %s)\n",
+               (unsigned long long)(g_stop_file_ms / 1000u), (unsigned long long)(g_stop_file_ms % 1000u),
+               (unsigned long long)g_present_count, g_stop_file);
     } else if (stopped || g_stopping != 0) {
         const uint32_t *rr = g_stopping != 0 ? g_stop_r : g_c->r;
         uint32_t reip = g_stopping != 0 ? g_stop_eip : g_c->eip;
@@ -6027,6 +6296,8 @@ int main(int argc, char **argv) {
                 exit(2);
             }
             g_stop_after_on = 1;
+        } else if (strcmp(argv[i], "--stop-file") == 0) {
+            if (GetFullPathNameA(argv[i + 1], sizeof g_stop_file, g_stop_file, NULL) == 0u) die("--stop-file: not a path");
         } else if (strcmp(argv[i], "--screenshot") == 0) {
             GetFullPathNameA(argv[i + 1], sizeof g_screenshot_path, g_screenshot_path, NULL);
         } else if (strcmp(argv[i], "--screenshot-frame") == 0) {
@@ -6043,8 +6314,6 @@ int main(int argc, char **argv) {
             GetFullPathNameA(argv[i + 1], sizeof g_cov_out, g_cov_out, NULL); /* before the game directory is entered */
         } else if (strcmp(argv[i], "--import-times") == 0) {
             g_window_from = strtoull(argv[i + 1], NULL, 0);
-        } else if (strcmp(argv[i], "--stop-file") == 0) {
-            GetFullPathNameA(argv[i + 1], sizeof g_stop_file, g_stop_file, NULL);
         } else if (strcmp(argv[i], "--trace") == 0) {
             g_trace = strtoull(argv[i + 1], NULL, 0);
         } else if (strcmp(argv[i], "--survey") == 0) {
@@ -6095,7 +6364,9 @@ int main(int argc, char **argv) {
     }
     if (image == NULL) {
         die("usage: live --image <image.bin> [--game-dir <dir>] [--max-insns <n>] [--max-frames <n>] [--max-seconds <s>]\n"
-            "            [--stop-after SPEC[+S]] [--trace <n>] [--input <events>] [--cov-out <file>]\n"
+            "            [--stop-after SPEC[+S]] [--stop-file <path>] [--trace <n>] [--input <events>] [--cov-out <file>]\n"
+            "  --stop-file <path>     end the run cleanly within a second of a file of that path appearing (it must not\n"
+            "                        exist at the start)\n"
             INP_STOP_USAGE
             INP_USAGE);
     }
@@ -6162,6 +6433,9 @@ int main(int argc, char **argv) {
     if (g_page_prot) {
         protect_image();
     }
+    if (g_exe_path[0] == '\0') {
+        map_exe_headers();
+    }
     /* The launcher runs in the game directory; relative paths the engine opens are relative to it. */
     if (!SetCurrentDirectoryA(g_game_dir)) {
         die("cannot enter the game directory");
@@ -6191,9 +6465,11 @@ int main(int argc, char **argv) {
         CloseHandle(timer);
     }
     if (g_stop_file[0] != '\0') {
-        HANDLE watch = CreateThread(NULL, 0u, stop_file_thread, NULL, 0u, NULL);
-        if (watch == NULL) die("cannot start the --stop-file thread");
-        CloseHandle(watch);
+        HANDLE watcher;
+        if (GetFileAttributesA(g_stop_file) != INVALID_FILE_ATTRIBUTES) die("--stop-file: the file exists already");
+        watcher = CreateThread(NULL, 0u, stop_file_thread, NULL, 0u, NULL);
+        if (watcher == NULL) die("cannot start the --stop-file thread");
+        CloseHandle(watcher);
     }
     stopped = guest_call(g_dll_entry, 3u, args);
     if (g_rec != NULL && record_stop == 0u) {
@@ -6211,6 +6487,9 @@ int main(int argc, char **argv) {
         stopped = launch();
         if (!stopped) {
             printf("REACHED: entry_point returned %u\n", g_c->r[LM_EAX] & 0xffu);
+            if (g_rec == NULL) {
+                stopped = launcher_end(g_c->r[LM_EAX] & 0xffu);
+            }
         }
     }
     if (g_rec != NULL) {
@@ -6221,6 +6500,6 @@ int main(int argc, char **argv) {
         return 1; /* the desktop's display mode changed while the run lasted: no run may (report()'s line) */
     }
     return (stopped || g_stopping != 0)
-           && !((g_frame_limit_hit != 0 || g_time_limit_hit != 0 || g_event_stop_hit != 0 || g_file_stop_hit != 0)
+           && !((g_frame_limit_hit != 0 || g_time_limit_hit != 0 || g_event_stop_hit != 0 || g_stop_file_hit != 0)
                 && g_stop[0] == '\0');
 }

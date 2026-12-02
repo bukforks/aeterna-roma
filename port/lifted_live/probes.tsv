@@ -1,3 +1,22 @@
 address	what (scripts/lift/live_probes.py: every live build reports the first execution of these)
 1018583f	0x10185780 passes the BattleConflictPhaseCommenced event to 0x1016d9f0: the battle's conflict phase starts (milestones.py, rung "battle")
 101857d0	0x10185780 passes the BattleDeploymentPhaseCommenced event to 0x1016d9f0: the battle's deployment phase starts
+11049c35	the front end's component handler 0x11049b70 goes on past its button_quit test (0x100f28e0 at 0x11049c25 matched the name "button_quit", 0x11860068): the front end's Quit button
+11211180	0x11211180 builds the quit dialog: ui\Common UI\dialogue_box (0x1186022c) with the text quit_warning, quit_battle or quit_game_main (0x112111a3-0x112111bc)
+10eba53b	0x10eba2f0 passes the UICreated event (vtable 0x11837da4) to 0x10cb8880
+1105ae1e	0x1105ad90 passes the UICreated event (vtable 0x11837da4) to 0x10cb8880
+110fcbdd	0x110fbcf0 passes the UICreated event (vtable 0x11837da4) to 0x10cb8880
+11056dba	0x110567b0 passes the FrontendScreenTransition event (vtable 0x1185fc00) to 0x10cb8880
+110c986c	0x110c9810 passes the LoadingScreenDismissed event (vtable 0x1186ebc4) to 0x10cb8880
+102224c1	the battle script's notifier 0x10222380 names the phase VictoryCountdown (push 0x11757508) once 0x1018f0b0 holds
+102224d8	the battle script's notifier 0x10222380 names the phase Complete (push 0x117574fc) once 0x1018ecd0 holds: the battle is over
+10222516	the battle script's notifier 0x10222380 names the phase Complete (push 0x117574fc) once 0x1018db90 or 0x1018ecd0 holds: the battle is over
+10753e83	0x107503c0 passes the BattleCompleted event (vtable 0x1179b094) to 0x10cb8880
+106ba23e	0x106b9630 passes the WorldCreated event (vtable 0x117929dc) to 0x10cb8880
+106bc068	0x106ba2e0 passes the NewCampaignStarted event (vtable 0x11792b5c) to 0x10cb8880
+106bc09b	0x106ba2e0 passes the WorldCreated event (vtable 0x117929dc) to 0x10cb8880
+106c3a92	0x106c38f0 passes the FirstTickAfterWorldCreated event (vtable 0x11792a9c) to 0x10cb8880
+107b34ba	0x107b3090 passes the FactionTurnEnd event (vtable 0x1179fde0) to 0x10cb8880
+107c3faf	0x107c3670 passes the FactionTurnStart event (vtable 0x1179fea0) to 0x10cb8880
+107e6da0	0x107e5c40 passes the SavingGame event (vtable 0x117a3f28) to 0x10cb8880
+107e4301	0x107e15f0 passes the LoadingGame event (vtable 0x117a3e68) to 0x10cb8880
