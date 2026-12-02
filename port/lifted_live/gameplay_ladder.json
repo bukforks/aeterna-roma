@@ -2,7 +2,7 @@
   "tool": "scripts/lift/gameplay_ladder.py --record",
   "about": "what scripted sessions of the lifted x64 build have done in the game; compared with nothing (the start-up ladder is port/lifted_live/milestones.json)",
   "reached": 9,
-  "rungs": 10,
+  "rungs": 12,
   "rung": [
     {
       "id": "menu",
@@ -498,6 +498,41 @@
         ]
       },
       "recorded": "2026-12-01"
+    },
+    {
+      "id": "manual_save",
+      "name": "manual save",
+      "shows": "the campaign Game Menu's save panel is confirmed with its OK (probe 0x111ce72d), the game saves (SavingGame: probe 0x107e6da0) and a non-empty file is new or changed in a save_games folder of the run's profile, with no STOP",
+      "rule": [
+        "REACHED:\\ guest\\ address\\ 111ce72d,\\ first\\ at\\ ",
+        "REACHED:\\ guest\\ address\\ 107e6da0,\\ first\\ at\\ "
+      ],
+      "absent": [
+        "STOP: "
+      ],
+      "run": [
+        "wrote=save_games"
+      ],
+      "status": "not established"
+    },
+    {
+      "id": "manual_load",
+      "name": "manual load",
+      "shows": "a front_end run that starts with one save in its profile takes a load screen's Load button (probe 0x1125f65e), loads the save (LoadingGame: probe 0x107e4301) and the loaded world's first tick runs (FirstTickAfterWorldCreated: 0x106c3a92), with no NewCampaignStarted (0x106bc068) and no STOP",
+      "rule": [
+        "REACHED:\\ guest\\ address\\ 1125f65e,\\ first\\ at\\ ",
+        "REACHED:\\ guest\\ address\\ 107e4301,\\ first\\ at\\ ",
+        "REACHED:\\ guest\\ address\\ 106c3a92,\\ first\\ at\\ "
+      ],
+      "absent": [
+        "STOP: ",
+        "REACHED:\\ guest\\ address\\ 106bc068,\\ first\\ at\\ "
+      ],
+      "run": [
+        "mode=front_end",
+        "from=save_games"
+      ],
+      "status": "not established"
     }
   ]
 }

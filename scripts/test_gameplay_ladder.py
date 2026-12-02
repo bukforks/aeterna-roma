@@ -204,6 +204,50 @@ class RuleTests(unittest.TestCase):
         summary(log, mode="campaign_load")
         self.assertNotIn("load", gameplay_ladder.assess([log]), "the first tick before the load")
 
+    def test_the_manual_save_needs_the_panel_s_ok_and_its_file(self) -> None:
+        log = self.log("ms/run.txt", hit(0x111CE72D) + hit(0x107E6DA0))
+        written = {"path": "The Creative Assembly/Rome2/save_games/named.save", "bytes": 120, "sha256": "a" * 64, "new": True}
+        summary(log, mode="campaign", profile_written=[written])
+        self.assertEqual(gameplay_ladder.assess([log])["manual_save"]["evidence"],
+                         [hit(0x111CE72D).rstrip("\n"), hit(0x107E6DA0).rstrip("\n"),
+                          f"summary.json: wrote {written['path']} (120 bytes, sha256 {'a' * 64})"])
+        self.assertIn("save", gameplay_ladder.assess([log]))
+        log.write_text(hit(0x107E6DA0), encoding="utf-8", newline="\n")
+        summary(log, mode="campaign", profile_written=[written])
+        self.assertNotIn("manual_save", gameplay_ladder.assess([log]), "an autosave: no OK of the save panel")
+        log.write_text(hit(0x107E6DA0) + hit(0x111CE72D), encoding="utf-8", newline="\n")
+        summary(log, mode="campaign", profile_written=[written])
+        self.assertNotIn("manual_save", gameplay_ladder.assess([log]), "the save before the OK")
+        log.write_text(hit(0x111CE72D) + hit(0x107E6DA0), encoding="utf-8", newline="\n")
+        summary(log, mode="campaign", profile_written=[])
+        self.assertNotIn("manual_save", gameplay_ladder.assess([log]), "no file written")
+
+    def test_the_manual_load_needs_a_front_end_run_from_one_save(self) -> None:
+        text = hit(0x1125F65E) + hit(0x107E4301) + hit(0x106C3A92)
+        log = self.log("ml/run.txt", text)
+        save = "The Creative Assembly/Rome2/save_games/named.save"
+        start = {"run": "ms", "save_games": {save: "b" * 64}, "replays": {}, "engine_logs_left_out": 0}
+        summary(log, mode="front_end", profile_from=start)
+        lines = gameplay_ladder.assess([log])["manual_load"]["evidence"]
+        self.assertEqual(lines, [*text.splitlines(), "summary.json: mode front_end",
+                                 f"summary.json: started from run ms's profile, whose one file in save_games is {save} (sha256 {'b' * 64})"])
+        self.assertTrue(gameplay_ladder.ok_condition("from=save_games", lines[-1]))
+        self.assertFalse(gameplay_ladder.ok_condition("from=replays", lines[-1]))
+        self.assertNotIn("load", gameplay_ladder.assess([log]), "the load rung is the campaign_load start-up mode's")
+        for fields, why in (({"mode": "campaign_load", "profile_from": start}, "not a front_end run"),
+                            ({"mode": "front_end"}, "no profile copied from a run"),
+                            ({"mode": "front_end", "profile_from": {**start, "save_games": {}}}, "no save"),
+                            ({"mode": "front_end", "profile_from": {**start, "save_games": {save: "b" * 64, "x.save": "c" * 64}}},
+                             "two saves: which one loaded is not shown")):
+            summary(log, **fields)
+            self.assertNotIn("manual_load", gameplay_ladder.assess([log]), why)
+        for body, why in ((hit(0x107E4301) + hit(0x106C3A92), "no Load button"),
+                          (text + hit(0x106BC068), "a new campaign"),
+                          (hit(0x1125F65E) + hit(0x106C3A92) + hit(0x107E4301), "the first tick before the load")):
+            log.write_text(body, encoding="utf-8", newline="\n")
+            summary(log, mode="front_end", profile_from=start)
+            self.assertNotIn("manual_load", gameplay_ladder.assess([log]), why)
+
     def test_the_first_log_given_that_shows_a_rung(self) -> None:
         a, b = self.log("a.txt", "nothing\n"), self.log("b.txt", QUIT_LOG)
         c = self.log("c.txt", QUIT_LOG + hit(0x1018583F))

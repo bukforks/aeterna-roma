@@ -140,6 +140,38 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(args[args.index("--mode") + 1], "battle_logger")
         self.assertNotIn("--mode-arg", args)  # battle_ticks.switches' default words, 0 false and the battle
 
+    def test_campaign_save(self) -> None:
+        route = session.ROUTES["campaign_save"]
+        events = session.events_of(route).split(";")
+        self.assertEqual(events[0], "on:rom_politics_rome_council")
+        frames = [int(e.split(":", 1)[0]) for e in events[1:]]
+        self.assertEqual(frames, sorted(frames))
+        self.assertEqual(sum(e.endswith(":key:BACK") for e in events), 40)
+        self.assertEqual("".join(e[-1] for e in events if e[-2:-1] == ":" and ":key:" in e), "CSAVE")
+        self.assertEqual(events[-1], f"860:click:1880,1165{session.CLIENT}")
+        args = session.command("s", route)
+        for flag, value in (("--mode", "campaign"), ("--mode-arg", "main_rome"), ("--stop-after", "107e6da0+40")):
+            self.assertEqual(args[args.index(flag) + 1], value, flag)
+        self.assertIn("--last-frame", args)
+        self.assertNotIn("--ticks", args)
+        self.assertNotIn("--profile-from", args)
+        self.assertEqual([m.name for m in route.markers], ["first tick", "save panel's OK", "saving"])
+        self.assertEqual(route.markers[1].pattern, session.probe(0x111CE72D))
+
+    def test_frontend_load(self) -> None:
+        route = session.ROUTES["frontend_load"]
+        events = session.events_of(route).split(";")
+        self.assertEqual(events[0], "on:TIME TO FIRST FRAME")
+        frames = [int(e.split(":", 1)[0]) for e in events[1:]]
+        self.assertEqual(frames, sorted(frames))
+        self.assertTrue(all(e.endswith(session.CLIENT) for e in events[1:]))
+        args = session.command("s", route)
+        for flag, value in (("--mode", "front_end"), ("--profile-from", "manual_save"), ("--stop-after", "106c3a92+20")):
+            self.assertEqual(args[args.index(flag) + 1], value, flag)
+        self.assertNotIn("--mode-arg", args)
+        self.assertEqual([m.pattern for m in route.markers],
+                         [session.probe(a) for a in (0x11056DBA, 0x1125F65E, 0x107E4301, 0x106C3A92)])
+
     def test_phases_are_checked(self) -> None:
         route = session.ROUTES["pydna_concede"]
         _, problems = session.check("", {"exit_code": 0, "phases": [{"value": "7"}, {"value": "C"}]}, route)

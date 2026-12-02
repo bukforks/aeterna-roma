@@ -15,6 +15,9 @@ shim returned 0 there), and whose run record satisfies its run conditions:
     mode=M           the run's start-up mode was M (summary.json "mode")
     wrote=FOLDER     the game wrote a non-empty file into a folder named FOLDER of the run's profile
                      (summary.json "profile_written")
+    from=FOLDER      the run started from a copy of another run's profile (battle_ticks.py --profile-from) whose
+                     folders named FOLDER held one file, and one only (summary.json "profile_from"): the save a
+                     load screen of that run could list
 A log whose run record shows a --survey run (--survey in summary.json's command or status.json's live_args) must also
 hold live.exe's report as far as its "imports called:" line: in such a run an import without a shim returns 0 and
 prints nothing, and live.exe lists those imports only in its report (port/lifted_live/live_main.c report(), between
@@ -121,8 +124,22 @@ RUNGS = (
     ("load", "load", "a campaign_load run loads its save (LoadingGame: probe 0x107e4301) and then the loaded world's "
      "first tick runs (FirstTickAfterWorldCreated: 0x106c3a92), with no STOP", (probe(0x107E4301), probe(0x106C3A92)),
      (STOP,), ("mode=campaign_load",)),
+    # The Game Menu's Save opens ui\Campaign UI\load-save_game in save mode; its OK reads the name typed into the
+    # panel's input_name and saves under it (port/lifted_live/probes.tsv, 111ce72d). An autosave passes no OK.
+    ("manual_save", "manual save", "the campaign Game Menu's save panel is confirmed with its OK (probe 0x111ce72d), the "
+     "game saves (SavingGame: probe 0x107e6da0) and a non-empty file is new or changed in a save_games folder of the "
+     "run's profile, with no STOP", (probe(0x111CE72D), probe(0x107E6DA0)), (STOP,), ("wrote=save_games",)),
+    # A front_end run loads no campaign unless one is chosen there: LoadingGame, WorldCreated and the first tick have
+    # no hit in the front-end sessions (m_fe_sess: 107e4301=0, 106bc09b=0, 106c3a92=0). A new campaign passes
+    # NewCampaignStarted (0x106bc068); a loaded save does not (t3_load).
+    ("manual_load", "manual load", "a front_end run that starts with one save in its profile takes a load screen's Load "
+     "button (probe 0x1125f65e), loads the save (LoadingGame: probe 0x107e4301) and the loaded world's first tick runs "
+     "(FirstTickAfterWorldCreated: 0x106c3a92), with no NewCampaignStarted (0x106bc068) and no STOP",
+     (probe(0x1125F65E), probe(0x107E4301), probe(0x106C3A92)), (STOP, probe(0x106BC068)),
+     ("mode=front_end", "from=save_games")),
 )
 WROTE_LINE = re.compile(r"^summary\.json: wrote (.+) \((\d+) bytes, sha256 [0-9a-f]{64}\)$")
+FROM_LINE = re.compile(r"^summary\.json: started from run (\S+)'s profile, whose one file in (\S+) is (.+) \(sha256 [0-9a-f]{64}\)$")
 
 
 def sha256(path: Path) -> str:
@@ -160,6 +177,14 @@ def run_lines(run: dict | None, conditions: tuple[str, ...]) -> list[str] | None
             if hit is None:
                 return None
             found.append(f"summary.json: wrote {hit['path']} ({hit['bytes']} bytes, sha256 {hit['sha256']})")
+        elif key == "from":
+            start = (run or {}).get("profile_from") or {}
+            held = start.get(value) if isinstance(start.get(value), dict) else {}
+            if len(held) != 1 or not start.get("run"):
+                return None
+            (path, digest), = held.items()
+            found.append(f"summary.json: started from run {start['run']}'s profile, whose one file in {value} is {path} "
+                         f"(sha256 {digest})")
         else:
             return None
     return found
@@ -343,6 +368,9 @@ def ok_condition(condition: str, line: str) -> bool:
     key, _, value = condition.partition("=")
     if key == "mode":
         return line == f"summary.json: mode {value}"
+    if key == "from":
+        hit = FROM_LINE.match(line)
+        return hit is not None and hit.group(2) == value
     hit = WROTE_LINE.match(line)
     return key == "wrote" and hit is not None and value in PureWindowsPath(hit.group(1)).parts[:-1] and int(hit.group(2)) > 0
 
