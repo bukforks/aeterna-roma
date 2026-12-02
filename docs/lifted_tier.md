@@ -1003,7 +1003,7 @@ than that into `lifted.dll`:
 | --- | ---: | --- |
 | inventory, cold (`core/batch*.c`) | 80,090 | nothing: the same lifter and flags; `live_rt.c` replaces `lift_leave`, `lift_stub_insn` and the page-validity rules of `lift_rt.c` (`lm_access_fault`, `lm_env_access_fault`) |
 | inventory with atomic forms (`core/atomic.tsv`), cold | 442 | lifted again under `live_ops.atomic()`: LOCK-prefixed instructions and XCHG with memory call `live_lock_*` (in `live_rt.c`), and calls to the four `live_ops.INLINE_LEAFS` are replaced by C. VEX-encoded and x87-environment instructions keep the trial tier's forms (`LM_F_YMM`, `LM_F_X87_ENV`) |
-| hot (`hot_functions.tsv`) | 757 (748 inventory, 31 of them in `atomic.tsv` and 2 the native stand-ins' fallbacks; 9 extra, 1 of them in `atomic.tsv`); 357 of them the battle-phase rows `scripts/lift/hot_list.py` chose, 144 from `battle_profile.tsv` and 213 from `battle_profile_hot.tsv` | lifted under `atomic()` and `fast_sse()` (common SSE forms as `live_sse.h` intrinsics instead of thunks) and compiled `/O2` against `port/lifted_live/fast_inc/lift_rt.h` |
+| hot (`hot_functions.tsv`) | 937 (926 inventory, 33 of them in `atomic.tsv` and 2 the native stand-ins' fallbacks; 11 extra, 1 of them in `atomic.tsv`); 537 of them the battle-phase rows `scripts/lift/hot_list.py` chose, 144 from `battle_profile.tsv`, 213 from `battle_profile_hot.tsv` and 180 from `battle_profile_hot2.tsv` | lifted under `atomic()` and `fast_sse()` (common SSE forms as `live_sse.h` intrinsics instead of thunks) and compiled `/O2` against `port/lifted_live/fast_inc/lift_rt.h` |
 | extra (`extra_functions.tsv`) | 11,827 | not in the inventory, so not in the ledger; lifted under `atomic()` |
 | native stand-ins (`live_ops.NATIVE`) | 2 | hand-written C, checked by `check_native.py` against the original bytes; off unless the environment has `LIVE_NATIVE=1` (`a8afbd9`); while off, each hands its calls to the lifted function |
 
@@ -1110,6 +1110,22 @@ trial tier does):
   established.
 - `ledger` took the extra batches of the run of "Directed search": `live_extra_ledger.tsv` and
   `live_extra_trials.tsv` came out byte for byte as that run's with the 7 `hot` forms above.
+
+Results of 2026-12-02, with the 180 third-round rows (`hot_list.py --profile
+port/lifted_live/battle_profile_hot2.tsv --share 0.0005 --extra`: ticks 280-387 of the profiled replay on the build
+with the 757 rows above; 178 inventory and 2 extra functions, 27,087 instructions, holding 15.2% of the main thread's
+lifted cycles there and 5.8% of all threads'):
+
+- `hot`, all 937 in 39 batches (5 min 3 s, 16 workers): all verified in their `/O2` form, none mismatching: 14,650
+  comparable first trials, all matching; 155,393 of 187,093 instructions reached, 577 functions in full; 862 exact,
+  75 without their atomic forms. 936 reach what their `/Od` row reaches (not `0x1158e490`). The new rows: 2,860
+  trials, 23,720 of 27,087 instructions, 145 in full, 174 exact and 6 without atomic forms, all reaching what their
+  `/Od` row reaches; `0x115bbbe0` runs 64 seeds, as its ledger row did. Three earlier rows came out with other
+  counts of comparable trials, still verified: `0x113725c0` 12 (13 in the run above), `0x1153b5a0` and
+  `0x115f28a0` 16 (15).
+- `ledger` took the extra batches the lane was seeded with: in `live_extra_ledger.tsv` only the live form of the 2
+  extra functions changed (`104e4e10` and `1114a300`, `same` before, now `hot`); `live_extra_trials.tsv` is
+  unchanged.
 
 ### What a profiled run executes
 
