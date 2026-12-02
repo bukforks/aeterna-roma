@@ -5032,7 +5032,6 @@ static LARGE_INTEGER g_window_t0;
 static volatile LONG64 g_imp_qpc[MAX_IMPORTS][2]; /* [import][0: the main thread, 1: the others] */
 static LONG64 g_imp_calls0[MAX_IMPORTS];
 static uint64_t g_window_main0, g_window_all0, g_window_copies0[D3D11_BRIDGE_COPY_STATS], g_window_unmap0[D3D11_BRIDGE_UNMAP_TIMES];
-static uint64_t g_window_guard0[D3D11_BRIDGE_GUARD_STATS];
 static lift_ctx *g_window_ctx[WORKERS_MAX];
 static uint64_t g_window_steps0[WORKERS_MAX];
 static uint32_t g_window_nctx;
@@ -5066,7 +5065,6 @@ static void window_start(void) {
     }
     d3d11_bridge_copy_stats(g_window_copies0);
     d3d11_bridge_unmap_times(g_window_unmap0);
-    d3d11_bridge_guard_stats(g_window_guard0);
     AcquireSRWLockShared(&g_workers_lock);
     g_window_main0 = g_main_ctx != NULL ? g_main_ctx->steps : 0u;
     g_window_all0 = g_window_main0 + (uint64_t)g_other_steps;
@@ -5144,14 +5142,6 @@ static void report_window(void) {
         d3d11_bridge_unmap_times(t);
         printf("window d3d11 bridge Unmap:    GetWriteWatch %.1f ms, copies %.1f ms, the host's Unmap %.1f ms (all threads)\n",
                (double)(t[0] - g_window_unmap0[0]) * ms, (double)(t[1] - g_window_unmap0[1]) * ms, (double)(t[2] - g_window_unmap0[2]) * ms);
-    }
-    {
-        uint64_t g[D3D11_BRIDGE_GUARD_STATS];
-        d3d11_bridge_guard_stats(g);
-        printf("window d3d11 bridge guard:    %llu regions opened by a write fault (%.1f ms in the handler), %llu closed (%.1f ms), %llu "
-               "import calls opened regions, %llu bytes of open regions listed\n", (unsigned long long)(g[0] - g_window_guard0[0]),
-               (double)(g[4] - g_window_guard0[4]) * ms, (unsigned long long)(g[1] - g_window_guard0[1]), (double)(g[3] - g_window_guard0[3]) * ms,
-               (unsigned long long)(g[2] - g_window_guard0[2]), (unsigned long long)(g[5] - g_window_guard0[5]));
     }
     idx = malloc((size_t)g_nimp * sizeof *idx);
     if (idx == NULL) {
@@ -5332,7 +5322,6 @@ static int run(uint32_t ceil) {
             {
                 LARGE_INTEGER q0 = {0}, q1;
                 const LONG timed = g_window_on; /* --import-times */
-                d3d11_bridge_before_import((const uint32_t *)GP(esp + 4u), im->sh->nargs); /* guarded shadows (d3d11_bridge.h) */
                 if (timed) {
                     QueryPerformanceCounter(&q0);
                 }

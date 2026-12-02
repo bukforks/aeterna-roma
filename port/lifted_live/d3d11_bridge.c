@@ -3042,6 +3042,15 @@ B11_FN(ID3D11DeviceContext, GetData) {
  * between its WRITE_NO_OVERWRITE maps fault on every page (30 MiB alternating: 0.75 times the speed). A
  * smaller mirror, or memory the host does not watch (another host of the bridge's), is copied whole.
  *
+ * The call's cost follows the length of the range, not the pages listed (lane p-perf, 2026-12-01: 0.45 us a
+ * call and 0.6 us a MiB; threads scanning parts of one range at once do not overlap). In the Pydna replay the
+ * game's 30 MiB vertex buffer is a ring, 2.6 pages written a WRITE_NO_OVERWRITE map on average, and its
+ * GetWriteWatch took 22 us an Unmap, about 10 ms a frame. Guarded regions (commit ff878db, reverted: 64-page
+ * regions made read-only once idle and opened by a write fault, --d3d11-check-unmaps finding no byte that
+ * differed) cut that to about 1 ms a frame and took the frames from 9.4-10.0 a second to 11.1-11.6, but the
+ * battle's ticks from 8.8-9.0 a second to 6.1: tick-to-tick times went from mostly one frame (75-125 ms) to
+ * mostly two (150-200 ms).
+ *
  * Direct3D 11 refuses WRITE_NO_OVERWRITE on a dynamic texture (test_d3d11_bridge.c: WARP, and the hardware
  * adapter in --bench), so a texture's Unmap copies RowPitch times its rows, all of them: one memcpy at memory
  * speed (--bench, 1920x1080 RGBA8: 0.6 to 0.8 ms a map, 0.37 to 0.39 natively). The guest is given the host's
@@ -3102,11 +3111,6 @@ typedef struct b11_mirror {
     void *page0;
     size_t span;
     PVOID *pages;
-    /* Guarded (nreg != 0; under b11_guard_lock): the span's regions of B11_REGION bytes, the last one perhaps
-     * shorter, and for each whether it is closed (read-only), the WRITE_NO_OVERWRITE scans since it was last
-     * written and whether the current scan listed a page of it. */
-    uint32_t nreg, nclosed;
-    uint8_t *closed, *idle, *written;
     ID3D11Buffer *check; /* checked Unmaps: the staging buffer the resource is read back through */
 } b11_mirror;
 /* Guest heap the shadows hold, in the sizes asked of galloc (d3d11_bridge_shadows): the mirrors', each for its
@@ -3140,299 +3144,11 @@ static HRESULT STDMETHODCALLTYPE b11_mirror_qi(IUnknown *u, REFIID iid, void **o
     *out = NULL;
     return E_NOINTERFACE;
 }
-/* Guarded regions. GetWriteWatch's cost follows the length of the range it is given, not the pages it lists:
- * about 0.45 us a call and 0.6 us a MiB (lane p-perf's measurements of 2026-12-01: 18.8 us over 30 MiB), and
- * calls made at once from several threads do not overlap (4 threads, each over a quarter of 30 MiB: 34 us
- * wall time), as the kernel takes the address space's lock. A WRITE_NO_OVERWRITE Unmap of the game's 30 MiB
- * vertex buffer took 22 us of it in the Pydna replay, while the game writes that buffer as a ring: its
- * 75,685 WRITE_NO_OVERWRITE maps there wrote 2.6 pages each on average, each starting on the page where the
- * one before had stopped, until one of 16 WRITE_DISCARD maps started it again, and no page was written
- * between an Unmap and the next Map (p-perf's trace of every map of a mirror in that replay).
- *
- * So a watched span of B11_GUARD_MIN bytes or more is cut into regions of B11_REGION bytes, each open
- * (read-write, listed by every WRITE_NO_OVERWRITE Unmap's GetWriteWatch) or closed (read-only, not listed).
- * That Unmap closes the regions that have gone B11_IDLE of its scans without a page listed, making them
- * read-only and listing them once more, so a write made between the scan and the protection is not lost.
- * A write into a closed region faults, and b11_guard_fault, a vectored handler ahead of the runner's (added
- * at the first guarded mirror, after the runner's own), opens the region and has the write made again, which
- * the write watch then records: every write made in user mode, by lifted code, a shim, the C runtime or a
- * Windows DLL, on any thread. The kernel does not fault on a read-only page; it fails the call instead
- * (ReadFile into one: ERROR_NOACCESS). A kernel write reaches guest memory only through an import call whose
- * shim hands a guest address on, and the runner's shims take the buffers they hand on as arguments (the only
- * guest pointers live_main.c reads from guest memory and passes on are a window's creation parameters, which
- * Windows reads), so live_main.c gives every import call's arguments to d3d11_bridge_before_import, which
- * opens a guarded shadow from the region an argument points into to its end. A page written since its last
- * listing is therefore always in an open region, and every WRITE_NO_OVERWRITE Unmap still copies every page
- * whose bytes can differ from the resource's (live.exe --d3d11-check-unmaps compares them). */
-#define B11_GUARD_MIN (2u << 20)
-#define B11_REGION (64u * B11_PAGE)
-#define B11_IDLE 4u
-#define B11_GUARDED_MAX 32u
-static SRWLOCK b11_guard_lock = SRWLOCK_INIT;
-static b11_mirror *b11_guarded[B11_GUARDED_MAX]; /* NULL: a free slot */
-static volatile uint32_t b11_nguarded;           /* slots below it used at some time */
-/* Read without the lock (b11_guard_fault, d3d11_bridge_before_import): the guest addresses holding every guarded
- * shadow (equal when none), and each slot's shadow, its address and size (0: a free slot). A slot is written
- * before its mirror's first region closes and cleared after its last one opened again. */
-static volatile uint32_t b11_guard_lo, b11_guard_hi;
-static volatile uint32_t b11_guard_at[B11_GUARDED_MAX][2];
-static volatile LONG64 b11_guard_n[D3D11_BRIDGE_GUARD_STATS];
-static PVOID b11_guard_veh;
-
-void d3d11_bridge_guard_stats(uint64_t out[D3D11_BRIDGE_GUARD_STATS]) {
-    unsigned k;
-    for (k = 0u; k < D3D11_BRIDGE_GUARD_STATS; ++k) {
-        out[k] = (uint64_t)b11_guard_n[k];
-    }
-}
-
-/* Regions [r, s) of a guarded mirror made read-write (prot PAGE_READWRITE) or read-only. */
-static int b11_guard_protect(b11_mirror *m, uint32_t r, uint32_t s, DWORD prot) {
-    const size_t from = (size_t)r * B11_REGION, to = (size_t)s * B11_REGION < m->span ? (size_t)s * B11_REGION : m->span;
-    DWORD old;
-    return VirtualProtect((uint8_t *)m->page0 + from, to - from, prot, &old) != 0;
-}
-
-/* The written pages of [from, from + len), listed and reset; 0 when the host cannot say. */
-static int b11_list(uintptr_t from, size_t len, PVOID *out, ULONG_PTR *count) {
-    ULONG page = 0u;
-    *count = len / B11_PAGE;
-    return GetWriteWatch(WRITE_WATCH_FLAG_RESET, (PVOID)from, len, out, count, &page) == 0u && page == B11_PAGE;
-}
-
-static void b11_guard_bounds(void) {
-    uint32_t i, lo = 0u, hi = 0u;
-    for (i = 0u; i < b11_nguarded; ++i) {
-        const b11_mirror *m = b11_guarded[i];
-        if (m == NULL) {
-            continue;
-        }
-        if (lo == hi || m->shadow < lo) {
-            lo = m->shadow;
-        }
-        if (m->shadow + (uint32_t)m->size > hi) {
-            hi = m->shadow + (uint32_t)m->size;
-        }
-    }
-    b11_guard_lo = lo;
-    b11_guard_hi = hi;
-}
-
-static LONG CALLBACK b11_guard_fault(EXCEPTION_POINTERS *ep);
-
-/* Guards a watched mirror whose span is B11_GUARD_MIN bytes or more; it stays unguarded when it cannot be. */
-static void b11_guard_add(b11_mirror *m) {
-    const uint32_t nreg = (uint32_t)((m->span + B11_REGION - 1u) / B11_REGION);
-    uint8_t *state = calloc(3u * (size_t)nreg, 1u);
-    uint32_t i;
-    if (state == NULL) {
-        return;
-    }
-    AcquireSRWLockExclusive(&b11_guard_lock);
-    if (b11_guard_veh == NULL) {
-        b11_guard_veh = AddVectoredExceptionHandler(1u, b11_guard_fault);
-    }
-    for (i = 0u; i < b11_nguarded && b11_guarded[i] != NULL; ++i) {
-    }
-    if (b11_guard_veh != NULL && i < B11_GUARDED_MAX) {
-        m->nreg = nreg;
-        m->closed = state;
-        m->idle = state + nreg;
-        m->written = state + 2u * nreg;
-        b11_guarded[i] = m;
-        b11_guard_at[i][0] = m->shadow;
-        b11_guard_at[i][1] = (uint32_t)m->size;
-        b11_nguarded += i == b11_nguarded;
-        b11_guard_bounds();
-        state = NULL;
-    }
-    ReleaseSRWLockExclusive(&b11_guard_lock);
-    free(state);
-}
-
-/* Every region read-write again and the mirror out of the table. Under b11_guard_lock. */
-static void b11_unguard(b11_mirror *m) {
-    uint32_t i;
-    if (m->nreg == 0u) {
-        return;
-    }
-    for (i = 0u; i < m->nreg; ++i) {
-        if (m->closed[i]) {
-            b11_guard_protect(m, i, i + 1u, PAGE_READWRITE);
-        }
-    }
-    for (i = 0u; i < b11_nguarded && b11_guarded[i] != m; ++i) {
-    }
-    if (i < b11_nguarded) {
-        b11_guarded[i] = NULL;
-        b11_guard_at[i][1] = 0u;
-    }
-    b11_guard_bounds();
-    free(m->closed);
-    m->closed = m->idle = m->written = NULL;
-    m->nreg = m->nclosed = 0u;
-}
-
-/* The guarded mirror whose shadow (shadow) or span holds guest address a, or NULL. Under b11_guard_lock. */
-static b11_mirror *b11_guarded_at(uint32_t a, int shadow) {
-    uint32_t i;
-    for (i = 0u; i < b11_nguarded; ++i) {
-        b11_mirror *m = b11_guarded[i];
-        if (m != NULL && (shadow ? a - m->shadow < (uint32_t)m->size : (uintptr_t)a - (uintptr_t)m->page0 < m->span)) {
-            return m;
-        }
-    }
-    return NULL;
-}
-
-/* Opens the region of a guarded span that holds guest address a, or (to_end) every closed region of a guarded
- * shadow from the one that holds a, or from the first, to the shadow's end. 0 when no guarded shadow holds a or
- * a region cannot be made writable; *opened: closed regions opened. */
-static int b11_guard_open(uint32_t a, int to_end, uint32_t *opened) {
-    b11_mirror *m;
-    uint32_t r, last;
-    int held = 1;
-    *opened = 0u;
-    if (to_end) { /* most arguments in a guarded shadow point into its open regions: a shared look first */
-        AcquireSRWLockShared(&b11_guard_lock);
-        m = b11_guarded_at(a, 1);
-        held = m != NULL && m->nclosed != 0u;
-        ReleaseSRWLockShared(&b11_guard_lock);
-        if (!held) {
-            return m != NULL;
-        }
-    }
-    AcquireSRWLockExclusive(&b11_guard_lock);
-    m = b11_guarded_at(a, to_end);
-    if (m == NULL) {
-        held = 0;
-    } else {
-        r = a < (uintptr_t)m->page0 ? 0u : (uint32_t)(((uintptr_t)a - (uintptr_t)m->page0) / B11_REGION);
-        last = to_end ? m->nreg : r + 1u;
-        for (; r < last && r < m->nreg; ++r) { /* r >= nreg: a in the shadow's part of its last page */
-            /* A fault in an open region came between another thread's opening of it and this one: it is made
-             * read-write again all the same, and the write made again. */
-            if (!m->closed[r] && to_end) {
-                continue;
-            }
-            if (!b11_guard_protect(m, r, r + 1u, PAGE_READWRITE)) {
-                held = 0; /* cannot be made writable: not this handler's to answer */
-                continue;
-            }
-            *opened += m->closed[r];
-            m->nclosed -= m->closed[r];
-            m->closed[r] = 0u;
-            m->idle[r] = 0u;
-        }
-    }
-    ReleaseSRWLockExclusive(&b11_guard_lock);
-    return held;
-}
-
-/* A write into a closed region: opened, and the write made again. */
-static LONG CALLBACK b11_guard_fault(EXCEPTION_POINTERS *ep) {
-    const EXCEPTION_RECORD *er = ep->ExceptionRecord;
-    const uint32_t lo = b11_guard_lo, hi = b11_guard_hi;
-    uint32_t opened;
-    LONG64 t0;
-    int held;
-    if (er->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || er->NumberParameters < 2u || er->ExceptionInformation[0] != 1u ||
-        er->ExceptionInformation[1] - (ULONG_PTR)lo >= (ULONG_PTR)(hi - lo)) {
-        return EXCEPTION_CONTINUE_SEARCH;
-    }
-    t0 = b11_qpc();
-    held = b11_guard_open((uint32_t)er->ExceptionInformation[1], 0, &opened);
-    if (!held) { /* a shadow released (made read-write) between the fault and the lock: the write is made again */
-        MEMORY_BASIC_INFORMATION mbi;
-        held = VirtualQuery((const void *)er->ExceptionInformation[1], &mbi, sizeof mbi) == sizeof mbi && mbi.State == MEM_COMMIT &&
-               mbi.Protect == PAGE_READWRITE;
-    }
-    InterlockedExchangeAdd64(&b11_guard_n[0], (LONG64)opened);
-    InterlockedExchangeAdd64(&b11_guard_n[4], b11_qpc() - t0);
-    return held ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
-}
-
-/* Called on every import call, on every thread: no lock unless an argument is in a guarded shadow. */
-void d3d11_bridge_before_import(const uint32_t *args, uint32_t n) {
-    const uint32_t lo = b11_guard_lo, span = b11_guard_hi - lo, slots = b11_nguarded;
-    uint32_t i, k, opened, any = 0u;
-    for (i = 0u; span != 0u && i < n; ++i) {
-        if (args[i] - lo >= span) {
-            continue;
-        }
-        for (k = 0u; k < slots && args[i] - b11_guard_at[k][0] >= b11_guard_at[k][1]; ++k) {
-        }
-        if (k < slots && b11_guard_open(args[i], 1, &opened)) {
-            any += opened;
-        }
-    }
-    if (any != 0u) {
-        InterlockedIncrement64(&b11_guard_n[2]);
-    }
-}
-
-/* The pages written since the last listing in the open regions of a guarded mirror, listed and reset into
- * m->pages; then the regions B11_IDLE scans unwritten are closed and listed once more. 0 when the host cannot
- * say. Under b11_guard_lock. */
-static int b11_guard_list(b11_mirror *m, ULONG_PTR *count, LONG64 *closing) {
-    const uintptr_t base = (uintptr_t)m->page0;
-    uint32_t r, s;
-    ULONG_PTR got = 0u, k, i;
-    LONG64 t0;
-    for (r = 0u; r < m->nreg; r = s) {
-        for (s = r + 1u; s < m->nreg && m->closed[s] == m->closed[r]; ++s) {
-        }
-        if (!m->closed[r]) {
-            const size_t from = (size_t)r * B11_REGION, to = (size_t)s * B11_REGION < m->span ? (size_t)s * B11_REGION : m->span;
-            if (!b11_list(base + from, to - from, m->pages + got, &k)) {
-                return 0;
-            }
-            got += k;
-            InterlockedExchangeAdd64(&b11_guard_n[5], (LONG64)(to - from));
-        }
-    }
-    for (i = 0u; i < got; ++i) {
-        m->written[((uintptr_t)m->pages[i] - base) / B11_REGION] = 1u;
-    }
-    for (r = 0u; r < m->nreg; ++r) {
-        if (!m->closed[r]) {
-            m->idle[r] = m->written[r] ? 0u : (uint8_t)(m->idle[r] + (m->idle[r] < B11_IDLE));
-            m->written[r] = 0u;
-        }
-    }
-    t0 = b11_qpc();
-    for (r = 0u; r < m->nreg; r = s) {
-        const int idle = !m->closed[r] && m->idle[r] >= B11_IDLE;
-        for (s = r + 1u; s < m->nreg && (!m->closed[s] && m->idle[s] >= B11_IDLE) == idle; ++s) {
-        }
-        if (idle && b11_guard_protect(m, r, s, PAGE_READONLY)) {
-            const size_t from = (size_t)r * B11_REGION, to = (size_t)s * B11_REGION < m->span ? (size_t)s * B11_REGION : m->span;
-            memset(m->closed + r, 1, s - r); /* closed before the listing: b11_unguard opens them if it fails */
-            memset(m->idle + r, 0, s - r);
-            m->nclosed += s - r;
-            InterlockedExchangeAdd64(&b11_guard_n[1], (LONG64)(s - r));
-            if (!b11_list(base + from, to - from, m->pages + got, &k)) {
-                return 0;
-            }
-            got += k;
-        }
-    }
-    *closing = b11_qpc() - t0;
-    InterlockedExchangeAdd64(&b11_guard_n[3], *closing);
-    *count = got;
-    return 1;
-}
-
 static ULONG STDMETHODCALLTYPE b11_mirror_addref(IUnknown *u) { return (ULONG)InterlockedIncrement(&((b11_mirror *)u)->ref); }
 static ULONG STDMETHODCALLTYPE b11_mirror_release(IUnknown *u) {
     b11_mirror *m = (b11_mirror *)u;
     LONG n = InterlockedDecrement(&m->ref);
     if (n == 0) {
-        if (m->nreg != 0u) {
-            AcquireSRWLockExclusive(&b11_guard_lock);
-            b11_unguard(m); /* the shadow goes back to the guest heap read-write */
-            ReleaseSRWLockExclusive(&b11_guard_lock);
-        }
         if (m->shadow != 0u) {
             b11_host.gfree(m->shadow);
             InterlockedDecrement(&b11_mirror_n);
@@ -3505,9 +3221,6 @@ static b11_mirror *b11_mirror_of(ID3D11Resource *res, size_t size) {
             (m->pages = malloc((hi - lo) / B11_PAGE * sizeof *m->pages)) != NULL) {
             m->page0 = (void *)lo;
             m->span = hi - lo;
-            if (m->span >= B11_GUARD_MIN) {
-                b11_guard_add(m);
-            }
         }
     }
     return m;
@@ -3516,9 +3229,6 @@ static b11_mirror *b11_mirror_of(ID3D11Resource *res, size_t size) {
 /* Starts the mirror's record of written pages afresh: what the shadow holds now is what the resource holds. */
 static void b11_watch_reset(b11_mirror *m) {
     if (m->pages != NULL && ResetWriteWatch(m->page0, m->span) != 0u) {
-        AcquireSRWLockExclusive(&b11_guard_lock);
-        b11_unguard(m);
-        ReleaseSRWLockExclusive(&b11_guard_lock);
         free(m->pages); /* no record from here on: every Unmap copies the whole shadow */
         m->pages = NULL;
     }
@@ -3530,24 +3240,12 @@ static void b11_watch_reset(b11_mirror *m) {
 static int b11_copy_written(b11_mirror *m, void *host, LONG64 *watch) {
     const uintptr_t lo = (uintptr_t)B11_GP(m->shadow), hi = lo + m->size;
     const uintptr_t in_lo = (uintptr_t)m->page0, in_hi = in_lo + m->span;
-    ULONG_PTR count = 0u, i, j;
-    LONG64 t0, closing = 0;
-    int listed;
-    if (m->nreg != 0u) { /* guarded: the open regions (above B11_GUARD_MIN) */
-        AcquireSRWLockExclusive(&b11_guard_lock);
-        t0 = b11_qpc();
-        listed = b11_guard_list(m, &count, &closing);
-        *watch = b11_qpc() - t0; /* closing regions included; d3d11_bridge_guard_stats gives that part */
-        if (!listed) {
-            b11_unguard(m);
-        }
-        ReleaseSRWLockExclusive(&b11_guard_lock);
-    } else {
-        t0 = b11_qpc();
-        listed = b11_list(in_lo, m->span, m->pages, &count);
-        *watch = b11_qpc() - t0;
-    }
-    if (!listed) {
+    ULONG_PTR count = m->span / B11_PAGE, i, j;
+    ULONG page = 0u;
+    const LONG64 t0 = b11_qpc();
+    const UINT listed = GetWriteWatch(WRITE_WATCH_FLAG_RESET, m->page0, m->span, m->pages, &count, &page);
+    *watch = b11_qpc() - t0;
+    if (listed != 0u || page != B11_PAGE) {
         free(m->pages);
         m->pages = NULL;
         return 0;
