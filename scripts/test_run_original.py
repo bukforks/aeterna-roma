@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 r"""scripts/lift/run_original.py's pure logic, without starting anything: the pinned build and the refusal of any
 other, the command line Rome2.exe is started with, the registry exports' differences and which of them the Steam
-install's game shares, the lists of a profile's files, the looks at the owner's profile kept from one run to the next
+install's game shares, the loading screen's values accepted and logged (the owner, 2026-12-01 ~23:15) and every other
+registry difference refused, with the image bytes their names come from, the lists of a profile's files, the looks at the owner's profile kept from one run to the next
 (a write after a run's last look is found at the next pre-flight), the copy of its small files, the menu line among the
 game's messages, the stop note and the last look kept in STATE whatever --records names, and the order of a launch's
 writes after the run (Launch.after() on stand-ins: no game, no registry): the note is on disk from the launch's start
@@ -60,6 +61,14 @@ EXPORT = "\r\n".join([
     '"settings_changed"=dword:00000001',
     "",
 ])
+QUOTES = f'{KEY}\\"Rome2"\\Preferences\\LoadingScreenQuotes'
+# That key's values in the exports before and after the replay launch 20261201_212129 (its reg_before.reg, reg_after.reg).
+QUOTES_BEFORE = {"last_quote_was_advice": "dword:00000000", "quote_index": "dword:0000000d", "advice_Campaign_index": "dword:00000006",
+                 "advice_Battle_index": "dword:00000006"}
+QUOTES_AFTER = {**QUOTES_BEFORE, "last_quote_was_advice": "dword:00000001", "quote_index": "dword:0000000e"}
+WRITES_OF_20261201_212129 = [
+    {"key": QUOTES, "value": "last_quote_was_advice", "before": "dword:00000000", "after": "dword:00000001"},
+    {"key": QUOTES, "value": "quote_index", "before": "dword:0000000d", "after": "dword:0000000e"}]
 
 
 class PinTests(unittest.TestCase):
@@ -133,6 +142,54 @@ class RegistryTests(unittest.TestCase):
             self.assertTrue(run_original.shared(key), key)
         for key in (KEY, f"{KEY}\\Warhammer3", f"{KEY}\\Rome2_other"):
             self.assertFalse(run_original.shared(key), key)
+
+    def test_the_loading_screen_s_writes_are_accepted(self) -> None:
+        """The owner's answer of 2026-12-01 ~23:15: the values the quote picker 0x10ca7c90 writes, and only those."""
+        self.assertEqual(run_original.QUOTE_KEY, QUOTES)
+        found = lambda before, after: run_original.registry_findings(run_original.reg_changes(before, after))  # noqa: E731
+        self.assertEqual(found({QUOTES: QUOTES_BEFORE}, {QUOTES: QUOTES_AFTER}), (WRITES_OF_20261201_212129, []))
+        for name in ("advice_Frontend_index", "advice_Battle_index", "advice_Naval_index", "advice_Campaign_index",
+                     "advice_Multiplayer_battle_index"):
+            for then in (None, "dword:00000006"):  # the picker writes a value it does not find
+                before = {QUOTES: {k: v for k, v in QUOTES_BEFORE.items() if k != name} | ({name: then} if then else {})}
+                accepted, other = found(before, {QUOTES: {**before[QUOTES], name: "dword:00000007"}})
+                self.assertEqual((accepted, other), ([{"key": QUOTES, "value": name, "before": then, "after": "dword:00000007"}], []), name)
+        self.assertIn("quote_index: dword:0000000d -> dword:0000000e: written by the loading screen's quote picker 0x10ca7c90; accepted "
+                      "(the owner, 2026-12-01 ~23:15: \"Yes, allow and log them\") and logged", run_original.quote_line(WRITES_OF_20261201_212129[1]))
+
+    def test_every_other_registry_difference_is_refused(self) -> None:
+        """Another value of that key, a value removed there, data of another type, the key removed or added, and any
+        difference in any other key, shared with the Steam install or not."""
+        found = lambda before, after: run_original.registry_findings(run_original.reg_changes(before, after))  # noqa: E731
+        warhammer = f"{KEY}\\Warhammer3\\Preferences\\LoadingScreenQuotes"
+        campaigns = f'{KEY}\\"Rome2"\\Preferences\\Campaigns'
+        cases = {
+            "another value of the key": ({QUOTES: QUOTES_BEFORE}, {QUOTES: {**QUOTES_AFTER, "quote_source": "dword:00000001"}},
+                                         [(QUOTES, "quote_source: (none) -> dword:00000001")]),
+            "the table's end of list": ({QUOTES: QUOTES_BEFORE}, {QUOTES: {**QUOTES_BEFORE, "advice_EOL_NUM_GAME_TYPES_index": "dword:00000001"}},
+                                        [(QUOTES, "advice_EOL_NUM_GAME_TYPES_index: (none) -> dword:00000001")]),
+            "another letter case": ({QUOTES: QUOTES_BEFORE}, {QUOTES: {**QUOTES_BEFORE, "Quote_Index": "dword:00000001"}},
+                                    [(QUOTES, "Quote_Index: (none) -> dword:00000001")]),
+            "an accepted name removed": ({QUOTES: QUOTES_BEFORE}, {QUOTES: {k: v for k, v in QUOTES_BEFORE.items() if k != "quote_index"}},
+                                         [(QUOTES, "quote_index: dword:0000000d -> (removed)")]),
+            "another type": ({QUOTES: QUOTES_BEFORE}, {QUOTES: {**QUOTES_BEFORE, "quote_index": '"14"'}},
+                             [(QUOTES, 'quote_index: dword:0000000d -> "14"')]),
+            "the key removed": ({QUOTES: QUOTES_BEFORE, KEY: {}}, {KEY: {}}, [(QUOTES, "key removed")]),
+            "the key added": ({KEY: {}}, {KEY: {}, QUOTES: {"quote_index": "dword:00000000"}}, [(QUOTES, "key added; quote_index = dword:00000000")]),
+            "the same names in another game's key": ({warhammer: {"quote_index": "dword:00000001"}}, {warhammer: {"quote_index": "dword:00000002"}},
+                                                     [(warhammer, "quote_index: dword:00000001 -> dword:00000002")]),
+            "a value in another key the Steam install shares": ({campaigns: {"main_rome": "dword:00000001"}}, {campaigns: {"main_rome": "dword:00000002"}},
+                                                                [(campaigns, "main_rome: dword:00000001 -> dword:00000002")]),
+        }
+        for case, (before, after, refused) in cases.items():
+            accepted, other = found(before, after)
+            self.assertEqual(other, refused, case)
+            self.assertTrue(all(entry["value"] in ("last_quote_was_advice", "quote_index") for entry in accepted), case)
+        self.assertEqual(run_original.registry_blocker(QUOTES, "quote_source: (none) -> dword:00000001"),
+                         f"the run changed a value the Steam install's game also reads: {QUOTES}: quote_source: (none) -> dword:00000001")
+        self.assertEqual(run_original.registry_blocker(warhammer, "key removed"), f"the run changed the registry: {warhammer}: key removed")
+        self.assertEqual(run_original.registry_blocker(warhammer, "key removed", later=True),
+                         f"after the first look, the registry changed: {warhammer}: key removed")
 
 
 class SnapshotTests(unittest.TestCase):
@@ -535,6 +592,85 @@ class NoteOrderTests(StandInProfile):
         self.assertEqual(run_original.last_look(self.records)["preferences"]["sha256"], run_original.hashlib.sha256(texts[2]).hexdigest())
         self.assertEqual(run_original.stop_checks(self.records)[0], [])
 
+    def test_the_loading_screen_s_values_are_logged_not_refused(self) -> None:
+        """The two writes of the replay launch 20261201_212129: no blocker and no note; each value's data before and after
+        in launch.json, launch.txt, the conditions and each provenance of the run."""
+        self.reg_before = {self.SHARED: {"last_game_version": "dword:00020004"}, QUOTES: dict(QUOTES_BEFORE)}
+        self.reg_now = {self.SHARED: {"last_game_version": "dword:00020004"}, QUOTES: dict(QUOTES_AFTER)}
+        self.assertEqual(self.watched(self.launch, "replay"), 0)
+        self.assertIsNone(self.note(), "no stop note")
+        report = self.report()
+        self.assertEqual(report["blockers"], [])
+        self.assertEqual(report["loading_screen_quotes"], {"key": QUOTES, "accepted": run_original.QUOTE_ANSWER,
+                                                           "after the run": WRITES_OF_20261201_212129, "at the second look": []})
+        self.assertEqual(len(report["registry_differences"]), 2)
+        line = report["loading_screen_quotes_line"]
+        self.assertIn("last_quote_was_advice dword:00000000 -> dword:00000001 (after the run); quote_index dword:0000000d -> dword:0000000e "
+                      "(after the run); written by the loading screen's quote picker 0x10ca7c90, accepted (the owner, 2026-12-01 ~23:15", line)
+        stamped = sorted((self.launch.run / "records").glob("original*provenance.json"))
+        self.assertEqual(len(stamped), 6)
+        for path in stamped:
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["loading_screen_quotes"], line, path.name)
+        conditions = json.loads((self.records / f"conditions_{self.launch.stamp}.json").read_text(encoding="utf-8"))
+        self.assertEqual((conditions["loading_screen_quotes"], conditions["blockers"]), (line, []))
+        said = (self.launch.run / "launch.txt").read_text(encoding="utf-8")
+        for entry in WRITES_OF_20261201_212129:
+            self.assertIn(f"registry: {run_original.quote_line(entry)}", said)
+        self.assertEqual(run_original.stop_checks(self.records)[0], [], "the next launch is not stopped")
+
+    def test_a_run_with_no_registry_difference_says_so_in_its_provenances(self) -> None:
+        self.assertEqual(self.watched(self.launch, "menu"), 0)
+        for path in (self.launch.run / "records").glob("original*provenance.json"):
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["loading_screen_quotes"],
+                             f"{QUOTES}: no value changed at the looks of run {self.launch.stamp}", path.name)
+
+    def test_another_value_of_the_key_beside_them_is_refused(self) -> None:
+        self.reg_before = {QUOTES: dict(QUOTES_BEFORE)}
+        self.reg_now = {QUOTES: {**QUOTES_AFTER, "quote_source": "dword:00000001"}}
+        self.launch.game_end = time.monotonic() - run_original.SETTLE_SECONDS - 1
+        self.assertEqual(self.after(), 1)
+        note = self.note()
+        self.assertIn(f"the run changed a value the Steam install's game also reads: {QUOTES}: quote_source: (none) -> dword:00000001", note)
+        self.assertNotIn("quote_index", note, "the accepted writes are logged, not noted")
+        self.assertEqual(self.report()["loading_screen_quotes"]["after the run"], WRITES_OF_20261201_212129)
+
+    def test_a_value_under_another_key_is_refused(self) -> None:
+        """The same names in another game's key, and a value of a key the Steam install does not share: blockers."""
+        warhammer = f"{KEY}\\Warhammer3\\Preferences\\LoadingScreenQuotes"
+        self.reg_before = {QUOTES: dict(QUOTES_BEFORE), warhammer: {"quote_index": "dword:00000001"}, f"{KEY}\\Warhammer3": {}}
+        self.reg_now = {QUOTES: dict(QUOTES_BEFORE), warhammer: {"quote_index": "dword:00000002"}, f"{KEY}\\Warhammer3": {"new": "dword:00000001"}}
+        self.launch.game_end = time.monotonic() - run_original.SETTLE_SECONDS - 1
+        self.assertEqual(self.after(), 1)
+        note = self.note()
+        self.assertIn(f"the run changed the registry: {warhammer}: quote_index: dword:00000001 -> dword:00000002", note)
+        self.assertIn(f"the run changed the registry: {KEY}\\Warhammer3: new: (none) -> dword:00000001", note)
+        self.assertEqual(self.report()["loading_screen_quotes"]["after the run"], [])
+        self.assertEqual(len(run_original.stop_checks(self.records)[0]), 1, "the next launch is stopped")
+
+    def test_deleted_keys_are_refused(self) -> None:
+        self.reg_before = {self.SHARED: {"last_game_version": "dword:00020004"}, QUOTES: dict(QUOTES_BEFORE), f"{KEY}\\Warhammer3": {}}
+        self.reg_now = {self.SHARED: {"last_game_version": "dword:00020004"}}
+        self.launch.game_end = time.monotonic() - run_original.SETTLE_SECONDS - 1
+        self.assertEqual(self.after(), 1)
+        note = self.note()
+        self.assertIn(f"the run changed a value the Steam install's game also reads: {QUOTES}: key removed", note)
+        self.assertIn(f"the run changed the registry: {KEY}\\Warhammer3: key removed", note)
+        self.assertEqual(self.report()["loading_screen_quotes"]["after the run"], [])
+
+    def test_the_second_look_logs_the_loading_screen_s_values_and_refuses_the_rest(self) -> None:
+        warhammer = f"{KEY}\\Warhammer3"
+        self.reg_before = {QUOTES: dict(QUOTES_BEFORE), warhammer: {}}
+        exports = {"reg_after.reg": dict(self.reg_before),
+                   "reg_settled.reg": {QUOTES: {**QUOTES_BEFORE, "advice_Battle_index": "dword:00000007"}, warhammer: {"new": "dword:00000001"}}}
+        self.launch.reg_export = lambda name: exports[name]
+        self.launch.game_end = time.monotonic() - run_original.SETTLE_SECONDS - 1
+        self.assertEqual(self.after(), 1)
+        report = self.report()
+        self.assertEqual(report["loading_screen_quotes"]["at the second look"],
+                         [{"key": QUOTES, "value": "advice_Battle_index", "before": "dword:00000006", "after": "dword:00000007"}])
+        self.assertEqual(report["blockers"], [f"after the first look, the registry changed: {warhammer}: new: (none) -> dword:00000001"])
+        self.assertIn("advice_Battle_index dword:00000006 -> dword:00000007 (at the second look)", report["loading_screen_quotes_line"])
+
     def test_a_changed_display_mode_after_the_run_is_a_blocker(self) -> None:
         self.launch.display = run_original.DisplayWatch(lambda: self.mode, lambda *a: None)
         self.launch.game_end = time.monotonic() - run_original.SETTLE_SECONDS - 1
@@ -830,6 +966,27 @@ def image_bytes(path: Path, va: int, size: int) -> bytes:
     raise ValueError(f"{va:#x} is in no section of {path}")
 
 
+def import_name(path: Path, slot: int) -> str:
+    """The DLL and function an import address slot of a PE file is bound to, through its import directory."""
+    raw = path.read_bytes()
+    pe = int.from_bytes(raw[0x3C:0x40], "little")
+    base = int.from_bytes(raw[pe + 52:pe + 56], "little")
+    directory = int.from_bytes(raw[pe + 24 + 104:pe + 24 + 108], "little")
+    word = lambda va: int.from_bytes(image_bytes(path, va, 4), "little")  # noqa: E731
+    text = lambda va: image_bytes(path, va, 128).split(b"\0")[0].decode("ascii")  # noqa: E731
+    for entry in range(0, 1 << 16, 20):
+        names, dll, thunks = word(base + directory + entry), word(base + directory + entry + 12), word(base + directory + entry + 16)
+        if not thunks:
+            break
+        for k in range(0, 1 << 16, 4):
+            thunk = word(base + (names or thunks) + k)
+            if not thunk:
+                break
+            if base + thunks + k == slot:
+                return f"{text(base + dll)} {text(base + thunk + 2)}"
+    raise ValueError(f"{slot:#x} is no import slot of {path}")
+
+
 class WindowedTests(StandInProfile):
     """The run profile's preferences.script.txt that keeps the game windowed, its reading back, and the image bytes
     the module text cites for it."""
@@ -901,6 +1058,37 @@ class WindowedTests(StandInProfile):
         self.assertEqual(image_bytes(dll, 0x117DBFB0, 22), b"OVERRIDE_QUOTE_SOURCE\0")
         self.assertEqual(image_bytes(dll, 0x1008D48B, 5), bytes.fromhex("68b0bf7d11"), "push 0x117dbfb0: its registration")
         self.assertEqual(image_bytes(dll, 0x1008D4B5, 10), bytes.fromhex("c7053847f811ffffffff"), "mov [0x11f84738], -1: its default")
+
+    @unittest.skipUnless(run_original.EXE.with_name("empire.retail.dll").is_file(), "the pinned game folder is not on this machine")
+    def test_the_names_the_loading_screen_writes_are_the_image_s(self) -> None:
+        """QUOTE_KEY and QUOTE_VALUES (the module text, THE LOADING SCREEN'S VALUES): the key under HKEY_CURRENT_USER,
+        REG_DWORD writes, and the advice names built from "advice_", the game-type table 0x11970cf4 and "_index"."""
+        dll = run_original.EXE.with_name("empire.retail.dll")
+        self.assertEqual(image_bytes(dll, 0x100F129A, 5), bytes.fromhex("6801000080"), "push 0x80000001: HKEY_CURRENT_USER")
+        self.assertEqual(image_bytes(dll, 0x100F128C, 5), bytes.fromhex("683f000f00"), "push KEY_ALL_ACCESS")
+        self.assertEqual(image_bytes(dll, 0x100F129F, 6), bytes.fromhex("ff150cf07211"), "call [0x1172f00c]")
+        self.assertEqual(import_name(dll, 0x1172F00C), "ADVAPI32.dll RegCreateKeyExW")
+        self.assertEqual(import_name(dll, 0x1172F018), "ADVAPI32.dll RegSetValueExW")
+        # 0x1011e5a0 and 0x1011e620: push 4 (cbData), push ecx/edx (&data), push 4 (REG_DWORD), push 0, ..., then the call
+        # through the import slot 0x1172f018, ADVAPI32's RegSetValueExW.
+        for pushes, call in ((0x1011E5C4, 0x1011E5D0), (0x1011E628, 0x1011E634)):
+            self.assertEqual(image_bytes(dll, pushes, 7), bytes.fromhex("6a04" + ("51" if pushes == 0x1011E5C4 else "52") + "6a046a00"), hex(pushes))
+            self.assertEqual(image_bytes(dll, call, 6), bytes.fromhex("ff1518f07211"), hex(call))
+        self.assertEqual(image_bytes(dll, 0x10CA7D90, 5), bytes.fromhex("e88b6847ff"), "call 0x1011e620: quote_index + 1")
+        self.assertEqual(image_bytes(dll, 0x10CA7DAC, 7), bytes.fromhex("8b34adf40c9711"), "mov esi, [ebp*4+0x11970cf4]: the type's name")
+        self.assertEqual(image_bytes(dll, 0x10CA7DB7, 5), bytes.fromhex("68e4117e11"), "push 0x117e11e4")
+        self.assertEqual(image_bytes(dll, 0x10CA7DC1, 5), bytes.fromhex("68dc117e11"), "push 0x117e11dc")
+        self.assertEqual(image_bytes(dll, 0x117E11E4, 8), b"advice_\0")
+        self.assertEqual(image_bytes(dll, 0x117E11DC, 7), b"_index\0")
+        self.assertEqual(image_bytes(dll, 0x10CA7E39, 5), bytes.fromhex("e8626747ff"), "call 0x1011e5a0: advice_<type>_index + 1")
+        names = []
+        for i in range(6):
+            at = int.from_bytes(image_bytes(dll, 0x11970CF4 + 4 * i, 4), "little")
+            names.append(image_bytes(dll, at, 64).split(b"\0")[0].decode("ascii"))
+        self.assertEqual(names, [*run_original.GAME_TYPES, "EOL_NUM_GAME_TYPES"], "the table's names, then its end of list")
+        self.assertEqual(run_original.QUOTE_VALUES, ("last_quote_was_advice", "quote_index", *(f"advice_{n}_index" for n in names[:5])))
+        self.assertEqual(run_original.QUOTE_KEY,
+                         KEY + "\\" + image_bytes(dll, 0x117E1108, 140).decode("utf-16-le").split("\0")[0].removeprefix("Software\\The Creative Assembly\\"))
 
 
 class DisplayTests(unittest.TestCase):

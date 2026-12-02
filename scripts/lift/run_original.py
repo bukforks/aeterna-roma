@@ -43,13 +43,14 @@ WHAT THE 2023 BUILD READS AND WRITES OUTSIDE ITS FOLDER, from the image (Rome2.e
       ...\"Rome2"\Preferences\LoadingScreenQuotes (L"...", 0x117e1108, pushed at 0x10ca7cbc): the loading screen's
         quote picker 0x10ca7c90 reads last_quote_was_advice (0x117e1198, pushed at 0x10ca7ce9) and writes it back as
         (old value == 0) through 0x1011e620 (0x10ca7d1d-0x10ca7d34); when it was 0 it also takes quote_index (0x117e11c4,
-        0x10ca7d4b) one up, else an advice_<...>_index one up. It skips all of that when the tweak OVERRIDE_QUOTE_SOURCE
+        0x10ca7d4b) one up (0x10ca7d90), when it was 1 an advice_<...>_index one up (0x10ca7e39, through 0x1011e5a0).
+        It skips all of that when the tweak OVERRIDE_QUOTE_SOURCE
         (0x117dbfb0; registered by 0x1008d480 for the object 0x11f846f0, its value [0x11f84738] set to -1 at 0x1008d4b5)
         is 0 to 2 (test, js, cmp eax 2, jbe at 0x10ca7cae-0x10ca7cb5). The replay launch 20261201_212129 changed
         last_quote_was_advice 0 -> 1 and quote_index 0xd -> 0xe; a run to the menu, with no loading screen, changed
-        neither. So every battle or replay launch changes a value there, a BLOCKER (step 8). Whether user.script.txt
-        can set OVERRIDE_QUOTE_SOURCE (its registration is not DUMP_TICKLOGS's 0x100df0d0 but 0x112a93b0) is not
-        established.
+        neither. So every battle or replay launch changes a value there: accepted and logged since the owner's answer
+        (THE LOADING SCREEN'S VALUES, below). Whether user.script.txt can set OVERRIDE_QUOTE_SOURCE (its registration is
+        not DUMP_TICKLOGS's 0x100df0d0 but 0x112a93b0) is not established.
     Both Rome2 keys are the ones the Steam install's game uses too.
   - Folders: SHGetFolderPathW is called once (0x101018c0 in 0x101016c0: CSIDL_APPDATA | CSIDL_FLAG_CREATE), then
     "The Creative Assembly\" and the game's folder "Rome2\", which "-sptest" anywhere in the command line (strstr at
@@ -71,9 +72,27 @@ LOGGED, not refused: the pre-flight's comparison with the last look, and each lo
 settled), give its size, modification time and SHA-256; the text at each look of a launch is copied to
 runs/<stamp>/owner_preferences/<look>.preferences.script.txt; what changed goes into launch.json ("owner_preferences")
 and one line into each provenance the run's watchers wrote ("owner_preferences"). Every other change in the owner's
-profile is refused as before (a folder's changed time among them), and so is a changed value in a key the Steam
-install shares and any change of the desktop's display mode (below). A stop note written for anything else stays
-until the owner removes it.
+profile is refused as before (a folder's changed time among them), and so is any registry difference but the loading
+screen's values (next) and any change of the desktop's display mode (below). A stop note written for anything else
+stays until the owner removes it.
+
+THE LOADING SCREEN'S VALUES. The owner, 2026-12-01 ~23:15, asked whether the original may change the values of
+...\"Rome2"\Preferences\LoadingScreenQuotes it writes during a battle or replay: "Yes, allow and log them". Accepted
+and LOGGED, not refused, is exactly this (QUOTE_KEY, QUOTE_VALUES, quote_write): in the key
+HKEY_CURRENT_USER\Software\The Creative Assembly\"Rome2"\Preferences\LoadingScreenQuotes, as reg.exe exports it,
+and in no other, a value named last_quote_was_advice, quote_index, or advice_<type>_index with <type> one of
+Frontend, Battle, Naval, Campaign, Multiplayer_battle, whose data after is a REG_DWORD (reg.exe's "dword:") and before
+a REG_DWORD or none. The image says so: the quote picker 0x10ca7c90 opens that key under HKEY_CURRENT_USER (0x100f1280:
+RegCreateKeyExW with 0x80000001), writes through 0x1011e620 and 0x1011e5a0 (both RegSetValueExW with REG_DWORD, 4
+bytes), and builds the advice name as "advice_" (0x117e11e4, pushed at 0x10ca7db7) + the game type's name, read from
+the table 0x11970cf4 by its argument (mov esi, [ebp*4+0x11970cf4] at 0x10ca7dac) + "_index" (0x117e11dc, 0x10ca7dc1);
+that table's names, in order: Frontend, Battle, Naval, Campaign, Multiplayer_battle, then EOL_NUM_GAME_TYPES, the end
+of the list, which is not accepted. The picker writes a value it does not find, hence "or none" before. Each accepted
+value's data before and after goes into launch.json ("loading_screen_quotes", by look), into launch.txt (one
+"registry: ... accepted ... and logged" line each), into conditions_<stamp>.json and, as one line, into each provenance
+the run's watchers wrote ("loading_screen_quotes"). Everything else in the exports stays a BLOCKER: another value of
+that key, a value removed there, data of another type, that key added or removed, and any difference in any other key
+(the owner: any other registry change refuses).
 
 WINDOWED, AND THE DISPLAY MODE. Left to itself the 2023 build asks for an exclusive full-screen swap chain: run
 20261130_210657's Direct3D record has IDXGIFactory::CreateSwapChain with Width=2560 Height=1440 ... Windowed=0, then
@@ -139,8 +158,9 @@ WHAT A LAUNCH DOES, in order (menu):
      empty session stopped and its trace deleted), the game's mods.log.txt and gfx.log.txt (watch_rungs vfs-log). Each
      provenance the watchers wrote for the run then gets the launch: its stamp, mode, arguments, switches and replay
      (provenance.LAUNCH), and the comparisons refuse an original record of any launch but one to the menu.
-  8. reg export again and its differences; the lists again and theirs; the display mode again. A difference in a key
-     the Steam install uses (...\Rome2, ...\"Rome2", ...\Launcher), any change in the owner's profile but
+  8. reg export again and its differences; the lists again and theirs; the display mode again. Any registry
+     difference but the loading screen's values (logged; above), the keys the Steam install uses (...\Rome2,
+     ...\"Rome2", ...\Launcher) among them, any change in the owner's profile but
      OWNER_PREFERENCES (logged), a changed display mode, a dialog or a second Rome2.exe is a BLOCKER. The blockers so far go into the note (still NOT COMPLETE) and into runs/<stamp>/launch.json before
      anything else is done; only then does the list after the run become STATE/owner_profile_last_look.json and the
      Rome2_autotest folder move into the run's folder (the next run starts on an empty one and the owner's
@@ -208,6 +228,13 @@ OWN_PROFILE, RUN_PROFILE = "Rome2", "Rome2_autotest"  # the owner's and the -spt
 REG_KEY = r"HKCU\Software\The Creative Assembly"
 REG_ROOT = r"HKEY_CURRENT_USER\Software\The Creative Assembly"
 SHARED_KEYS = (REG_ROOT + "\\Rome2", REG_ROOT + '\\"Rome2"', REG_ROOT + "\\Launcher")  # the Steam install's game uses these too
+# The values the loading screen's quote picker 0x10ca7c90 writes, accepted and logged (the module text, THE LOADING
+# SCREEN'S VALUES): its key (0x117e1108 under HKEY_CURRENT_USER), its two names (0x117e1198, 0x117e11c4) and
+# "advice_" + each name of the game-type table 0x11970cf4 before EOL_NUM_GAME_TYPES + "_index".
+QUOTE_KEY = REG_ROOT + '\\"Rome2"\\Preferences\\LoadingScreenQuotes'
+GAME_TYPES = ("Frontend", "Battle", "Naval", "Campaign", "Multiplayer_battle")
+QUOTE_VALUES = ("last_quote_was_advice", "quote_index") + tuple(f"advice_{name}_index" for name in GAME_TYPES)
+QUOTE_ANSWER = "the owner, 2026-12-01 ~23:15: \"Yes, allow and log them\""
 RUNNERS = ("rome2.exe", "live.exe", "orig32.exe")
 MENU = "TIME TO FIRST FRAME"
 DIALOG_CLASSES = ("#32770", "mod_question_dlg")
@@ -461,20 +488,58 @@ def parse_reg(text: str) -> dict[str, dict[str, str]]:
     return keys
 
 
-def reg_diff(before: dict[str, dict[str, str]], after: dict[str, dict[str, str]]) -> list[tuple[str, str]]:
-    """(key, what changed) for every key and value that differs."""
+def reg_changes(before: dict[str, dict[str, str]], after: dict[str, dict[str, str]]) -> list[tuple[str, str | None, str | None, str | None, str]]:
+    """(key, value name, data before, data after, what changed) for every key and value that differs; a key added or
+    removed is one change with no value name."""
     out = []
     for key in sorted(set(before) | set(after)):
         if key not in after:
-            out.append((key, "key removed"))
+            out.append((key, None, None, None, "key removed"))
         elif key not in before:
-            out.append((key, "key added" + "".join(f"; {n} = {d}" for n, d in sorted(after[key].items()))))
+            out.append((key, None, None, None, "key added" + "".join(f"; {n} = {d}" for n, d in sorted(after[key].items()))))
         else:
             for name in sorted(set(before[key]) | set(after[key])):
                 x, y = before[key].get(name), after[key].get(name)
                 if x != y:
-                    out.append((key, f"{name}: {x if x is not None else '(none)'} -> {y if y is not None else '(removed)'}"))
+                    out.append((key, name, x, y, f"{name}: {x if x is not None else '(none)'} -> {y if y is not None else '(removed)'}"))
     return out
+
+
+def reg_diff(before: dict[str, dict[str, str]], after: dict[str, dict[str, str]]) -> list[tuple[str, str]]:
+    """(key, what changed) for every key and value that differs."""
+    return [(key, what) for key, _, _, _, what in reg_changes(before, after)]
+
+
+def quote_write(key: str, name: str | None, x: str | None, y: str | None) -> bool:
+    """Whether a value's difference is one the loading screen's quote picker writes (the module text, THE LOADING
+    SCREEN'S VALUES): in QUOTE_KEY exactly, a name of QUOTE_VALUES exactly, a REG_DWORD after and a REG_DWORD or none
+    before. A key added or removed (no name) and a value removed are not."""
+    return (key == QUOTE_KEY and name in QUOTE_VALUES and y is not None and y.startswith("dword:")
+            and (x is None or x.startswith("dword:")))
+
+
+def registry_findings(changes: list[tuple[str, str | None, str | None, str | None, str]]) -> tuple[list[dict], list[tuple[str, str]]]:
+    """Of reg_changes' list: (the quote picker's writes, each {key, value, before, after}: accepted and logged; every
+    other difference, as reg_diff gives it: a blocker)."""
+    accepted, other = [], []
+    for key, name, x, y, what in changes:
+        if quote_write(key, name, x, y):
+            accepted.append({"key": key, "value": name, "before": x, "after": y})
+        else:
+            other.append((key, what))
+    return accepted, other
+
+
+def quote_line(found: dict) -> str:
+    """What one accepted write of the quote picker is logged as."""
+    return (f"{found['key']}: {found['value']}: {found['before'] if found['before'] is not None else '(none)'} -> {found['after']}: "
+            f"written by the loading screen's quote picker 0x10ca7c90; accepted ({QUOTE_ANSWER}) and logged")
+
+
+def registry_blocker(key: str, what: str, later: bool = False) -> str:
+    """A registry difference that is not the quote picker's, as the note says it (later: one the second look found)."""
+    where = "a value the Steam install's game also reads" if shared(key) else "the registry"
+    return f"after the first look, {where} changed: {key}: {what}" if later else f"the run changed {where}: {key}: {what}"
 
 
 def shared(key: str) -> bool:
@@ -886,6 +951,7 @@ class Launch:
                              "reference": reference, "preferences": list(WINDOWED)}
         self.display: DisplayWatch | None = None
         self.owner_line = ""  # the owner_preferences line of the provenances, once a look has found a change or none
+        self.quotes_line = ""  # the loading_screen_quotes line of the provenances, once both registry looks are done
         self.owner_states: dict[str, dict | None] = {}  # look -> preferences_state of the owner's file
         self.menu = threading.Event()
         self.tail = ""
@@ -985,9 +1051,12 @@ class Launch:
             body[provenance.LAUNCH] = self.launch_block()
             if self.owner_line:
                 body["owner_preferences"] = self.owner_line
+            if self.quotes_line:
+                body["loading_screen_quotes"] = self.quotes_line
             path.write_text(json.dumps(body, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
             stamped.append(path.name)
         self.say(f"the launch ({self.mode}, run {self.stamp})" + (" and the owner_preferences line" if self.owner_line else "")
+                 + (" and the loading_screen_quotes line" if self.quotes_line else "")
                  + f" written into {', '.join(stamped) or 'no provenance'} in {self.out}")
         return stamped
 
@@ -1109,6 +1178,24 @@ class Launch:
         return (f"the owner's {OWNER_PREFERENCES} ({PROFILE_ROOT / OWN_PROFILE}) at the looks of run {self.stamp}: {states}; "
                 + (f"CHANGED (at the looks {', '.join(changed)}), accepted (the owner, 2026-12-01) and logged in launch.json"
                    if changed else "unchanged") + f"; texts in {self.run / 'owner_preferences'}")
+
+    def log_quotes(self, when: str, accepted: list[dict]) -> None:
+        """The quote picker's writes a registry look found (registry_findings), accepted: a launch.txt line each, and
+        launch.json's loading_screen_quotes[when] with each value's data before and after."""
+        self.report.setdefault("loading_screen_quotes", {"key": QUOTE_KEY, "accepted": QUOTE_ANSWER})[when] = accepted
+        for found in accepted:
+            self.say(f"registry{'' if when == 'after the run' else ', second look'}: {quote_line(found)}")
+
+    def quotes_summary(self) -> str:
+        """The loading_screen_quotes line of the run's provenances: the quote picker's writes the looks found."""
+        found = self.report.get("loading_screen_quotes") or {}
+        writes = [(when, entry) for when in ("after the run", "at the second look") for entry in found.get(when) or []]
+        if not writes:
+            return f"{QUOTE_KEY}: no value changed at the looks of run {self.stamp}"
+        return (f"{QUOTE_KEY} at the looks of run {self.stamp}: "
+                + "; ".join(f"{entry['value']} {entry['before'] if entry['before'] is not None else '(none)'} -> {entry['after']} ({when})"
+                            for when, entry in writes)
+                + f"; written by the loading screen's quote picker 0x10ca7c90, accepted ({QUOTE_ANSWER}) and logged in launch.json")
 
     def launch(self) -> int:
         import etw_scope as etw
@@ -1372,11 +1459,13 @@ class Launch:
         reg_after = self.reg_export("reg_after.reg")
         diff = reg_diff(reg_before, reg_after)
         self.report["registry_differences"] = [f"{key}: {what}" for key, what in diff]
-        for key, what in diff:
+        accepted, other = registry_findings(reg_changes(reg_before, reg_after))
+        self.log_quotes("after the run", accepted)
+        for key, what in other:
             self.say(f"registry: {key}: {what}")
-            if shared(key):
-                self.blockers.append(f"the run changed a value the Steam install's game also reads: {key}: {what}")
-        self.say(f"registry: {len(diff)} differences" if diff else "registry: no difference between the exports before and after")
+            self.blockers.append(registry_blocker(key, what))
+        self.say(f"registry: {len(diff)} differences, {len(accepted)} of them the loading screen's (logged)" if diff
+                 else "registry: no difference between the exports before and after")
         self.look_at_display("after the run")
         own = PROFILE_ROOT / OWN_PROFILE
         own_after = snapshot(own)
@@ -1417,6 +1506,8 @@ class Launch:
                                  "the registry are not known to be as the first look saw them")
         self.owner_line = self.owner_summary()
         self.report["owner_preferences_line"] = self.owner_line
+        self.quotes_line = self.quotes_summary()
+        self.report["loading_screen_quotes_line"] = self.quotes_line
         self.report["provenances_with_the_launch"] = self.stamp_launch()
         self.copy_records()
         self.write_conditions()
@@ -1493,12 +1584,14 @@ class Launch:
             self.say(f"waiting {wait:.0f} s, until {self.settle_seconds:.0f} s after the game ended, for the second look")
             time.sleep(wait)
         reg_settled = self.reg_export("reg_settled.reg")
-        later = [(key, what) for key, what in reg_diff(reg_before, reg_settled) if (key, what) not in reg_diff_after]
+        changes = [change for change in reg_changes(reg_before, reg_settled) if (change[0], change[4]) not in reg_diff_after]
+        later = [(key, what) for key, _, _, _, what in changes]
         self.report["registry_differences_settled"] = [f"{key}: {what}" for key, what in later]
-        for key, what in later:
+        accepted, other = registry_findings(changes)
+        self.log_quotes("at the second look", accepted)
+        for key, what in other:
             self.say(f"registry, second look: {key}: {what}")
-            if shared(key):
-                self.blockers.append(f"after the first look, a value the Steam install's game also reads changed: {key}: {what}")
+            self.blockers.append(registry_blocker(key, what, later=True))
         self.say(f"registry, second look: {len(later)} differences the first look did not see" if later else
                  "registry, second look: no difference the first look did not see")
         self.look_at_display("at the second look")
@@ -1568,7 +1661,8 @@ class Launch:
                 "swap_chain": swap if swap is not None else f"no {self.out / 'original.txt'}",
                 "run_profile_at_start": self.report.get("run_profile_at_start"),
                 "run_profile_at_end": (self.report.get("run_profile") or {}).get("files"),
-                "preferences_at_exit": at_exit, "owner_preferences": self.owner_line, "blockers": self.blockers}
+                "preferences_at_exit": at_exit, "owner_preferences": self.owner_line, "loading_screen_quotes": self.quotes_line,
+                "blockers": self.blockers}
         path = self.records / f"conditions_{self.stamp}.json"
         path.write_text(json.dumps(body, indent=1, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
         self.report["conditions"] = path.name
@@ -1628,9 +1722,11 @@ def main(argv=None) -> int:
         return 1 if refusals else 0
     records.mkdir(parents=True, exist_ok=True)
     STATE.mkdir(parents=True, exist_ok=True)
-    return Launch(args.exe, records, args.reg_backup, args.max_seconds, args.menu_seconds, args.close_seconds, args.monitor_seconds,
-                  args.settle_seconds, args.verb, lines, args.replay.resolve() if args.verb == "replay" else None, args.ticks or 0,
-                  args.after_ticks_seconds, args.reference, args.lock_wait).go()
+    launch = Launch(args.exe, records, args.reg_backup, args.max_seconds, args.menu_seconds, args.close_seconds, args.monitor_seconds,
+                    args.settle_seconds, args.verb, lines, args.replay.resolve() if args.verb == "replay" else None, args.ticks or 0,
+                    args.after_ticks_seconds, args.reference, args.lock_wait)
+    launch.report["launcher_arguments"] = list(sys.argv[1:] if argv is None else argv)  # this launcher's own, to repeat the run
+    return launch.go()
 
 
 if __name__ == "__main__":
