@@ -258,18 +258,72 @@ SHIM(InterlockedPopEntrySList) { return slist_swap(a[0], 0u, 0); }
 SHIM(InterlockedFlushSList) { return slist_swap(a[0], 0u, 1); }
 SHIM(QueryDepthSList) { return rd32(a[0] + 4u) & 0xffffu; }
 
-SHIM(CreateEventA) { uint32_t r = HANDLE32(CreateEventA(NULL, (BOOL)a[1], (BOOL)a[2], PTR(a[3]))); LAST_ERROR(); return r; }
-SHIM(CreateEventW) { uint32_t r = HANDLE32(CreateEventW(NULL, (BOOL)a[1], (BOOL)a[2], PTR(a[3]))); LAST_ERROR(); return r; }
+/* A named event, mutex or semaphore of the guest is made private to this live.exe process: the host object is
+ * "<name> (live.exe <pid>)". The game's single-instance check (0x100df270 calls CreateMutexW at 0x100df2d7 with
+ * "%s instance verification mutex", 0x1173f460; on ERROR_ALREADY_EXISTS the code at 0x100df2ef shows "Mutex
+ * error: Another instance of Total War: ROME 2 is running." and ends the process unless byte +0x2c of the
+ * launcher's packet is nonzero) would otherwise stop every live.exe that starts while another one runs (shared
+ * live-run slots, live_lock.py). Within one process the names behave as on Windows (a second create answers
+ * ERROR_ALREADY_EXISTS and opens the same object); no other process sees them, which is what the original gets
+ * when it runs alone. */
+#define PRIVATE_NAME_CAP 600u
+static const wchar_t *private_name_w(const wchar_t *name, wchar_t *buf) {
+    if (name == NULL) {
+        return NULL;
+    }
+    _snwprintf_s(buf, PRIVATE_NAME_CAP, _TRUNCATE, L"%ls (live.exe %lu)", name, GetCurrentProcessId());
+    return buf;
+}
+static const char *private_name_a(const char *name, char *buf) {
+    if (name == NULL) {
+        return NULL;
+    }
+    _snprintf_s(buf, PRIVATE_NAME_CAP, _TRUNCATE, "%s (live.exe %lu)", name, GetCurrentProcessId());
+    return buf;
+}
+
+SHIM(CreateEventA) {
+    char n[PRIVATE_NAME_CAP];
+    uint32_t r = HANDLE32(CreateEventA(NULL, (BOOL)a[1], (BOOL)a[2], private_name_a(PTR(a[3]), n)));
+    LAST_ERROR();
+    return r;
+}
+SHIM(CreateEventW) {
+    wchar_t n[PRIVATE_NAME_CAP];
+    uint32_t r = HANDLE32(CreateEventW(NULL, (BOOL)a[1], (BOOL)a[2], private_name_w(PTR(a[3]), n)));
+    LAST_ERROR();
+    return r;
+}
 /* These calls, and the waits below, set the caller's last error only when they fail (WAIT_FAILED for a wait): a
  * wait that is satisfied, abandoned, interrupted by a queued call or timed out leaves it as it was, as on Windows.
  * The host thread's own last error is whatever the runner's last host call left. */
 SHIM(SetEvent) { uint32_t r = (uint32_t)SetEvent(H(a[0])); if (r == 0u) { LAST_ERROR(); } return r; }
 SHIM(ResetEvent) { uint32_t r = (uint32_t)ResetEvent(H(a[0])); if (r == 0u) { LAST_ERROR(); } return r; }
-SHIM(CreateMutexA) { uint32_t r = HANDLE32(CreateMutexA(NULL, (BOOL)a[1], PTR(a[2]))); LAST_ERROR(); return r; }
-SHIM(CreateMutexW) { uint32_t r = HANDLE32(CreateMutexW(NULL, (BOOL)a[1], PTR(a[2]))); LAST_ERROR(); return r; }
+SHIM(CreateMutexA) {
+    char n[PRIVATE_NAME_CAP];
+    uint32_t r = HANDLE32(CreateMutexA(NULL, (BOOL)a[1], private_name_a(PTR(a[2]), n)));
+    LAST_ERROR();
+    return r;
+}
+SHIM(CreateMutexW) {
+    wchar_t n[PRIVATE_NAME_CAP];
+    uint32_t r = HANDLE32(CreateMutexW(NULL, (BOOL)a[1], private_name_w(PTR(a[2]), n)));
+    LAST_ERROR();
+    return r;
+}
 SHIM(ReleaseMutex) { uint32_t r = (uint32_t)ReleaseMutex(H(a[0])); if (r == 0u) { LAST_ERROR(); } return r; }
-SHIM(CreateSemaphoreA) { uint32_t r = HANDLE32(CreateSemaphoreA(NULL, (LONG)a[1], (LONG)a[2], PTR(a[3]))); LAST_ERROR(); return r; }
-SHIM(CreateSemaphoreW) { uint32_t r = HANDLE32(CreateSemaphoreW(NULL, (LONG)a[1], (LONG)a[2], PTR(a[3]))); LAST_ERROR(); return r; }
+SHIM(CreateSemaphoreA) {
+    char n[PRIVATE_NAME_CAP];
+    uint32_t r = HANDLE32(CreateSemaphoreA(NULL, (LONG)a[1], (LONG)a[2], private_name_a(PTR(a[3]), n)));
+    LAST_ERROR();
+    return r;
+}
+SHIM(CreateSemaphoreW) {
+    wchar_t n[PRIVATE_NAME_CAP];
+    uint32_t r = HANDLE32(CreateSemaphoreW(NULL, (LONG)a[1], (LONG)a[2], private_name_w(PTR(a[3]), n)));
+    LAST_ERROR();
+    return r;
+}
 SHIM(ReleaseSemaphore) {
     uint32_t r = (uint32_t)ReleaseSemaphore(H(a[0]), (LONG)a[1], PTR(a[2]));
     if (r == 0u) {

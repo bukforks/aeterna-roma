@@ -92,8 +92,9 @@ live.exe runs. The result goes to
 generated/lifted/live/repeat_<stop address>.json, and with --record to
 port/lifted_live/ too.
 
-Either way orig32.exe and live.exe run one after the other in one live-run
-slot (scripts/lift/live_lock.py), and the launcher prints the compatibility
+Either way orig32.exe and live.exe run one after the other with the machine to
+themselves (scripts/lift/live_lock.py: every live-run slot, exclusive, since
+what they record is compared with the original), and the launcher prints the compatibility
 layer of each first (run_log.launcher_line). When Windows gives
 generated/lifted/live/live.exe's path a compatibility layer, the lifted side
 runs from hard links of live.exe and lifted.dll in
