@@ -1,7 +1,7 @@
 {
   "tool": "scripts/lift/gameplay_ladder.py --record",
   "about": "what scripted sessions of the lifted x64 build have done in the game; compared with nothing (the start-up ladder is port/lifted_live/milestones.json)",
-  "reached": 10,
+  "reached": 12,
   "rungs": 12,
   "rung": [
     {
@@ -275,7 +275,50 @@
       ],
       "absent": [],
       "run": [],
-      "status": "not established"
+      "status": "REACHED",
+      "evidence": [
+        "REACHED: guest address 10753e83, first at 888.997 s, thread 30036 (main)"
+      ],
+      "archive": "20261201-231347-08e674321e",
+      "log_sha256": "9743e338f5f0dcb9032e8518f2988f2c114d8f97af51458a38c2a94b7ea5bd93",
+      "log": "generated/lifted/battle_ticks/cb7_route/run.txt",
+      "build": {
+        "live_exe_sha256": "6bdd03943dbd39b839eeec26bc5c9270571ae5d41659371d17e14864973f6364",
+        "lifted_dll_sha256": "04f5d47abfd30c8c4e99e6176eccbc0e743d990315e0a9c8047fc92215ce3d0f",
+        "source_commit": "08e674321e2cdfdb4bc006361252cd73b69992d3",
+        "source_changed": false,
+        "mode": "campaign_load",
+        "switches": [
+          "constant_random_seed true",
+          "DUMP_TICKLOGS 8000",
+          "game_startup_mode campaign_load auto_save"
+        ],
+        "arguments": [
+          "--image",
+          "generated\\lifted\\live\\image.bin",
+          "--game-dir",
+          "Total War Rome II",
+          "--profile",
+          "generated\\lifted\\battle_ticks\\cb7_route\\profile",
+          "--max-insns",
+          "0",
+          "--max-frames",
+          "0",
+          "--max-seconds",
+          "1800",
+          "--stop-file",
+          "generated\\lifted\\battle_ticks\\cb7_route\\stop.request",
+          "--input",
+          "on:TIME TO FIRST FRAME;50:click:1635,680@3840x2160;100:rclick:1510,405@3840x2160;250:rclick:1510,405@3840x2160;350:click:1948,2133@3840x2160;on:Imposter quality;150:click:1920,1143@3840x2160;210:click:1920,1143@3840x2160;350:click:1920,147@3840x2160;400:click:1920,147@3840x2160;550:click:22,20@3840x2160;620:click:1920,853@3840x2160;690:click:1882,1036@3840x2160;780:click:1920,1054@3840x2160;1000:click:1920,2122@3840x2160",
+          "--stop-after",
+          "10753e83+90",
+          "--screenshots",
+          "on1+40:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on1+40.bmp;on1+108:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on1+108.bmp;on1+345:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on1+345.bmp;on2+100:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on2+100.bmp;on2+240:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on2+240.bmp;on2+610:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on2+610.bmp;on2+660:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on2+660.bmp;on2+760:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on2+760.bmp;on2+820:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on2+820.bmp;on2+900:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on2+900.bmp;on2+1000:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on2+1000.bmp;on2+1100:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on2+1100.bmp;on2+1200:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on2+1200.bmp;on2+1300:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on2+1300.bmp;on2+1450:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on2+1450.bmp;on2+1650:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on2+1650.bmp;on2+1900:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on2+1900.bmp;on2+2200:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on2+2200.bmp;on2+2600:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on2+2600.bmp",
+          "--last-frame",
+          "generated\\lifted\\battle_ticks\\cb7_route\\shots\\last_frame.bmp"
+        ]
+      },
+      "recorded": "2026-12-01"
     },
     {
       "id": "campaign",
@@ -516,19 +559,19 @@
       "run": [],
       "status": "REACHED",
       "evidence": [
-        "Loading all CAI_INTERFACE: Done Post load Managers 2 (44ms delta, 4291ms total, 0MB allocated total, 0 bytes deltREACHED: guest address 106bc09b, first at 195.802 s, thread 9396 (main)",
-        "REACHED: guest address 106c3a92, first at 334.344 s, thread 9396 (main)",
-        "REACHED: guest address 107897fb, first at 395.785 s, thread 9396 (main)",
-        "REACHED: guest address 110e9f04, first at 412.283 s, thread 9396 (main)",
-        "REACHED: guest address 1018583f, first at 593.264 s, thread 30540"
+        "Loading all CAI_INTERFACE: Done Post load DIRECTOR_BDI_PREACHED: guest address 106bc09b, first at 160.121 s, thread 30036 (main)",
+        "REACHED: guest address 106c3a92, first at 276.464 s, thread 30036 (main)",
+        "REACHED: guest address 107897fb, first at 328.112 s, thread 30036 (main)",
+        "REACHED: guest address 110e9f04, first at 342.262 s, thread 30036 (main)",
+        "REACHED: guest address 1018583f, first at 508.921 s, thread 25776"
       ],
-      "archive": "20261201-220127-c13410f996",
-      "log_sha256": "bbe41ec72d093a6f50a96e6605b3170e5f0837d10a2dfb4f54c6b2e9056e12d7",
-      "log": "generated/lifted/battle_ticks/cb6_route/run.txt",
+      "archive": "20261201-231347-08e674321e",
+      "log_sha256": "9743e338f5f0dcb9032e8518f2988f2c114d8f97af51458a38c2a94b7ea5bd93",
+      "log": "generated/lifted/battle_ticks/cb7_route/run.txt",
       "build": {
-        "live_exe_sha256": "a4a79cfa934c0410ddcf0e2b2e924f24314c0edcbf45685378fb2d49609c25b6",
+        "live_exe_sha256": "6bdd03943dbd39b839eeec26bc5c9270571ae5d41659371d17e14864973f6364",
         "lifted_dll_sha256": "04f5d47abfd30c8c4e99e6176eccbc0e743d990315e0a9c8047fc92215ce3d0f",
-        "source_commit": "12e71e5e344d19d95bb1968445605613f486fc2c",
+        "source_commit": "08e674321e2cdfdb4bc006361252cd73b69992d3",
         "source_changed": false,
         "mode": "campaign_load",
         "switches": [
@@ -542,7 +585,7 @@
           "--game-dir",
           "Total War Rome II",
           "--profile",
-          "generated\\lifted\\battle_ticks\\cb6_route\\profile",
+          "generated\\lifted\\battle_ticks\\cb7_route\\profile",
           "--max-insns",
           "0",
           "--max-frames",
@@ -550,15 +593,15 @@
           "--max-seconds",
           "1800",
           "--stop-file",
-          "generated\\lifted\\battle_ticks\\cb6_route\\stop.request",
+          "generated\\lifted\\battle_ticks\\cb7_route\\stop.request",
           "--input",
-          "on:TIME TO FIRST FRAME;50:click:1635,680@3840x2160;100:rclick:1510,405@3840x2160;250:rclick:1510,405@3840x2160;350:click:1948,2133@3840x2160;on:Imposter quality;150:click:1920,1143@3840x2160;210:click:1920,1143@3840x2160;350:click:1920,147@3840x2160;400:click:1920,147@3840x2160;550:click:22,20@3840x2160;620:click:1920,853@3840x2160;690:click:1882,1036@3840x2160;780:click:1920,1054@3840x2160;1050:click:1920,1456@3840x2160;1150:click:1920,1456@3840x2160",
+          "on:TIME TO FIRST FRAME;50:click:1635,680@3840x2160;100:rclick:1510,405@3840x2160;250:rclick:1510,405@3840x2160;350:click:1948,2133@3840x2160;on:Imposter quality;150:click:1920,1143@3840x2160;210:click:1920,1143@3840x2160;350:click:1920,147@3840x2160;400:click:1920,147@3840x2160;550:click:22,20@3840x2160;620:click:1920,853@3840x2160;690:click:1882,1036@3840x2160;780:click:1920,1054@3840x2160;1000:click:1920,2122@3840x2160",
           "--stop-after",
           "10753e83+90",
           "--screenshots",
-          "on1+40:generated\\lifted\\battle_ticks\\cb6_route\\shots\\frame_on1+40.bmp;on1+108:generated\\lifted\\battle_ticks\\cb6_route\\shots\\frame_on1+108.bmp;on1+345:generated\\lifted\\battle_ticks\\cb6_route\\shots\\frame_on1+345.bmp;on2+100:generated\\lifted\\battle_ticks\\cb6_route\\shots\\frame_on2+100.bmp;on2+240:generated\\lifted\\battle_ticks\\cb6_route\\shots\\frame_on2+240.bmp;on2+610:generated\\lifted\\battle_ticks\\cb6_route\\shots\\frame_on2+610.bmp;on2+660:generated\\lifted\\battle_ticks\\cb6_route\\shots\\frame_on2+660.bmp;on2+760:generated\\lifted\\battle_ticks\\cb6_route\\shots\\frame_on2+760.bmp;on2+820:generated\\lifted\\battle_ticks\\cb6_route\\shots\\frame_on2+820.bmp;on2+900:generated\\lifted\\battle_ticks\\cb6_route\\shots\\frame_on2+900.bmp;on2+1000:generated\\lifted\\battle_ticks\\cb6_route\\shots\\frame_on2+1000.bmp;on2+1100:generated\\lifted\\battle_ticks\\cb6_route\\shots\\frame_on2+1100.bmp;on2+1200:generated\\lifted\\battle_ticks\\cb6_route\\shots\\frame_on2+1200.bmp;on2+1300:generated\\lifted\\battle_ticks\\cb6_route\\shots\\frame_on2+1300.bmp;on2+1450:generated\\lifted\\battle_ticks\\cb6_route\\shots\\frame_on2+1450.bmp;on2+1650:generated\\lifted\\battle_ticks\\cb6_route\\shots\\frame_on2+1650.bmp;on2+1900:generated\\lifted\\battle_ticks\\cb6_route\\shots\\frame_on2+1900.bmp;on2+2200:generated\\lifted\\battle_ticks\\cb6_route\\shots\\frame_on2+2200.bmp;on2+2600:generated\\lifted\\battle_ticks\\cb6_route\\shots\\frame_on2+2600.bmp",
+          "on1+40:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on1+40.bmp;on1+108:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on1+108.bmp;on1+345:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on1+345.bmp;on2+100:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on2+100.bmp;on2+240:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on2+240.bmp;on2+610:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on2+610.bmp;on2+660:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on2+660.bmp;on2+760:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on2+760.bmp;on2+820:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on2+820.bmp;on2+900:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on2+900.bmp;on2+1000:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on2+1000.bmp;on2+1100:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on2+1100.bmp;on2+1200:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on2+1200.bmp;on2+1300:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on2+1300.bmp;on2+1450:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on2+1450.bmp;on2+1650:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on2+1650.bmp;on2+1900:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on2+1900.bmp;on2+2200:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on2+2200.bmp;on2+2600:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on2+2600.bmp",
           "--last-frame",
-          "generated\\lifted\\battle_ticks\\cb6_route\\shots\\last_frame.bmp"
+          "generated\\lifted\\battle_ticks\\cb7_route\\shots\\last_frame.bmp"
         ]
       },
       "recorded": "2026-12-01"
@@ -579,7 +622,55 @@
         "STOP: "
       ],
       "run": [],
-      "status": "not established"
+      "status": "REACHED",
+      "evidence": [
+        "Loading all CAI_INTERFACE: Done Post load DIRECTOR_BDI_PREACHED: guest address 106bc09b, first at 160.121 s, thread 30036 (main)",
+        "REACHED: guest address 106c3a92, first at 276.464 s, thread 30036 (main)",
+        "REACHED: guest address 107897fb, first at 328.112 s, thread 30036 (main)",
+        "REACHED: guest address 110e9f04, first at 342.262 s, thread 30036 (main)",
+        "REACHED: guest address 1018583f, first at 508.921 s, thread 25776",
+        "REACHED: guest address 10753e83, first at 888.997 s, thread 30036 (main)"
+      ],
+      "archive": "20261201-231347-08e674321e",
+      "log_sha256": "9743e338f5f0dcb9032e8518f2988f2c114d8f97af51458a38c2a94b7ea5bd93",
+      "log": "generated/lifted/battle_ticks/cb7_route/run.txt",
+      "build": {
+        "live_exe_sha256": "6bdd03943dbd39b839eeec26bc5c9270571ae5d41659371d17e14864973f6364",
+        "lifted_dll_sha256": "04f5d47abfd30c8c4e99e6176eccbc0e743d990315e0a9c8047fc92215ce3d0f",
+        "source_commit": "08e674321e2cdfdb4bc006361252cd73b69992d3",
+        "source_changed": false,
+        "mode": "campaign_load",
+        "switches": [
+          "constant_random_seed true",
+          "DUMP_TICKLOGS 8000",
+          "game_startup_mode campaign_load auto_save"
+        ],
+        "arguments": [
+          "--image",
+          "generated\\lifted\\live\\image.bin",
+          "--game-dir",
+          "Total War Rome II",
+          "--profile",
+          "generated\\lifted\\battle_ticks\\cb7_route\\profile",
+          "--max-insns",
+          "0",
+          "--max-frames",
+          "0",
+          "--max-seconds",
+          "1800",
+          "--stop-file",
+          "generated\\lifted\\battle_ticks\\cb7_route\\stop.request",
+          "--input",
+          "on:TIME TO FIRST FRAME;50:click:1635,680@3840x2160;100:rclick:1510,405@3840x2160;250:rclick:1510,405@3840x2160;350:click:1948,2133@3840x2160;on:Imposter quality;150:click:1920,1143@3840x2160;210:click:1920,1143@3840x2160;350:click:1920,147@3840x2160;400:click:1920,147@3840x2160;550:click:22,20@3840x2160;620:click:1920,853@3840x2160;690:click:1882,1036@3840x2160;780:click:1920,1054@3840x2160;1000:click:1920,2122@3840x2160",
+          "--stop-after",
+          "10753e83+90",
+          "--screenshots",
+          "on1+40:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on1+40.bmp;on1+108:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on1+108.bmp;on1+345:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on1+345.bmp;on2+100:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on2+100.bmp;on2+240:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on2+240.bmp;on2+610:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on2+610.bmp;on2+660:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on2+660.bmp;on2+760:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on2+760.bmp;on2+820:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on2+820.bmp;on2+900:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on2+900.bmp;on2+1000:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on2+1000.bmp;on2+1100:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on2+1100.bmp;on2+1200:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on2+1200.bmp;on2+1300:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on2+1300.bmp;on2+1450:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on2+1450.bmp;on2+1650:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on2+1650.bmp;on2+1900:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on2+1900.bmp;on2+2200:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on2+2200.bmp;on2+2600:generated\\lifted\\battle_ticks\\cb7_route\\shots\\frame_on2+2600.bmp",
+          "--last-frame",
+          "generated\\lifted\\battle_ticks\\cb7_route\\shots\\last_frame.bmp"
+        ]
+      },
+      "recorded": "2026-12-01"
     }
   ]
 }

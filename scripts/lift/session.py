@@ -52,9 +52,13 @@ and the pre-battle panel, whose Attack is taken (0x110e9f04: the panel's listene
 before its button_autoresolve one); the battle loads ("Imposter quality"), the attacker's weather dialog is passed
 (Start deployment), the battle started, conceded and ended from the defeat panel as above (phases C and D in the sync
 log). End Battle leads through a loading screen with the battle's results to the campaign, loaded again (LoadingGame,
-WorldCreated and FirstTickAfterWorldCreated a second time: cb6_route), with a results panel, which the route dismisses. The
-route's last marker is the campaign tick passing BattleCompleted on (0x10753e83, reached only from the tick 0x106c38f0:
-scripts/test_live_probes.py; not with the panel up in cb6_route). The run stops 90 s after that (--stop-after), so it has no quit markers.
+WorldCreated and FirstTickAfterWorldCreated a second time: cb6_route), with a results panel, which the route
+dismisses. The route's last marker is the campaign tick passing BattleCompleted on (0x10753e83, reached only from the
+tick 0x106c38f0: scripts/test_live_probes.py; not with the panel up in cb6_route). The run stops 90 s after that
+(--stop-after), so it has no quit markers. cb7_route (08e6743): session: whole in 980 s, the first tick at 276.5 s,
+PendingBattle 328.1 s, Attack 342.3 s, the battle's loading line at frame 516, conflict 508.9 s, the quit dialog
+542.5 s (phases 7, C, D at ticks 326, 700, 791), the results panel's tick at frame 1520, BattleCompleted 889.0 s, the
+campaign map up at the last frame.
 """
 from __future__ import annotations
 
