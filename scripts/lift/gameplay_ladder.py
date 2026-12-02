@@ -132,12 +132,13 @@ RUNGS = (
      (*CAMPAIGN_WORLD, probe(0x107897FB), probe(0x110E9F04), probe(0x1018583F)), (STOP,), ()),
     # BattleCompleted is passed on only inside the campaign tick: 0x106c38f0 calls 0x1078d920, which alone calls
     # 0x107503c0, the function of 0x10753e83 (scripts/test_live_probes.py), so its first hit after the battle is the
-    # campaign's tick running after that battle.
+    # campaign's tick running after that battle. The battle rungs' Complete probes are no rule here: the battle
+    # script's notifier 0x10222380 is not reached in this battle (cb4_battle, cb6_route: 102224d8=0 and 10222516=0, with
+    # phases C and D in the sync log, D after End Battle).
     ("campaign_battle_return", "back on the campaign map", "after a campaign battle's conflict phase (as the rung "
-     "above) the battle ends (Complete: 0x102224d8 or 0x10222516) and the campaign's tick runs again: it passes "
-     "BattleCompleted on (0x10753e83, which only the campaign tick 0x106c38f0 reaches), with no STOP",
-     (*CAMPAIGN_WORLD, probe(0x107897FB), probe(0x110E9F04), probe(0x1018583F), probe(0x102224D8, 0x10222516),
-      probe(0x10753E83)), (STOP,), ()),
+     "above) the campaign's tick runs again: it passes BattleCompleted on (0x10753e83, which only the campaign tick "
+     "0x106c38f0 reaches), with no STOP",
+     (*CAMPAIGN_WORLD, probe(0x107897FB), probe(0x110E9F04), probe(0x1018583F), probe(0x10753E83)), (STOP,), ()),
 )
 WROTE_LINE = re.compile(r"^summary\.json: wrote (.+) \((\d+) bytes, sha256 [0-9a-f]{64}\)$")
 

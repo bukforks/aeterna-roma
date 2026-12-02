@@ -50,9 +50,11 @@ t2_end_turn, --profile-from): a battle of the campaign fought and back. The army
 (GarrisonAttackedEvent, probe 0x10985b48); a second right-click from next to it gives the PendingBattle (0x107897fb)
 and the pre-battle panel, whose Attack is taken (0x110e9f04: the panel's listener past its button_attack test,
 before its button_autoresolve one); the battle loads ("Imposter quality"), the attacker's weather dialog is passed
-(Start deployment), the battle started, conceded and ended from the defeat panel as above; the results lead back to
-the campaign map, where the campaign tick passes BattleCompleted on (0x10753e83, reached only from the tick 0x106c38f0:
-scripts/test_live_probes.py). The run stops 90 s after that (--stop-after), so it has no quit markers.
+(Start deployment), the battle started, conceded and ended from the defeat panel as above (phases C and D in the sync
+log). End Battle leads through a loading screen with the battle's results to the campaign, loaded again (LoadingGame,
+WorldCreated and FirstTickAfterWorldCreated a second time: cb6_route), with a results panel, which the route dismisses. The
+route's last marker is the campaign tick passing BattleCompleted on (0x10753e83, reached only from the tick 0x106c38f0:
+scripts/test_live_probes.py; not with the panel up in cb6_route). The run stops 90 s after that (--stop-after), so it has no quit markers.
 """
 from __future__ import annotations
 
@@ -207,8 +209,11 @@ ROUTES: dict[str, Route] = {
         ),
         # m_logger: 1930.9 s, conflict from tick 10, phase 8 at tick 3422, C and D at 3525-3526
         limit=3600, stall=900, screenshots="300,1000,2000,4000,8000,12000", phases=("8", "C", "D")),
-    # The positions are those of the screenshots of lane p-cbattle's runs cb2_attack, cb3_battle and cb4_battle
-    # (generated/lifted/battle_ticks/<run>/shots, onK+F: F frames after the K-th on: line came).
+    # The positions are those of the screenshots of lane p-cbattle's runs cb2_attack, cb3_battle, cb4_battle and
+    # cb6_route (generated/lifted/battle_ticks/<run>/shots, onK+F: F frames after the K-th on: line came). No "battle
+    # over" marker: the battle script's notifier 0x10222380 (probes 102224d8, 10222516) is not reached in this battle
+    # (cb4_battle, cb6_route: 0 hits, with phases C and D in the sync log, D after End Battle at tick 806 in cb6); the
+    # phases stand for the battle's end.
     "campaign_battle": Route(
         about="from the t2_end_turn autosave (campaign_load), the Roman army next to Velathri attacks it; the battle is "
               "fought (Attack on the pre-battle panel, not auto-resolve), conceded in its conflict phase and ended from "
@@ -240,9 +245,11 @@ ROUTES: dict[str, Route] = {
             Step("end battle", (f"780:click:1920,1054{CLIENT}",),
                  "cb4 frame_on2+820 and +3000: the Crushing Defeat panel, End Battle at (1920,1054) (Save Replay "
                  "above it; frontend_pydna's End Battle position is below this panel)"),
-            Step("results", (f"1050:click:1920,1456{CLIENT}", f"1150:click:1920,1456{CLIENT}"),
-                 "the results screen's Continue as frontend_pydna's; the screenshots on2+1000 to on2+1200 of the run "
-                 "show whether the campaign's results screen has it there"),
+            Step("dismiss the results", (f"1000:click:1920,2122{CLIENT}",),
+                 "cb6_route frame_on2+820: End Battle leads to a loading screen with the battle's results (no button "
+                 "taken), then the campaign map: frame_on2+900 to +2600, its Crushing Defeat panel at the bottom with "
+                 "the tick at (1920,2122); the campaign is loaded again (cb6 probe hits: LoadingGame, WorldCreated and "
+                 "FirstTickAfterWorldCreated 2 each) and BattleCompleted did not come in 520 s with the panel up"),
         ),
         markers=(
             Marker("campaign world", probe(0x106BA23E, 0x106BC09B)),
@@ -252,13 +259,12 @@ ROUTES: dict[str, Route] = {
             Marker("Attack taken", probe(0x110E9F04)),
             Marker("conflict", probe(0x1018583F)),
             Marker("quit dialog", probe(0x11211180)),
-            Marker("battle over", probe(0x102224D8, 0x10222516)),
             Marker("campaign tick: BattleCompleted", probe(0x10753E83)),
         ),
         limit=1800, stall=600,
         screenshots="on1+40,on1+108,on1+345,on2+100,on2+240,on2+610,on2+660,on2+760,on2+820,on2+900,on2+1000,"
                     "on2+1100,on2+1200,on2+1300,on2+1450,on2+1650,on2+1900,on2+2200,on2+2600",
-        phases=("7", "C"), profile_from="t2_end_turn", stop_after="10753e83+90", last_frame=True),
+        phases=("7", "C", "D"), profile_from="t2_end_turn", stop_after="10753e83+90", last_frame=True),
 }
 
 

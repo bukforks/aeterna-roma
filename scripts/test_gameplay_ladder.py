@@ -207,11 +207,12 @@ class RuleTests(unittest.TestCase):
     def test_a_campaign_battle_and_the_return(self) -> None:
         world = hit(0x106BC09B) + hit(0x106C3A92)
         fought = world + hit(0x107897FB) + hit(0x110E9F04) + hit(0x1018583F)
-        found = gameplay_ladder.assess([self.log("a.txt", fought + hit(0x10222516) + hit(0x10753E83))])
+        found = gameplay_ladder.assess([self.log("a.txt", fought + hit(0x10753E83))])
         self.assertEqual(found["campaign_battle"]["evidence"], fought.splitlines())
-        self.assertEqual(found["campaign_battle_return"]["evidence"], (fought + hit(0x10222516) + hit(0x10753E83)).splitlines())
+        self.assertEqual(found["campaign_battle_return"]["evidence"], (fought + hit(0x10753E83)).splitlines())
+        self.assertNotIn("battle_end", found, "a campaign battle's end is not the battle script's Complete")
         self.assertEqual(sorted(gameplay_ladder.assess([self.log("b.txt", fought)])),
-                         ["battle", "campaign", "campaign_battle"], "no Complete, no BattleCompleted: not back")
+                         ["battle", "campaign", "campaign_battle"], "no BattleCompleted: not back")
         for name, text, why in (
                 ("c.txt", hit(0x107897FB) + hit(0x110E9F04) + hit(0x1018583F), "no campaign world"),
                 ("d.txt", world + hit(0x110E9F04) + hit(0x1018583F), "no pending battle"),
@@ -220,10 +221,11 @@ class RuleTests(unittest.TestCase):
                 ("g.txt", fought + "STOP: unimplemented import\n", "a STOP")):
             self.assertNotIn("campaign_battle", gameplay_ladder.assess([self.log(name, text)]), why)
         for name, text, why in (
-                ("h.txt", world + hit(0x10753E83) + hit(0x107897FB) + hit(0x110E9F04) + hit(0x1018583F) + hit(0x10222516),
+                ("h.txt", world + hit(0x10753E83) + hit(0x107897FB) + hit(0x110E9F04) + hit(0x1018583F),
                  "BattleCompleted before this battle"),
-                ("i.txt", fought + hit(0x10753E83) + hit(0x10222516), "BattleCompleted before the battle's Complete"),
-                ("j.txt", fought + hit(0x10222516) + hit(0x10753E83) + "STOP: unimplemented import\n", "a STOP")):
+                ("i.txt", world + hit(0x107897FB) + hit(0x110E9F04) + hit(0x10753E83) + hit(0x1018583F),
+                 "BattleCompleted before the conflict"),
+                ("j.txt", fought + hit(0x10753E83) + "STOP: unimplemented import\n", "a STOP")):
             self.assertNotIn("campaign_battle_return", gameplay_ladder.assess([self.log(name, text)]), why)
 
     def test_the_first_log_given_that_shows_a_rung(self) -> None:
