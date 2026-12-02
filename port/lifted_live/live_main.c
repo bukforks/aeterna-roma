@@ -138,6 +138,11 @@ static volatile LONG g_time_limit_hit = 0;
 static char g_stop_file[MAX_PATH] = "";  /* --stop-file: the run ends cleanly once a file of this path exists */
 static volatile LONG g_stop_file_hit = 0;
 static uint64_t g_stop_file_ms;          /* when it was seen, from the DLL entry call */
+/* --last-frame PATH: when --stop-after, --stop-file or --max-seconds is about to end the run, the next frame presented
+ * is saved to PATH first (last_frame_first); 1 while that frame is due, 2 once it is taken. */
+static char g_last_frame_path[MAX_PATH] = "";
+static volatile LONG g_last_frame_due = 0;
+static HANDLE g_last_frame_done;
 static volatile LONG g_d3d_fail_logged = 0;
 
 static HWND g_main_hwnd = NULL;
@@ -661,11 +666,27 @@ SHIM(SwitchToThread) { return (uint32_t)SwitchToThread(); }
 SHIM(EncodePointer) { return a[0]; }
 SHIM(DecodePointer) { return a[0]; }
 SHIM(SetUnhandledExceptionFilter) { uint32_t old = g_unhandled_filter; g_unhandled_filter = a[0]; return old; }
+/* --last-frame: called on a host thread that is about to end the run. The next Present saves its frame to the path
+ * (import dispatch, is_present) and signals; the run ends then, or after 10 s with no frame presented, or at once
+ * when something else ends it meanwhile. */
+static void last_frame_first(void) {
+    HANDLE both[2];
+    if (g_last_frame_path[0] == '\0' || g_last_frame_done == NULL || _InterlockedCompareExchange(&g_last_frame_due, 1, 0) != 0) {
+        return;
+    }
+    both[0] = g_last_frame_done;
+    both[1] = g_stop_event;
+    if (WaitForMultipleObjects(2u, both, FALSE, 10000u) == WAIT_TIMEOUT) {
+        printf("[last-frame] no frame presented in the 10 s before the end: %s not written\n", g_last_frame_path);
+    }
+}
+
 /* --stop-after: a host thread (no guest context) that ends the run once its seconds have passed since it was armed,
  * the way time_limit_thread does for --max-seconds. */
 static DWORD WINAPI stop_after_thread(LPVOID unused) {
     (void)unused;
     if (WaitForSingleObject(g_stop_event, g_stop_after.seconds * 1000u) == WAIT_TIMEOUT) {
+        last_frame_first();
         _InterlockedExchange(&g_event_stop_hit, 1);
         _InterlockedExchange(&g_stopping, 1);
         SetEvent(g_stop_event);
@@ -5263,6 +5284,10 @@ static int run(uint32_t ceil) {
                         capture_swapchain_bmp(rd32(esp + 4u), g_shots[si].path, next_frame);
                     }
                 }
+                if (g_last_frame_due == 1 && _InterlockedCompareExchange(&g_last_frame_due, 2, 1) == 1) {
+                    capture_swapchain_bmp(rd32(esp + 4u), g_last_frame_path, next_frame);
+                    SetEvent(g_last_frame_done);
+                }
                 if (inp_active(&g_inp) && (next_frame == 1ull || (next_frame % 50ull) == 0ull)) {
                     printf("[frame] %llu\n", (unsigned long long)next_frame);
                 }
@@ -5871,6 +5896,7 @@ static void probes_init(void) {
 static DWORD WINAPI time_limit_thread(LPVOID unused) {
     (void)unused;
     if (WaitForSingleObject(g_stop_event, (DWORD)(g_max_seconds * 1000ull)) == WAIT_TIMEOUT) {
+        last_frame_first();
         _InterlockedExchange(&g_time_limit_hit, 1);
         _InterlockedExchange(&g_stopping, 1);
         SetEvent(g_stop_event);
@@ -5890,6 +5916,7 @@ static DWORD WINAPI stop_file_thread(LPVOID unused) {
             QueryPerformanceCounter(&now);
             QueryPerformanceFrequency(&freq);
             g_stop_file_ms = (uint64_t)(now.QuadPart - g_started.QuadPart) * 1000u / (uint64_t)freq.QuadPart;
+            last_frame_first();
             _InterlockedExchange(&g_stop_file_hit, 1);
             _InterlockedExchange(&g_stopping, 1);
             SetEvent(g_stop_event);
@@ -6304,6 +6331,9 @@ int main(int argc, char **argv) {
             g_screenshot_frame = strtoull(argv[i + 1], NULL, 0);
         } else if (strcmp(argv[i], "--screenshots") == 0) {
             parse_shots_spec(argv[i + 1]);
+        } else if (strcmp(argv[i], "--last-frame") == 0) {
+            if (GetFullPathNameA(argv[i + 1], sizeof g_last_frame_path, g_last_frame_path, NULL) == 0u) die("--last-frame: not a path");
+            g_last_frame_done = CreateEventA(NULL, TRUE, FALSE, NULL);
         } else if (strcmp(argv[i], "--input") == 0) {
             parse_input_spec(argv[i + 1]);
         } else if (strcmp(argv[i], "--log-d3d-fail") == 0) {
@@ -6367,6 +6397,8 @@ int main(int argc, char **argv) {
             "            [--stop-after SPEC[+S]] [--stop-file <path>] [--trace <n>] [--input <events>] [--cov-out <file>]\n"
             "  --stop-file <path>     end the run cleanly within a second of a file of that path appearing (it must not\n"
             "                        exist at the start)\n"
+            "  --last-frame <path>    when --stop-after, --stop-file or --max-seconds ends the run, save the next frame\n"
+            "                        presented to this .bmp first (waiting at most 10 s for it)\n"
             INP_STOP_USAGE
             INP_USAGE);
     }

@@ -1,7 +1,7 @@
 {
   "tool": "scripts/lift/gameplay_ladder.py --record",
   "about": "what scripted sessions of the lifted x64 build have done in the game; compared with nothing (the start-up ladder is port/lifted_live/milestones.json)",
-  "reached": 5,
+  "reached": 9,
   "rungs": 10,
   "rung": [
     {
@@ -287,7 +287,48 @@
       ],
       "absent": [],
       "run": [],
-      "status": "not established"
+      "status": "REACHED",
+      "evidence": [
+        "REACHED: guest address 106bc09b, first at 304.976 s, thread 18892 (main)",
+        "REACHED: guest address 106c3a92, first at 452.031 s, thread 18892 (main)"
+      ],
+      "archive": "20261201-044437-521c01ebea",
+      "log_sha256": "7ff18da2da778de6a6f034e01ba0fff0a0e3f1afd44feb5604b98b5fea74d573",
+      "log": "generated/lifted/battle_ticks/c2_main_rome/run.txt",
+      "build": {
+        "live_exe_sha256": "5ba776800f8ba289b8bc548187831220e40e496f6bae1db025d4e8c7f7b8b60a",
+        "lifted_dll_sha256": "a495a0696dfe49fd3e5a45b8d0f8f30a8f47ceb5aa67d8e775f41195f2653ed7",
+        "source_commit": "7414173ca66ea0c3a950e39ac1d6aba86583c208",
+        "source_changed": false,
+        "mode": "campaign",
+        "switches": [
+          "constant_random_seed true",
+          "game_startup_mode campaign main_rome"
+        ],
+        "arguments": [
+          "--image",
+          "generated\\lifted\\live\\image.bin",
+          "--game-dir",
+          "Total War Rome II",
+          "--profile",
+          "generated\\lifted\\battle_ticks\\c2_main_rome\\profile",
+          "--max-insns",
+          "0",
+          "--max-frames",
+          "0",
+          "--max-seconds",
+          "1800",
+          "--stop-file",
+          "generated\\lifted\\battle_ticks\\c2_main_rome\\stop.request",
+          "--screenshots",
+          "300:generated\\lifted\\battle_ticks\\c2_main_rome\\shots\\frame_300.bmp;340:generated\\lifted\\battle_ticks\\c2_main_rome\\shots\\frame_340.bmp;400:generated\\lifted\\battle_ticks\\c2_main_rome\\shots\\frame_400.bmp;500:generated\\lifted\\battle_ticks\\c2_main_rome\\shots\\frame_500.bmp",
+          "--last-frame",
+          "generated\\lifted\\battle_ticks\\c2_main_rome\\shots\\last_frame.bmp",
+          "--stop-after",
+          "106c3a5e+90"
+        ]
+      },
+      "recorded": "2026-12-01"
     },
     {
       "id": "turn",
@@ -298,7 +339,48 @@
       ],
       "absent": [],
       "run": [],
-      "status": "not established"
+      "status": "REACHED",
+      "evidence": [
+        "REACHED: guest address 107b34ba, first at 569.301 s, thread 24212 (main)"
+      ],
+      "archive": "20261201-065406-b17af8dc7e",
+      "log_sha256": "328275d009885119c5b16d399a683b242d2007cbfddf046229d0471e9748c99a",
+      "log": "generated/lifted/battle_ticks/t4_next_turn/run.txt",
+      "build": {
+        "live_exe_sha256": "72b41117beaac9cbe8da8151275c02ee21e9b5fd74a98fb70b301abf807b9593",
+        "lifted_dll_sha256": "cdf36111c43b86953b424febeb50a37bbf09b208480c2470ab19dd288e1bb04f",
+        "source_commit": "2b35d78b190b3d0d418e8b043348ec1a660fdb36",
+        "source_changed": false,
+        "mode": "campaign",
+        "switches": [
+          "constant_random_seed true",
+          "game_startup_mode campaign main_rome",
+          "show_cpu_moves_level 0"
+        ],
+        "arguments": [
+          "--image",
+          "generated\\lifted\\live\\image.bin",
+          "--game-dir",
+          "Total War Rome II",
+          "--profile",
+          "generated\\lifted\\battle_ticks\\t4_next_turn\\profile",
+          "--max-insns",
+          "0",
+          "--max-frames",
+          "0",
+          "--max-seconds",
+          "2700",
+          "--stop-file",
+          "generated\\lifted\\battle_ticks\\t4_next_turn\\stop.request",
+          "--input",
+          "on:rom_politics_rome_council;200:click:1920,1298@3840x2160;250:click:3723,2123@3840x2160;300:click:1883,1038@3840x2160;on:rom_politics_carthage_council;on:rom_politics_rome_julia;150:move:100,100@3840x2160",
+          "--screenshots",
+          "700:generated\\lifted\\battle_ticks\\t4_next_turn\\shots\\frame_700.bmp;1200:generated\\lifted\\battle_ticks\\t4_next_turn\\shots\\frame_1200.bmp;2000:generated\\lifted\\battle_ticks\\t4_next_turn\\shots\\frame_2000.bmp;3000:generated\\lifted\\battle_ticks\\t4_next_turn\\shots\\frame_3000.bmp;4500:generated\\lifted\\battle_ticks\\t4_next_turn\\shots\\frame_4500.bmp",
+          "--last-frame",
+          "generated\\lifted\\battle_ticks\\t4_next_turn\\shots\\last_frame.bmp"
+        ]
+      },
+      "recorded": "2026-12-01"
     },
     {
       "id": "save",
@@ -313,7 +395,51 @@
       "run": [
         "wrote=save_games"
       ],
-      "status": "not established"
+      "status": "REACHED",
+      "evidence": [
+        "REACHED: guest address 107e6da0, first at 526.379 s, thread 7804 (main)",
+        "summary.json: wrote The Creative Assembly/Rome2/save_games/auto_save.save (6780888 bytes, sha256 d2d1862e9c33c9f0dcfd5409a226bfb4294243bc40c745e79fc66ad126750365)"
+      ],
+      "archive": "20261201-063230-2b35d78b19",
+      "log_sha256": "3ada4f9f75b3c0b16eea7e5d6978ec030a1b04680e13611b7cfbbc4f83f59d36",
+      "log": "generated/lifted/battle_ticks/t2_end_turn/run.txt",
+      "build": {
+        "live_exe_sha256": "72b41117beaac9cbe8da8151275c02ee21e9b5fd74a98fb70b301abf807b9593",
+        "lifted_dll_sha256": "cdf36111c43b86953b424febeb50a37bbf09b208480c2470ab19dd288e1bb04f",
+        "source_commit": "2b35d78b190b3d0d418e8b043348ec1a660fdb36",
+        "source_changed": false,
+        "mode": "campaign",
+        "switches": [
+          "constant_random_seed true",
+          "game_startup_mode campaign main_rome",
+          "show_cpu_moves_level 0"
+        ],
+        "arguments": [
+          "--image",
+          "generated\\lifted\\live\\image.bin",
+          "--game-dir",
+          "Total War Rome II",
+          "--profile",
+          "generated\\lifted\\battle_ticks\\t2_end_turn\\profile",
+          "--max-insns",
+          "0",
+          "--max-frames",
+          "0",
+          "--max-seconds",
+          "2700",
+          "--stop-file",
+          "generated\\lifted\\battle_ticks\\t2_end_turn\\stop.request",
+          "--input",
+          "on:rom_politics_rome_council;200:click:1920,1298@3840x2160;250:click:3723,2123@3840x2160;300:click:1883,1038@3840x2160",
+          "--screenshots",
+          "625:generated\\lifted\\battle_ticks\\t2_end_turn\\shots\\frame_625.bmp;660:generated\\lifted\\battle_ticks\\t2_end_turn\\shots\\frame_660.bmp;700:generated\\lifted\\battle_ticks\\t2_end_turn\\shots\\frame_700.bmp;800:generated\\lifted\\battle_ticks\\t2_end_turn\\shots\\frame_800.bmp;1000:generated\\lifted\\battle_ticks\\t2_end_turn\\shots\\frame_1000.bmp;1300:generated\\lifted\\battle_ticks\\t2_end_turn\\shots\\frame_1300.bmp;1700:generated\\lifted\\battle_ticks\\t2_end_turn\\shots\\frame_1700.bmp;2200:generated\\lifted\\battle_ticks\\t2_end_turn\\shots\\frame_2200.bmp;3000:generated\\lifted\\battle_ticks\\t2_end_turn\\shots\\frame_3000.bmp;4000:generated\\lifted\\battle_ticks\\t2_end_turn\\shots\\frame_4000.bmp",
+          "--last-frame",
+          "generated\\lifted\\battle_ticks\\t2_end_turn\\shots\\last_frame.bmp",
+          "--stop-after",
+          "107e6da0+120"
+        ]
+      },
+      "recorded": "2026-12-01"
     },
     {
       "id": "load",
@@ -329,7 +455,49 @@
       "run": [
         "mode=campaign_load"
       ],
-      "status": "not established"
+      "status": "REACHED",
+      "evidence": [
+        "REACHED: guest address 107e4301, first at 130.678 s, thread 25324 (main)",
+        "REACHED: guest address 106c3a92, first at 316.423 s, thread 25324 (main)",
+        "summary.json: mode campaign_load"
+      ],
+      "archive": "20261201-063231-2b35d78b19",
+      "log_sha256": "8bb711e5860b3c941dbf6d4287bc8dd6c8486788eaa402c6a2d13f5f09b38848",
+      "log": "generated/lifted/battle_ticks/t3_load/run.txt",
+      "build": {
+        "live_exe_sha256": "72b41117beaac9cbe8da8151275c02ee21e9b5fd74a98fb70b301abf807b9593",
+        "lifted_dll_sha256": "cdf36111c43b86953b424febeb50a37bbf09b208480c2470ab19dd288e1bb04f",
+        "source_commit": "2b35d78b190b3d0d418e8b043348ec1a660fdb36",
+        "source_changed": false,
+        "mode": "campaign_load",
+        "switches": [
+          "constant_random_seed true",
+          "game_startup_mode campaign_load auto_save"
+        ],
+        "arguments": [
+          "--image",
+          "generated\\lifted\\live\\image.bin",
+          "--game-dir",
+          "Total War Rome II",
+          "--profile",
+          "generated\\lifted\\battle_ticks\\t3_load\\profile",
+          "--max-insns",
+          "0",
+          "--max-frames",
+          "0",
+          "--max-seconds",
+          "1500",
+          "--stop-file",
+          "generated\\lifted\\battle_ticks\\t3_load\\stop.request",
+          "--screenshots",
+          "400:generated\\lifted\\battle_ticks\\t3_load\\shots\\frame_400.bmp;500:generated\\lifted\\battle_ticks\\t3_load\\shots\\frame_500.bmp;600:generated\\lifted\\battle_ticks\\t3_load\\shots\\frame_600.bmp",
+          "--last-frame",
+          "generated\\lifted\\battle_ticks\\t3_load\\shots\\last_frame.bmp",
+          "--stop-after",
+          "106c3a92+90"
+        ]
+      },
+      "recorded": "2026-12-01"
     }
   ]
 }

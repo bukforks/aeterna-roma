@@ -2,7 +2,8 @@
 """scripts/lift/battle_ticks.py without a run: the phase timeline, the comparison of two tick-log folders (tick 0, the
 first difference, the engine's desync report, both sides' conditions, the record milestones.py reads), the tick logs'
 provenance, the switches both launchers write, and run's driver (drive, with a Python stand-in for live.exe: the stop
-file written on a line or the last tick, the game's own end, the kills) and its summary.json.
+file written on a line or the last tick, the game's own end, the kills), its summary.json, and run itself over that
+stand-in (the run's profile copied without an earlier run's tick logs, desync report and replays as the run's).
 
 The tick logs the tests write are in the form the engine writes them (lines copied from the salvaged lifted run
 generated/lifted/battle_ticks/I_click/ticks: the heading, and the MANAGER::set_battle_phase entry of its tick 276); their
@@ -260,11 +261,11 @@ class DriveTests(unittest.TestCase):
 
 class SummaryTests(unittest.TestCase):
     def summary(self, out: str, code: int | None = 0, killed: str | None = None, change: str = "", run_dir: Path | None = None,
-                profile_before: dict | None = None) -> dict:
+                profile_before: dict | None = None, command: tuple = ("live.exe",)) -> dict:
         result = {"verdict": "v", "stop_requested": False, "killed": killed, "exit_code": code, "out": out, "err": "", "pid": 1,
                   "seconds": 2.04}
         run_dir = run_dir or Path(self.enterContext(tempfile.TemporaryDirectory()))
-        return battle_ticks.summarize(result, run_dir, mode="front_end", switch_lines=[], command=["live.exe"], shots={},
+        return battle_ticks.summarize(result, run_dir, mode="front_end", switch_lines=[], command=list(command), shots={},
                                       display_change=change, profile_before=profile_before)
 
     def test_probes_frames_and_phases(self) -> None:
@@ -315,6 +316,17 @@ class SummaryTests(unittest.TestCase):
                           ("The Creative Assembly/Rome2/scripts/preferences.script.txt", 2, False)])
         self.assertIsNone(self.summary("")["profile_written"], "not read")
 
+    def test_the_saves_a_run_starts_from(self) -> None:
+        """--profile-from: the save_games and replays files of the copy at the start, by SHA-256; other files are
+        neither; and how many tick logs the copy left out."""
+        before = {"The Creative Assembly/Rome2/save_games/a.save": "11", "The Creative Assembly/Rome2/save_games/sub/b.save": "22",
+                  "The Creative Assembly/Rome2/scripts/user.script.txt": "33", "save_games": "44",
+                  "The Creative Assembly/Rome2/replays/r.replay": "55"}
+        self.assertEqual(battle_ticks.profile_from("t1", before, 3),
+                         {"run": "t1", "save_games": {"The Creative Assembly/Rome2/save_games/a.save": "11",
+                                                      "The Creative Assembly/Rome2/save_games/sub/b.save": "22"},
+                          "replays": {"The Creative Assembly/Rome2/replays/r.replay": "55"}, "engine_logs_left_out": 3})
+
     def test_the_game_s_quit(self) -> None:
         out = ("[module] GetModuleHandleW(\"mscoree.dll\") from 1168d2ff: not loaded, NULL\nREACHED: guest address 10eba53b, first at 1 s\n"
                "REACHED: entry_point returned 0\n[launcher] WinMain returns 0\nREACHED: process exit, code 0\n"
@@ -331,6 +343,35 @@ class SummaryTests(unittest.TestCase):
         self.assertTrue(self.summary(out, code=3)["clean"])
         self.assertFalse(self.summary(out, code=1)["clean"])
 
+    def test_the_survey_and_the_last_frame(self) -> None:
+        """live.exe --survey's report (its imports in first-call order) makes a run not clean; --last-frame's screenshot
+        line is kept. A survey run that called no import without a shim prints no SURVEY lines in its report and stays
+        clean."""
+        survey = ("SURVEY RUN, NOT EXECUTION: 4 calls to 2 imports without a shim returned 0. In first-call order:\n"
+                  "  KERNEL32.dll!GetFileTime x3\n  WS2_32.dll!WSAIoctl x1\nimports called: Sleep=4\n")
+        s = self.summary(survey)
+        self.assertEqual((s["survey"], s["clean"]), (["KERNEL32.dll!GetFileTime x3", "WS2_32.dll!WSAIoctl x1"], False))
+        shot = "REACHED: saved screenshot X:\\a b\\shots\\last_frame.bmp (3840x2160 fmt=28) at frame 548\n"
+        s = self.summary(shot)
+        self.assertEqual((s["survey"], s["clean"], s["last_frame"]), ([], True, shot.rstrip("\n")))
+        self.assertIsNone(self.summary("REACHED: saved screenshot X:\\shots\\frame_300.bmp (3840x2160 fmt=28) at frame 300\n")["last_frame"])
+
+    def test_a_survey_run_without_the_report(self) -> None:
+        """An import without a shim returns 0 without a line; live.exe lists them only in its report. The report's lines
+        are c1_main_rome's (battle_ticks.py run --survey of 2026-12-01 04:12, run.txt lines 1643 and 1652, the second cut
+        after its first entry); the probe line is in the runner's form with its time made up."""
+        hit = "REACHED: guest address 107b34ba, first at 12.345 s, thread 7\n"
+        first, last = "static imports with a shim:   379 of 615\n", "imports called: RegOpenKeyExA=9\n"
+        surveyed = ("live.exe", "--stop-after", "107b34ba+60", "--survey", "stack_bytes.tsv")
+        s = self.summary(hit + first + last, command=surveyed)
+        self.assertEqual((s["survey"], s["clean"]), ([], True), "the report, with no SURVEY lines: none was called")
+        killed = self.summary(hit, code=None, killed="no output and no new tick for 900 s", command=surveyed)
+        self.assertEqual((killed["survey"], killed["clean"]), (None, False), "the review's case: --stall killed it")
+        for out in (hit, hit + first, hit + last, hit + last + first):
+            s = self.summary(out, command=surveyed)
+            self.assertEqual((s["survey"], s["clean"]), (None, False), f"no whole report, exit code 0: {out!r}")
+        self.assertEqual(self.summary(hit)["survey"], [], "not a --survey run: an import without a shim is a STOP")
+
     def test_what_is_not_clean(self) -> None:
         self.assertFalse(self.summary("STOP: unimplemented import\n")["clean"])
         glued = self.summary("Opening database: Done (10ms delta, 0MSTOP: unimplemented import\n")
@@ -338,6 +379,107 @@ class SummaryTests(unittest.TestCase):
         self.assertFalse(self.summary("", code=None, killed="over 9 s")["clean"])
         self.assertFalse(self.summary("", change="the launcher read a before the run and b after it")["clean"])
         self.assertFalse(self.summary("", code=1)["clean"])
+
+
+class RunTests(unittest.TestCase):
+    """battle_ticks.run itself, from its command line, with FAKE_LIVE in live.exe's place (run_log.run is handed the
+    stand-in's command, its logs the run's profile's) and the checkout lock, the slot, git, the launcher line, the
+    display readings and the image description stood in: what the run's profile starts with and what the run keeps."""
+
+    def setUp(self) -> None:
+        self.dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.live, self.out = self.dir / "live", self.dir / "battle_ticks"
+        self.live.mkdir()
+        for name in ("live.exe", "lifted.dll", "image.bin"):
+            (self.live / name).write_bytes(f"a stand-in {name}".encode())
+        fake = self.dir / "fake_live.py"
+        fake.write_text(FAKE_LIVE, encoding="utf-8")
+        self.fake_args: list[str] = []
+        real = battle_ticks.run_log.run
+
+        def run(cmd: list, log: Path, **kw):
+            logs = Path(cmd[cmd.index("--profile") + 1]) / "The Creative Assembly" / "Rome2" / "logs"
+            return real([sys.executable, "-I", str(fake), "--stop-file", cmd[cmd.index("--stop-file") + 1], "--logs", str(logs),
+                         *self.fake_args], log, **kw)
+
+        slot = unittest.mock.Mock()
+        for target, name, value in ((battle_ticks, "OUT", self.out), (battle_ticks, "LIVE", self.live),
+                                    (battle_ticks.live_lock, "checkout_lock", lambda *a, **k: slot),
+                                    (battle_ticks.live_lock, "acquire", lambda *a, **k: slot),
+                                    (battle_ticks.run_archive, "commit", lambda *a, **k: ("0" * 40, False)),
+                                    (battle_ticks.run_log, "run", run), (battle_ticks.run_log, "launcher_line", lambda *a, **k: "launcher: x"),
+                                    (battle_ticks.run_log, "desktop_modes", lambda: "one mode"),
+                                    (battle_ticks.provenance, "describe_image", lambda exe, pid, bits: {"pid": pid, "image": {"path": str(exe)}})):
+            self.enterContext(unittest.mock.patch.object(target, name, value))
+
+    def run_it(self, *argv: str) -> tuple[int, Path, dict]:
+        args = battle_ticks.parser().parse_args(["run", "R", *argv, "--limit", "30"])
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = battle_ticks.run(args)
+        run_dir = self.out / "R"
+        return code, run_dir, json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))
+
+    def earlier_run(self, folder: Path) -> Path:
+        """A profile as a battle run leaves it: its tick logs 0-4 and a desync report, a replay, a save, a game log."""
+        rome2 = folder / "The Creative Assembly" / "Rome2"
+        write_ticks(rome2 / "logs", battle(5, {1: 1}), replay=False)
+        (rome2 / "logs" / battle_ticks.DESYNC).write_text("desync at tick 3", encoding="utf-8")
+        (rome2 / "logs" / "mods.log.txt").write_bytes(b"data.pack\r\n")
+        (rome2 / "replays").mkdir()
+        (rome2 / "replays" / "battle_live.replay").write_bytes(b"the earlier run's replay")
+        (rome2 / "save_games").mkdir()
+        (rome2 / "save_games" / "a.save").write_bytes(b"a save")
+        return rome2
+
+    def test_a_profile_from_another_run_brings_its_saves_not_its_tick_logs(self) -> None:
+        """The review's case (--mode replay --mode-arg battle_live --profile-from I_click --ticks N): the earlier run's
+        last tick log does not stop the run, and its logs, desync report and replay are not taken as the run's. The
+        stand-in writes ticks 0 and 1 and waits 3 s for a stop file that tick 4 would have made."""
+        self.earlier_run(self.out / "I" / "profile")
+        self.fake_args = ["--ticks", "2", "--wait", "3"]
+        code, run_dir, s = self.run_it("--mode", "replay", "--mode-arg", "battle_live", "--profile-from", "I", "--ticks", "5")
+        self.assertEqual((s["verdict"], s["exit_code"], code), ("live.exe ended by itself, exit code 3", 3, 1))
+        self.assertEqual(sorted(f.name for f in (run_dir / "ticks").iterdir()),
+                         ["sync_logger_tick_0.txt", "sync_logger_tick_1.txt", battle_ticks.TICK_PROVENANCE])
+        self.assertEqual({f.read_text(encoding="ascii") for f in (run_dir / "ticks").glob("sync_logger_tick_*.txt")}, {"tick"})
+        self.assertEqual(sorted(battle_ticks.read_tick_provenance(run_dir / "ticks")["records"]),
+                         ["sync_logger_tick_0.txt", "sync_logger_tick_1.txt"])
+        self.assertEqual((s["tick_logs"], s["desync"]), (2, False))
+        self.assertEqual(list((run_dir / "replays").iterdir()), [], "the earlier run's replay is not the run's")
+        rome2 = run_dir / "profile" / "The Creative Assembly" / "Rome2"
+        self.assertTrue((rome2 / "replays" / "battle_live.replay").is_file(), "the replay mode's replay is in the profile")
+        self.assertFalse((rome2 / "logs" / battle_ticks.DESYNC).exists())
+        self.assertEqual(s["profile_from"],
+                         {"run": "I", "save_games": {"The Creative Assembly/Rome2/save_games/a.save": battle_ticks.sha256(rome2 / "save_games" / "a.save")},
+                          "replays": {"The Creative Assembly/Rome2/replays/battle_live.replay": battle_ticks.sha256(rome2 / "replays" / "battle_live.replay")},
+                          "engine_logs_left_out": 6})
+        self.assertEqual(len(battle_ticks.tick_logs(self.out / "I" / "profile" / "The Creative Assembly" / "Rome2" / "logs")), 6,
+                         "the earlier run's folder is not changed")
+
+    def test_the_build_s_profile_and_the_launcher_s_replay(self) -> None:
+        """The build's profile is copied the same way, and a --replay FILE is still kept in replays/."""
+        self.earlier_run(self.live / "profile")
+        replay = self.dir / "input.replay"
+        replay.write_bytes(b"a replay to play")
+        self.fake_args = ["--lines", "guest: one", "--end", "exit"]
+        code, run_dir, s = self.run_it("--replay", str(replay), "--ticks", "5")
+        self.assertEqual((s["verdict"], s["clean"], code), ("live.exe ended by itself, exit code 0", True, 0))
+        self.assertEqual((s["tick_logs"], s["desync"], "profile_from" in s), (0, False, False))
+        self.assertEqual(sorted(f.name for f in (run_dir / "replays").iterdir()), ["det_input.replay"])
+        self.assertEqual((run_dir / "replays" / "det_input.replay").read_bytes(), b"a replay to play")
+
+    def test_the_launcher_s_replay_is_kept_when_the_copied_profile_held_the_same(self) -> None:
+        """A --replay FILE whose bytes the copied profile already holds under the launcher's name (a run of the same
+        replay left it there) is still kept in replays/: it is this run's input, not a replay the copy brought."""
+        rome2 = self.earlier_run(self.live / "profile")
+        replay = self.dir / "input.replay"
+        replay.write_bytes(b"a replay to play")
+        (rome2 / "replays" / f"{battle_ticks.REPLAY_NAME}.replay").write_bytes(b"a replay to play")
+        self.fake_args = ["--lines", "guest: one", "--end", "exit"]
+        code, run_dir, s = self.run_it("--replay", str(replay), "--ticks", "5")
+        self.assertEqual((s["verdict"], code), ("live.exe ended by itself, exit code 0", 0))
+        self.assertEqual(sorted(f.name for f in (run_dir / "replays").iterdir()), ["det_input.replay"])
+        self.assertEqual((run_dir / "replays" / "det_input.replay").read_bytes(), b"a replay to play")
 
 
 class Sides:

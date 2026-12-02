@@ -10,10 +10,17 @@ original; this one counts what a lifted run has done, compared with nothing. A r
 (build_live.py --run's last_run.txt, battle_ticks.py run's run.txt); its run record is the status.json (build_live.py)
 or summary.json (battle_ticks.py run) beside it whose log_sha256 is the log's. A rung is REACHED by a log that has a
 line for each of its rule's lines, in that order (each line a regular expression; | separates alternatives), has no
-line matching one of its absent lines, and whose run record satisfies its run conditions:
+line matching one of its absent lines nor live.exe --survey's "SURVEY RUN, NOT EXECUTION" report (an import without a
+shim returned 0 there), and whose run record satisfies its run conditions:
     mode=M           the run's start-up mode was M (summary.json "mode")
     wrote=FOLDER     the game wrote a non-empty file into a folder named FOLDER of the run's profile
                      (summary.json "profile_written")
+A log whose run record shows a --survey run (--survey in summary.json's command or status.json's live_args) must also
+hold live.exe's report as far as its "imports called:" line: in such a run an import without a shim returns 0 and
+prints nothing, and live.exe lists those imports only in its report (port/lifted_live/live_main.c report(), between
+its "static imports with a shim:" and "imports called:" lines), so the log of a --survey run that was killed or
+crashed does not say whether what it shows was executed. A log without a run record is read as it is: how it ran is not known, and
+--record does not record from it.
 The probe lines are the runner's first-hit lines of port/lifted_live/probes.tsv (scripts/lift/live_probes.py), whose
 rows say what each address is in the image (scripts/test_live_probes.py reads them there). None of the patterns is
 anchored at a line's start: the runner's line can follow guest output that has no line end yet on the same stream (a
@@ -25,7 +32,9 @@ name, the log's SHA-256 and the build from the run record: live.exe's and lifted
 whether tracked files differed from it, the mode, the switches and live.exe's arguments, the checkout's own paths cut
 to paths from the checkout. --record writes nothing when a rung's log has no run record naming its build and source
 commit, or when the record it would write fails --check. A rung the committed record has and the logs given do not
-show stays as it is: a record never loses a rung.
+show stays as it is: a record never loses a rung. --only RUNG (repeatable) records only those rungs from the logs and
+leaves the others as the record has them: a rule can match a log that does not show what the rung says (a campaign
+start-up run logs TIME TO FIRST FRAME at the campaign map, with no front end).
 
 --check: the rungs and their rules are the module's, the counts are the rungs', each REACHED rung's evidence lines
 satisfy its rule in order (and its run conditions), it names its archive folder, log SHA-256, binaries and source
@@ -63,6 +72,13 @@ def probe(*addrs: int) -> str:
 
 
 STOP = r"STOP: "  # live.exe's STOP line (port/lifted_live/live_main.c report)
+# live.exe --survey's report when an import without a shim was called and returned 0: what followed did not happen in
+# the real program, so such a log is evidence for no rung (a survey run that called none is a real run).
+NOT_EXECUTION = r"SURVEY RUN, NOT EXECUTION: "
+# live.exe's report lines before and after the place of that list (live_main.c report(), which each way a run ends
+# calls after the lines the rules read: the guest's ExitProcess, --record-stop, main's end): a log with both, in
+# order, has the whole list, and no list there means no import without a shim was called.
+REPORT = (r"static imports with a shim: +\d+ of \d+", r"imports called:")
 # live.exe's lines for the game's PostQuitMessage, entry_point's return 0 (a nonzero one asks Rome2.exe to start the
 # game again: [launcher] line), the DLL's DLL_PROCESS_DETACH and the end of the process with code 0, in that order
 # (port/lifted_live/live_main.c: launcher_end, process_exit).
@@ -174,20 +190,29 @@ def checkout_relative(value, root: Path | None = None):
     return value
 
 
+def live_arguments(run: dict | None) -> list | None:
+    """live.exe's arguments a run record names: summary.json's command without the program, or status.json's live_args."""
+    if run is None:
+        return None
+    return run["command"][1:] if isinstance(run.get("command"), list) else run.get("live_args")
+
+
 def build_of(run: dict | None, root: Path | None = None) -> dict | None:
-    """The build and launch a run record names: BUILD_KEYS, and live.exe's arguments (summary.json's command without
-    the program, or status.json's live_args), paths from the checkout."""
+    """The build and launch a run record names: BUILD_KEYS, and live.exe's arguments (live_arguments), paths from the
+    checkout."""
     if run is None:
         return None
     out = {k: run[k] for k in BUILD_KEYS if k in run}
-    args = run["command"][1:] if isinstance(run.get("command"), list) else run.get("live_args")
+    args = live_arguments(run)
     if args is not None:
         out["arguments"] = args
     return checkout_relative(out, root)
 
 
 def reached_by(text: str, run: dict | None, rule, absent, conditions) -> list[str] | None:
-    lines = evidence(text, tuple(rule), tuple(absent))
+    if "--survey" in (live_arguments(run) or []) and evidence(text, REPORT) is None:
+        return None  # a --survey run's log without the report: whether an import without a shim returned 0 is not known
+    lines = evidence(text, tuple(rule), tuple(absent) + (NOT_EXECUTION,))
     extra = run_lines(run, tuple(conditions)) if lines is not None else None
     return None if extra is None else lines + extra
 
@@ -329,6 +354,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--check", action="store_true", help="check the committed record against the rules")
     ap.add_argument("--archive", type=Path, default=run_archive.DEFAULT_ROOT,
                     help="the run archive: where --record keeps the logs and --check reads them again (default: %(default)s)")
+    ap.add_argument("--only", action="append", choices=[r[0] for r in RUNGS], metavar="RUNG",
+                    help="--record only this rung from the logs (repeatable); the others stay as the record has them")
     args = ap.parse_args(argv)
     if args.check:
         problems, notes = check(json.loads(RECORD.read_text(encoding="utf-8")), args.archive)
@@ -340,10 +367,12 @@ def main(argv: list[str] | None = None) -> int:
     found = assess(args.logs)
     for rung_id, name, *_ in RUNGS:
         hit = found.get(rung_id)
-        print(f"{name}: " + (f"REACHED in {hit['log']}" if hit else "not established"))
+        unknown = "" if not hit or hit["run_record"] else " (no run record beside it: how it ran is not known)"
+        print(f"{name}: " + (f"REACHED in {hit['log']}{unknown}" if hit else "not established"))
         for line in (hit or {}).get("evidence", []):
             print(f"    {line}")
     if args.record:
+        found = {k: v for k, v in found.items() if not args.only or k in args.only}
         unbuilt = sorted({str(h["log"]) for h in found.values() if not (h["build"] or {}).get("source_commit")})
         if unbuilt:
             print(f"not written: no run record beside {', '.join(unbuilt)} names the build and its source commit")
