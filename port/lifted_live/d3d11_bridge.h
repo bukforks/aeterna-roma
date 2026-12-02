@@ -168,10 +168,25 @@ void d3d11_bridge_shadows(d3d11_bridge_shadows_t *out);
 void d3d11_bridge_copy_stats(uint64_t out[D3D11_BRIDGE_COPY_STATS]);
 
 /* Where ID3D11DeviceContext::Unmap's time went since the start, in QueryPerformanceCounter ticks on all threads:
- * [0] GetWriteWatch listing and resetting the pages a WRITE_NO_OVERWRITE Unmap copies, [1] the copies back to the
- * host mapping, [2] the host's Unmap. live.exe's report gives them for the --import-times window. */
+ * [0] GetWriteWatch listing and resetting the pages a WRITE_NO_OVERWRITE Unmap copies (for a guarded mirror, also
+ * closing its idle regions: d3d11_bridge_guard_stats [3]), [1] the copies back to the host mapping, [2] the host's
+ * Unmap. live.exe's report gives them for the --import-times window. */
 #define D3D11_BRIDGE_UNMAP_TIMES 3u
 void d3d11_bridge_unmap_times(uint64_t out[D3D11_BRIDGE_UNMAP_TIMES]);
+
+/* Guarded regions of the large mirrors (d3d11_bridge.c, above B11_GUARD_MIN) since the start: [0] regions opened by
+ * a write fault, [1] regions closed, [2] import calls whose arguments opened regions, [3] QueryPerformanceCounter
+ * ticks closing regions (made read-only and listed once more), [4] ticks in the fault handler, [5] bytes of open
+ * regions the WRITE_NO_OVERWRITE Unmaps of guarded mirrors listed. live.exe's report gives them for the
+ * --import-times window. */
+#define D3D11_BRIDGE_GUARD_STATS 6u
+void d3d11_bridge_guard_stats(uint64_t out[D3D11_BRIDGE_GUARD_STATS]);
+
+/* The host's part in guarding: before every import call, with the n argument dwords the guest pushed for it. A
+ * region of a guarded shadow is read-only, and a kernel write into it would fail where the guest's would succeed;
+ * an argument that points into a guarded shadow opens it from there to its end first. A host without guarded
+ * mirrors (memory without MEM_WRITE_WATCH) need not call it. */
+void d3d11_bridge_before_import(const uint32_t *args, uint32_t n);
 
 /* Checked Unmaps (live.exe --d3d11-check-unmaps 1; off by default): after the host's Unmap of a dynamic buffer
  * the bridge keeps a shadow of for its lifetime (a WRITE_DISCARD or WRITE_NO_OVERWRITE map of it), the buffer
