@@ -41,7 +41,8 @@ def sha256(path: Path) -> str:
 
 # What recording a run rewrites (build_live.py --record, compare_orig.py --record, milestones.py): not sources of a build.
 RECORDS = ("port/lifted_live/status.json", "port/lifted_live/milestones.json", "port/lifted_live/verify_init.json",
-           "port/lifted_live/verify_entry.json", "README.md")
+           "port/lifted_live/verify_entry.json", "port/lifted_live/verify_first_thread.json",
+           "port/lifted_live/repeat_100e8e69.json", "README.md")
 
 
 def commit(checkout: Path, ignore: tuple[str, ...] = ()) -> tuple[str, bool]:

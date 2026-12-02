@@ -103,8 +103,12 @@ static const live_core *g_core;
 static char g_stop[512];
 static char g_game_dir[MAX_PATH] = "Total War Rome II";
 static uint64_t g_trace;
-/* --record: what scripts/lift/compare_orig.py compares with the original DLL (see orig32.c for the formats). */
-static FILE *g_rec;
+/* --record: what scripts/lift/compare_orig.py compares with the original DLL (see orig32.c for the formats).
+ * <record>.results: the results of the main thread's calls of the imports RESULTS names (= orig32.c's RESULTS), as
+ * (index of the call in <record>.trace, result). */
+static FILE *g_rec, *g_rec_res;
+static uint32_t g_rec_n; /* the calls in <record>.trace so far */
+static const char *const RESULTS[] = {"CreateSemaphoreA", "TlsAlloc", "timeGetTime"};
 /* --record-stop: the recording goes on through entry_point and ends when the main thread gets to this address. */
 static uint32_t g_record_stop;
 static char g_record_path[MAX_PATH];
@@ -505,6 +509,7 @@ typedef struct import {
     uint8_t is_d3d;
     uint8_t is_present;
     uint8_t looked_up; /* GetProcAddress handed it out without a shim (lookup_without_shim) */
+    uint8_t rec_result; /* an import-table slot of an import RESULTS names */
 } import;
 
 static import g_imp[MAX_IMPORTS];
@@ -516,7 +521,7 @@ static uint32_t export_addr(const char *name);
 
 /* Import-table slots and addresses obtained at run time are separate records, so calls through each can be told apart. */
 static uint32_t import_addr(const char *dll, const char *name, uint32_t iat) {
-    uint32_t i;
+    uint32_t i, j;
     for (i = 0u; i < g_nimp; ++i) {
         if ((g_imp[i].iat != 0u) == (iat != 0u) && strcmp(g_imp[i].name, name) == 0 && _stricmp(g_imp[i].dll, dll) == 0) {
             return IMPORT_BASE + i * IMPORT_STEP;
@@ -535,6 +540,9 @@ static uint32_t import_addr(const char *dll, const char *name, uint32_t iat) {
                                     && (strncmp(name, "ID3D11", 6) == 0 || strncmp(name, "IDXGI", 5) == 0
                                         || strncmp(name, "ID3D10", 6) == 0 || strncmp(name, "IUnknown", 8) == 0)));
     g_imp[i].is_present = (uint8_t)(_stricmp(dll, "com") == 0 && strcmp(name, "IDXGISwapChain#8") == 0);
+    for (j = 0u; iat != 0u && j < sizeof RESULTS / sizeof RESULTS[0]; ++j) {
+        g_imp[i].rec_result |= (uint8_t)(strcmp(name, RESULTS[j]) == 0);
+    }
     ++g_nimp;
     return IMPORT_BASE + i * IMPORT_STEP;
 }
@@ -4838,7 +4846,7 @@ static int run(uint32_t ceil) {
         }
         if (eip >= IMPORT_BASE && k < g_nimp && (eip - IMPORT_BASE) % IMPORT_STEP == 0u) {
             import *im = &g_imp[k];
-            uint32_t esp = c->r[LM_ESP];
+            uint32_t esp = c->r[LM_ESP], rec_at; /* rec_at: this call's index in <record>.trace when its result is recorded */
             if (g_reenter_test && level.outer == NULL) {
                 /* 0x100e81a0 returns ecx + 4 (docs/guest32_slice.md). An API call may change eax, ecx and edx. */
                 c->r[LM_ECX] = 0x00001000u + (uint32_t)(g_thread_transfers & 0xfffu);
@@ -4881,9 +4889,12 @@ static int run(uint32_t ceil) {
                 continue;
             }
             _InterlockedIncrement64(&im->calls);
+            rec_at = 0xffffffffu;
             if (g_rec != NULL && im->iat != 0u) {
                 uint32_t rec[2] = {im->iat, rd32(esp)};
                 fwrite(rec, sizeof rec, 1u, g_rec);
+                rec_at = im->rec_result && c == g_main_ctx ? g_rec_n : 0xffffffffu;
+                ++g_rec_n;
             }
             if (im->is_present) {
                 uint64_t next_frame = (uint64_t)g_present_count + 1ull;
@@ -4909,6 +4920,10 @@ static int run(uint32_t ceil) {
                 EnterCriticalSection(&g_lock);
                 c->r[LM_EAX] = im->sh->fn(c, (const uint32_t *)GP(esp + 4u));
                 LeaveCriticalSection(&g_lock);
+            }
+            if (rec_at != 0xffffffffu && g_rec_res != NULL) {
+                uint32_t res[2] = {rec_at, c->r[LM_EAX]};
+                fwrite(res, sizeof res, 1u, g_rec_res);
             }
             if (g_log_d3d_fail && im->is_d3d && (int32_t)c->r[LM_EAX] < 0) {
                 uint32_t hr = c->r[LM_EAX];
@@ -5656,6 +5671,8 @@ static void report(int stopped) {
 static void record_end(uint32_t top) {
     fclose(g_rec);
     g_rec = NULL;
+    fclose(g_rec_res);
+    g_rec_res = NULL;
     write_mem(g_record_path, top);
     if (top != 0xffffffffu) {
         printf("REACHED: --record-stop %08x on the main thread, called from %08x\n", g_record_stop, top);
@@ -5873,6 +5890,10 @@ int main(int argc, char **argv) {
         if ((g_rec = fopen(path, "wb")) == NULL) {
             die("cannot write the call record");
         }
+        snprintf(path, sizeof path, "%s.results", record);
+        if ((g_rec_res = fopen(path, "wb")) == NULL) {
+            die("cannot write the call record");
+        }
         strcpy(g_record_path, record);
     }
     QueryPerformanceCounter(&g_started);
@@ -5885,6 +5906,7 @@ int main(int argc, char **argv) {
     if (g_rec != NULL && record_stop == 0u) {
         /* A recording covers the DLL entry only, which is what orig32 observes. */
         fclose(g_rec);
+        fclose(g_rec_res);
         write_mem(record, stopped ? 0xffffffffu : g_c->r[LM_EAX]);
         report(stopped);
         return stopped || g_display_changed;

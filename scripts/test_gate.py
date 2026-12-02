@@ -35,6 +35,9 @@ ENTRY = {"calls": {"original_calls": 61263, "lifted_calls": 61263, "identical": 
          "stop": {"address": "100ed3c0", "reached": {"original": True, "lifted": True},
                   "called_from": {"original": "100edf2d", "lifted": "100edf2d"}},
          "profile_files": {"same": True}}
+# compare_orig.py --entry 1169b63d's, the first-thread step's (the caller of _beginthreadex: 0x100fcb98's call).
+FIRST_THREAD = {**ENTRY, "stop": {"address": "1169b63d", "reached": {"original": True, "lifted": True},
+                                  "called_from": {"original": "100fcb9d", "lifted": "100fcb9d"}}}
 # live_main.c's lines (eh_selftest, eh_check, the budget's stop(), main, launch()).
 BUDGET = "STOP: instruction budget reached at 1012abcd\n"
 EH_PASSED = ("REACHED: DLL entry returned 1 for DLL_PROCESS_ATTACH (CRT start-up and static initializers ran)\n"
@@ -71,6 +74,7 @@ class GateTest(unittest.TestCase):
         for patch in (mock.patch.object(gate, "LIVE", self.live), mock.patch.object(gate, "GENERATED", self.live.parent),
                       mock.patch.object(gate, "FRESH_STARTUP", self.live / "verify_init.json"),
                       mock.patch.object(gate, "FRESH_ENTRY", self.live / "verify_entry.json"),
+                      mock.patch.object(gate, "FRESH_FIRST_THREAD", self.live / "verify_first_thread.json"),
                       mock.patch.object(gate, "STATUS", self.live / "status.json"),
                       mock.patch.object(gate, "RECORDED_STATUS", self.tmp / "recorded_status.json"),
                       mock.patch.object(gate.milestones, "LADDER", self.ladder_file),
@@ -100,7 +104,9 @@ class GateTest(unittest.TestCase):
                                                                    "display_mode_after": DESKTOP if changed is None else OTHER,
                                                                    "display_mode_changed": changed}), encoding="utf-8")
             if name == "compare_orig.py" and "--entry" in args:
-                (self.live / "verify_entry.json").write_text(json.dumps(ENTRY), encoding="utf-8")
+                first_thread = gate.FIRST_THREAD_STOP in args
+                (self.live / ("verify_first_thread.json" if first_thread else "verify_entry.json")).write_text(
+                    json.dumps(FIRST_THREAD if first_thread else ENTRY), encoding="utf-8")
             return True, f"{name} done"
         return command
 
@@ -317,7 +323,8 @@ class StepsTest(GateTest):
         code, printed = self.steps()
         self.assertEqual(code, 0, printed)
         self.assertEqual(self.events, ["build_live.py", "acquire gate.py start-up", "compare_orig.py", "release",
-                                       "acquire gate.py entry", "compare_orig.py --entry", "release", "selftest eh",
+                                       "acquire gate.py entry", "compare_orig.py --entry", "release",
+                                       "acquire gate.py first-thread", "compare_orig.py --entry 1169b63d", "release", "selftest eh",
                                        "selftest re-entry", "acquire gate.py run",
                                        f"build_live.py --run --run-only -- {' '.join(milestones.LADDER_RUN_ARGS)}", "release"])
         self.assertIn("ok       build (", printed)
@@ -343,7 +350,7 @@ class StepsTest(GateTest):
         for name in ("build", *gate.NEEDS_BUILD):
             self.assertIn(f"FAILED   {name} (", printed)
         self.assertEqual(printed.count("not run: the build step failed"), len(gate.NEEDS_BUILD))
-        self.assertIn("gate: FAILED: build, start-up, entry, eh, re-entry, run", printed)
+        self.assertIn("gate: FAILED: build, start-up, entry, first-thread, eh, re-entry, run", printed)
 
     def test_quick_and_no_built_tier_skip_them(self):
         for argv, image, why in ((("--quick",), True, "--quick"), ((), False, "no game image or no built tier in this checkout")):

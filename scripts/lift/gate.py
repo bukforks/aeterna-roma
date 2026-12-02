@@ -3,8 +3,9 @@
     python scripts/lift/gate.py            every step
     python scripts/lift/gate.py --quick    the steps that need neither the game nor the built tier (what CI runs)
     python scripts/lift/gate.py --record   also write the ladder the run gives (port/lifted_live/milestones.json, README),
-                                           the run's status (port/lifted_live/status.json) and the start-up and
-                                           entry_point comparisons (port/lifted_live/verify_init.json, verify_entry.json)
+                                           the run's status (port/lifted_live/status.json) and the start-up,
+                                           entry_point and first-thread comparisons (port/lifted_live/verify_init.json,
+                                           verify_entry.json, verify_first_thread.json)
     python scripts/lift/gate.py --lock-wait S   wait at most S seconds for this checkout's lock and for the live-run
                                            slot; exit code 3 when one is not free by then
     python scripts/lift/gate.py --records <dir>   compare the run's rungs by the watched records in <dir> (default
@@ -53,6 +54,10 @@ failed:
               (0x100ed3c0); fails when milestones.entry_check fails on the result it has just written
               (generated/lifted/live/verify_entry.json): import calls, memory, the engine's VirtualAlloc regions,
               the files written to the profile folder
+    first-thread  scripts/lift/compare_orig.py --entry 1169b63d (--record --entry 1169b63d under --record)
+              the same, on to the main thread's first call of the C runtime's _beginthreadex (0x1169b63d), before
+              the run's first thread; the result generated/lifted/live/verify_first_thread.json. A comparison of its
+              own beside the ladder: no rung counts it
     eh        live.exe --selftest-eh CreateMutexW --max-insns SELFTEST_INSNS (its log: last_eh_run.txt)
               at the first CreateMutexW call, real throw and fault paths of the image through the runner's guest SEH
               (live_main.c eh_selftest); fails unless the run says "exception self-test passed" and ends at the
@@ -73,12 +78,12 @@ failed:
     display   the desktop's display mode when the gate began and when it ended (run_log.desktop_modes); fails when
               they differ: no step may change it
 
-start-up and entry say first when live.exe runs under a Windows compatibility layer (run_log.compat_layer):
+start-up, entry and first-thread say first when live.exe runs under a Windows compatibility layer (run_log.compat_layer):
 compare_orig.py then runs the lifted side from a path without one (compare_orig.lifted_exe), and only a layer on that
-path too makes the result not comparable. build, start-up, entry, eh, re-entry and run need the game image and the
-built tier and are skipped, visibly, without them; openssl reads the game's files and is skipped
+path too makes the result not comparable. build, start-up, entry, first-thread, eh, re-entry and run need the game
+image and the built tier and are skipped, visibly, without them; openssl reads the game's files and is skipped
 under --quick and without them; fast-rt needs neither and is skipped the same way in a checkout that has no such
-header. start-up, entry, eh, re-entry and run each hold the machine's
+header. start-up, entry, first-thread, eh, re-entry and run each hold the machine's
 live-run slot (scripts/lift/live_lock.py) while they last, waiting for it when another run has it. With more than one
 slot (AETERNA_LIVE_SLOTS), two runs of the same checkout still must not overlap: they share its last_run.txt and
 profile, so the gate holds the lock of its checkout (live_lock.checkout_lock) for all its steps, and a build or run of
@@ -175,13 +180,15 @@ compat_layer = run_log.compat_layer  # moved to run_log.py: every launcher print
 LIVE = GENERATED / "live"
 FRESH_STARTUP = LIVE / "verify_init.json"  # compare_orig.py's result of this gate's run (--record: also committed)
 FRESH_ENTRY = LIVE / "verify_entry.json"  # compare_orig.py --entry's, the same way
+FRESH_FIRST_THREAD = LIVE / "verify_first_thread.json"  # compare_orig.py --entry FIRST_THREAD_STOP's, the same way
+FIRST_THREAD_STOP = "1169b63d"  # compare_orig.FIRST_THREAD_STOP: _beginthreadex, first called before the run's first thread
 STATUS = LIVE / "status.json"  # build_live.py's status of the last run (--record: also committed, as RECORDED_STATUS)
 RECORDED_STATUS = ROOT / "port" / "lifted_live" / "status.json"
 LOCK_WAIT: list = [None]  # --lock-wait: seconds the slot is waited for (None: no limit)
 # The self-tests' instruction budget, per guest thread: past the first CreateMutexW call (the exception self-test's
 # place) and past the start of entry_point.
 SELFTEST_INSNS = "30000000000"
-NEEDS_BUILD = ("start-up", "entry", "eh", "re-entry", "run")  # the steps that run what the build step builds
+NEEDS_BUILD = ("start-up", "entry", "first-thread", "eh", "re-entry", "run")  # the steps that run what the build step builds
 
 
 def step_build() -> tuple[bool, str]:
@@ -219,16 +226,23 @@ def step_startup(record: bool) -> tuple[bool, str]:
     return ok, head + text
 
 
-def step_entry(record: bool) -> tuple[bool, str]:
-    with live_lock.acquire("gate.py entry", timeout=LOCK_WAIT[0]):  # compare_orig.py --entry runs in this slot
-        FRESH_ENTRY.unlink(missing_ok=True)
+def step_entry(record: bool, name: str = "entry", stop: tuple[str, ...] = (), fresh: Path | None = None) -> tuple[bool, str]:
+    """The entry step, and with name, stop and fresh the comparison to another named stop of compare_orig.py --entry
+    (first-thread) and the result file it writes."""
+    fresh = fresh or FRESH_ENTRY
+    with live_lock.acquire(f"gate.py {name}", timeout=LOCK_WAIT[0]):  # compare_orig.py --entry runs in this slot
+        fresh.unlink(missing_ok=True)
         own, layer = comparison_layers()
-        ok, text = command(str(LIFT / "compare_orig.py"), *(["--record"] if record else []), "--entry")
+        ok, text = command(str(LIFT / "compare_orig.py"), *(["--record"] if record else []), "--entry", *stop)
     head = layer_note(own, layer)
     if not ok:
         return False, head + text[-3000:]
-    ok, text = milestones.entry_check(ROOT, FRESH_ENTRY)
+    ok, text = milestones.entry_check(ROOT, fresh)
     return ok, head + text
+
+
+def step_first_thread(record: bool) -> tuple[bool, str]:
+    return step_entry(record, "first-thread", (FIRST_THREAD_STOP,), FRESH_FIRST_THREAD)
 
 
 def selftest(name: str, *args: str) -> str:
@@ -344,7 +358,8 @@ def run_steps(args) -> int:
              ("atomic", step_atomic, ""), ("heap", step_heap, ""), ("audio", step_audio, ""),
              ("openssl", step_openssl, "--quick" if args.quick else "" if IMAGE_PATH.exists() else "no game image in this checkout"),
              ("build", step_build, why), ("start-up", lambda: step_startup(args.record), why),
-             ("entry", lambda: step_entry(args.record), why), ("eh", step_eh, why), ("re-entry", step_reentry, why),
+             ("entry", lambda: step_entry(args.record), why), ("first-thread", lambda: step_first_thread(args.record), why),
+             ("eh", step_eh, why), ("re-entry", step_reentry, why),
              ("run", lambda: step_run(args.record, args.records.resolve() if args.records else None), why)]
     display_at_start = run_log.desktop_modes()
     steps.append(("display", lambda: display_check(display_at_start), ""))
