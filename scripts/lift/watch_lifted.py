@@ -4,6 +4,8 @@ next to the original's, so that compare_rungs.py and milestones.py compare the t
     python scripts/lift/watch_lifted.py [--lock-wait S] [--fresh-profile] -- <live.exe arguments>
     python scripts/lift/watch_lifted.py --menu [--dpi-aware 0] [--front 0] [--fresh-profile]     a run to the menu (MENU_ARGS)
     python scripts/lift/watch_lifted.py --menu --original-conditions                             the same, in the original's conditions
+    python scripts/lift/watch_lifted.py --menu --original-conditions --preferences-from <records>\conditions_<stamp>.json
+                                                                       and on the preferences that launch of the original had
 
 --original-conditions is --dpi-aware 0 --behind --game-mirror --fresh-profile: the conditions of the original's record
 of 2026-11-30 (X:\Sandbox\aeterna-k\records\runs\20261130_210657\launch.json and launch.txt) that a lifted run can take:
@@ -19,6 +21,17 @@ of 2026-11-30 (X:\Sandbox\aeterna-k\records\runs\20261130_210657\launch.json and
   - an empty profile (run_original.py moves Rome2_autotest away first): --fresh-profile.
 The command line stays a condition of every lifted run (no -sptest; docs/live_import_policy.md, GetCommandLineA).
 What the run had is written to runs/<stamp>/conditions.json, and the launcher's lines to runs/<stamp>/launcher.txt.
+
+--preferences-from <records>\conditions_<stamp>.json (with --fresh-profile): the preferences an original launch started
+on. Since 2026-12-01 run_original.py gives each launch's empty -sptest profile a scripts\preferences.script.txt
+(its WINDOWED: "gfx_fullscreen false;") and writes what it wrote into that file ("preferences_written": its lines, the
+SHA-256 of the file, "read_back"). The same bytes go into the empty profile of the lifted run, at
+<profile>\The Creative Assembly\Rome2\scripts\preferences.script.txt: the game's folder there is "Rome2", not
+"Rome2_autotest", because a lifted run has no -sptest, and that is the path live.exe's run D opened for it
+(runs/20261201_184349/records/lifted_files.txt line 42). The file is made from the lines, each "<line>;" and CR LF as
+the game writes its own, and nothing is run unless those bytes have the SHA-256 the conditions give, the original's
+launch read them back as written, and they read back as written here. conditions.json says what was written
+("preferences_at_start") and what the file held when the run ended ("preferences_at_end").
 
 Needs an elevated prompt (watch_game.py's trace sessions). In this order, all inside the checkout's lock and with the
 machine to itself (scripts/lift/live_lock.py: every live-run slot, exclusive), so that no other checkout's live.exe can
@@ -89,6 +102,7 @@ ROLE = "lifted"
 MENU_ARGS = ("--max-insns", "0", "--max-seconds", "480", "--stop-after", "log:TIME TO FIRST FRAME+15")
 MONITOR_SECONDS = 900.0  # how long the monitor may take to decode and write its records after the run
 KINDS = ("d3d", "files", "windows", "mods.log", "gfx.log")  # the records a watched run writes (provenance.RECORD)
+PREFERENCES = Path("The Creative Assembly") / "Rome2" / "scripts" / "preferences.script.txt"  # in the profile (--preferences-from)
 
 
 def say(text: str) -> None:
@@ -131,6 +145,39 @@ def copy_original(source: Path, records: Path) -> list[str]:
         shutil.copy2(path, records / path.name)
     return [f"copied from {source}: {', '.join(p.name for p in files)}"]
 
+
+def original_preferences(conditions: Path) -> tuple[bytes, dict]:
+    """The preferences.script.txt an original launch started on, from its conditions_<stamp>.json (module text,
+    --preferences-from): the bytes and what conditions.json says of them. ValueError when the conditions give no such
+    file, the launch did not read it back as written, or the bytes made from its lines have another SHA-256."""
+    said = json.loads(conditions.read_text(encoding="utf-8")).get("preferences_written") or {}
+    lines, sha = said.get("lines"), said.get("sha256")
+    if not lines or not sha:
+        raise ValueError(f"{conditions}: no preferences_written with its lines and SHA-256")
+    if not str(said.get("read_back", "")).startswith("as written"):
+        raise ValueError(f"{conditions}: the launch read its preferences back as {said.get('read_back')!r}, not as written")
+    data = "".join(f"{line};\r\n" for line in lines).encode("ascii")
+    if hashlib.sha256(data).hexdigest() != sha:
+        raise ValueError(f"{conditions}: the lines {lines}, each '<line>;' and CR LF, do not have the SHA-256 {sha}")
+    return data, {"from": str(conditions), "lines": lines, "sha256": sha}
+
+def seed_preferences(profile: Path, data: bytes, said: dict) -> dict:
+    """Writes the preferences into the empty profile (PREFERENCES) and reads them back; what conditions.json says
+    (preferences_at_start). ValueError when they do not read back as written."""
+    path = profile / PREFERENCES
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    if path.read_bytes() != data:
+        raise ValueError(f"{path} did not read back as written")
+    return {**said, "path": str(path), "read_back": "as written"}
+
+def preferences_state(profile: Path) -> dict | None:
+    """The size and SHA-256 of the profile's preferences.script.txt, None when it has none (preferences_at_end)."""
+    path = profile / PREFERENCES
+    if not path.is_file():
+        return None
+    data = path.read_bytes()
+    return {"path": str(path), "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
 
 def log_record(run_log: str) -> list[str]:
     """The guest's OutputDebugString messages of a run log, as lines of a <role>_log.txt (watch_rungs.py's form)."""
@@ -228,7 +275,7 @@ def read_status(path: Path, since: float) -> dict:
 
 
 def watched_run(live_args: list[str], records: Path, fresh_profile: bool, lock_wait: float | None, behind: bool = False,
-                mirror: Path | None = None) -> int:
+                mirror: Path | None = None, preferences: tuple[bytes, dict] | None = None) -> int:
     w = watch_game.Watch(EXE)
     stamp = time.strftime("%Y%m%d_%H%M%S")
     run_dir = records / "runs" / stamp
@@ -255,6 +302,15 @@ def watched_run(live_args: list[str], records: Path, fresh_profile: bool, lock_w
             aside = LIVE / f"profile_{stamp}"
             profile.rename(aside)
             say(f"{profile} renamed to {aside.name}: the run starts on an empty profile")
+        at_start = None
+        if preferences is not None:
+            try:
+                at_start = seed_preferences(profile, *preferences)
+            except (OSError, ValueError) as error:
+                say(f"REFUSED: the preferences of {preferences[1]['from']} were not written: {error}; nothing was run")
+                return 2
+            say(f"{at_start['path']}: {'; '.join(at_start['lines'])} (SHA-256 {at_start['sha256']}), read back as written, "
+                f"the preferences of {at_start['from']}")
         log = records / "monitor.log"
         start = log.stat().st_size if log.exists() else 0
         with open(run_dir / "monitor_stdout.txt", "w", encoding="utf-8", newline="\n") as out:
@@ -312,8 +368,9 @@ def watched_run(live_args: list[str], records: Path, fresh_profile: bool, lock_w
                   "game_dir": str(game_dir), "game_dir_reparse_point": any(game_mirror.reparse(p) for p in (game_dir, *game_dir.parents)),
                   "game_mirror_check": mirror_said, "game_folder": str(game),
                   "game_folder_before": {"files": len(game_before), "digest": run_original.snapshot_digest(game_before)},
-                  "game_folder_differences": changed,
-                  **{key: status.get(key) for key in ("compat_layer", "compat_layer_at_end", "display_mode_before", "display_mode_after")}}
+                  "game_folder_differences": changed, "preferences_at_start": at_start, "preferences_at_end": preferences_state(profile),
+                  **{key: status.get(key) for key in ("compat_layer", "compat_layer_at_end", "display_mode_before", "display_mode_after",
+                                                      "live_slot")}}
     (run_dir / "conditions.json").write_text(json.dumps(conditions, indent=2) + "\n", encoding="utf-8", newline="\n")
     (run_dir / "monitor_lines.txt").write_text(log.read_text(encoding="utf-8", errors="replace")[start:] if log.exists() else "",
                                                encoding="utf-8", newline="\n")
@@ -339,6 +396,8 @@ def main(argv=None) -> int:
                     help="run from the game mirror (default %(const)s), which must pass game_mirror.py check; --allow-writes is refused")
     ap.add_argument("--original-conditions", action="store_true",
                     help="--dpi-aware 0 --behind --game-mirror --fresh-profile (the module text)")
+    ap.add_argument("--preferences-from", type=Path, default=None, metavar="CONDITIONS",
+                    help="with --fresh-profile: the preferences.script.txt the original's launch of this conditions_<stamp>.json started on")
     ap.add_argument("--original", type=Path, default=milestones.CANONICAL_RECORDS,
                     help="where the original's records are copied from when the checkout has none (default: %(default)s)")
     ap.add_argument("--lock-wait", type=float, default=None, metavar="SECONDS", help="give up waiting for the lock or a slot after this long")
@@ -353,9 +412,18 @@ def main(argv=None) -> int:
                  *(("--front", "0") if args.behind else ("--front", args.front) if args.front else ())]
     if not live_args:
         ap.error("give live.exe's arguments after --, or --menu")
+    if args.preferences_from is not None and not args.fresh_profile:
+        ap.error("--preferences-from needs --fresh-profile: the original's launch started on a profile holding only that file")
     if args.game_mirror is not None and "--allow-writes" in live_args:
         say("REFUSED: --allow-writes with --game-mirror: the mirror's files are the game folder's (game_mirror.py)")
         return 2
+    preferences = None
+    if args.preferences_from is not None:
+        try:
+            preferences = original_preferences(args.preferences_from.absolute())
+        except (OSError, ValueError) as error:
+            say(f"REFUSED: {error}")
+            return 2
     if not elevated():
         say("REFUSED: watch_game.py's trace sessions need an elevated prompt")
         return 2
@@ -363,7 +431,7 @@ def main(argv=None) -> int:
         say(line)
     try:
         return watched_run(live_args, RECORDS, args.fresh_profile, args.lock_wait, args.behind,
-                           None if args.game_mirror is None else Path(args.game_mirror).absolute())
+                           None if args.game_mirror is None else Path(args.game_mirror).absolute(), preferences)
     except TimeoutError as error:
         say(f"gave up waiting: {error}")
         return 3
