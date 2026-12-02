@@ -4,7 +4,8 @@ A source's headers are found by scanning its #include lines and, in turn, those 
 resolves them: "name" in the directory of the file that has the line, then in the directories of the files that
 included that one (innermost first), then in the /I directories in their order; <name> in the /I directories. A name
 found in none of them (the SDK's and the C runtime's headers) is left out. An include inside #if counts whether or not
-it is compiled: at worst a needless recompile, never a missed one.
+it is compiled: at worst a needless recompile, never a missed one. A header cl is given with /FI (Deps' forced) counts
+as an include on the source's first line.
 
 The record, core/.live_deps.json, keeps for each source the sha256 of each of its headers when its object was compiled
 (paths relative to the record, so a generated/ folder copied to another checkout is checked against that checkout's
@@ -39,8 +40,9 @@ def directives(data: bytes) -> list[tuple[bool, str]]:
     return out
 
 
-def includes(source: Path, include_dirs, cache: dict | None = None) -> list[str]:
-    """The headers source includes, directly or not, that exist in the searched directories: normalised absolute paths."""
+def includes(source: Path, include_dirs, cache: dict | None = None, forced=()) -> list[str]:
+    """The headers source includes, directly or not, that exist in the searched directories: normalised absolute paths.
+    forced: the names cl is given with /FI, each read as if the source began with #include "name"."""
     cache = {} if cache is None else cache
     dirs = [str(d) for d in include_dirs]
     found: set[str] = set()
@@ -63,6 +65,15 @@ def includes(source: Path, include_dirs, cache: dict | None = None) -> list[str]
                     visit(header, chain)
                     break
 
+    top = (os.path.dirname(_key(source)),)
+    for name in forced:
+        for d in (*top, *dirs):
+            candidate = os.path.join(d, name)
+            if os.path.isfile(candidate):
+                header = _key(candidate)
+                found.add(header)
+                visit(header, top)
+                break
     visit(_key(source), ())
     return sorted(found)
 
@@ -71,8 +82,9 @@ class Deps:
     """The record of one folder's objects. reason() for each source, will_compile() for each that is recompiled, then
     compiled() once the compiler has succeeded (save() alone keeps what reason() adopted)."""
 
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, forced=()):
         self.path = Path(path)
+        self.forced = tuple(forced)  # names the compiles are given with /FI (includes)
         self.base = self.path.parent
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
@@ -103,7 +115,7 @@ class Deps:
         return self._hashes[header]
 
     def scan(self, source: Path, include_dirs) -> dict[str, str]:
-        headers = includes(source, include_dirs, self._directives)
+        headers = includes(source, include_dirs, self._directives, self.forced)
         return {self._rel(h): self._hash(h) for h in headers if self._hash(h) is not None}
 
     def reason(self, source: Path, obj: Path, include_dirs, adopt: bool = False) -> list[str]:

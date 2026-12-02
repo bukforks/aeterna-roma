@@ -46,7 +46,7 @@ typedef struct {
     uint8_t xmm[8][16];
     uint32_t mxcsr;
     uint8_t x87[160]; /* fxsave image with FOP, FIP and FDP cleared */
-    int end;          /* 0 returned to the sentinel, 1 stopped, 2 no code, 3 function returned, 4 too many calls */
+    int end;          /* 0 returned to the sentinel, 1 stopped, 2 no code, 4 too many calls */
     call_ev calls[MAX_CALLS];
     int n_calls;
     uint8_t *mem; /* data [DATA_LO, data_hi) then the live stack [final ESP, stack top) */
@@ -175,8 +175,9 @@ static int drive(lift_ctx *c, outcome *o) {
             return 2;
         }
         c->cov = g_cov;
-        fe->fn(c); /* leaves through lift_leave, which longjmps to the setjmp above */
-        return 3;
+        /* As live_main.c run(): a lifted function returns (port/lifted_live/live_only.h); a stand-in, and the atomic
+         * form it hands its calls to, leave through lift_leave, which jumps to the setjmp above. */
+        fe->fn(c);
     }
 }
 

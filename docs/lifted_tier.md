@@ -1005,6 +1005,7 @@ than that into `lifted.dll`:
 | inventory with atomic forms (`core/atomic.tsv`), cold | 442 | lifted again under `live_ops.atomic()`: LOCK-prefixed instructions and XCHG with memory call `live_lock_*` (in `live_rt.c`), and calls to the four `live_ops.INLINE_LEAFS` are replaced by C. VEX-encoded and x87-environment instructions keep the trial tier's forms (`LM_F_YMM`, `LM_F_X87_ENV`) |
 | hot (`hot_functions.tsv`) | 937 (926 inventory, 33 of them in `atomic.tsv` and 2 the native stand-ins' fallbacks; 11 extra, 1 of them in `atomic.tsv`); 537 of them the battle-phase rows `scripts/lift/hot_list.py` chose, 144 from `battle_profile.tsv`, 213 from `battle_profile_hot.tsv` and 180 from `battle_profile_hot2.tsv` | lifted under `atomic()` and `fast_sse()` (common SSE forms as `live_sse.h` intrinsics instead of thunks) and compiled `/O2` against `port/lifted_live/fast_inc/lift_rt.h` |
 | extra (`extra_functions.tsv`) | 11,827 | not in the inventory, so not in the ledger; lifted under `atomic()` |
+| leave by return (every `core/*.c`) | all of the above | the text is the one each row names; its compile gets `/FIlive_only.h` (`build_live.LIVE_ONLY_CFLAGS`, not a ledger's flags), so a function leaves by returning to `run()` instead of calling `lift_leave`; the atomic forms of the native stand-ins' functions keep `lift_leave`, called as `(lift_leave)(c)` |
 | native stand-ins (`live_ops.NATIVE`) | 2 | hand-written C, checked by `check_native.py` against the original bytes; off unless the environment has `LIVE_NATIVE=1` (`a8afbd9`); while off, each hands its calls to the lifted function |
 
 `scripts/lift/live_verify.py` tests the extra and the hot functions with the
@@ -1201,6 +1202,25 @@ there is not measured. `check_live_rt.py` tests five status words across
 `lift_leave` (an inexact FDIV's precision flag, C0, C3, TOP 7, C0 with TOP 6)
 and the registers where it lands against a jump buffer filled by hand, with
 the CRT's `longjmp` as the control; a `lift_leave` built on `longjmp` fails it.
+
+Since 2026-12-02 a generated function does not call `lift_leave` at all: every
+one leaves at one place, `leave: lift_leave(c); goto dispatch;` (`lifter.py`),
+and `port/lifted_live/live_only.h`, forced into each core object's compile
+after `lift_rt.h`, defines `lift_leave(c)` as `return`. `run()` then goes on
+at `c->eip`, as it did where `live_jump` landed; the guest state is the same,
+since neither reloads the MXCSR or the x87 control word or clears the x87
+status word. The generated text, the ledgers' flags and what `live_verify.py`
+compiles do not change; `live_deps.py` records `live_only.h` as a header of
+every core object. A native stand-in (`port/native/live_native.c`) still
+expects the atomic form it hands a call to never to return, so `build_live.py`
+writes those two forms' leave as `(lift_leave)(c)`, which the macro does not
+take. `lift_leave` itself stays for the stand-ins, the shims that transfer
+(`RaiseException`, `RtlUnwind`) and the levels of `guest_call`, and the
+`LIVE_JMP_STOP` paths keep the CRT's `longjmp`; the `MxCsr` and `FpCsr` such a
+`longjmp` reloads are no longer refreshed at every transfer, which `guest_fault`
+does not depend on (it loads the guest's x87 state and MXCSR from `c->fx`).
+In ticks 280-387 of the profiled Pydna replay before it (`battle_profile_hot2.tsv`),
+`lift_leave` and its jump took 0.7% of the main thread's processor time.
 
 What a live run executed that no trial reached: `live.exe --cov-out <file>`
 (build_live.py's runs write `generated/lifted/live/live_cov.txt`) writes the

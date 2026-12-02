@@ -5,7 +5,10 @@
  * for the outside world during a trial are replaced:
  *
  *   lift_leave      a trial records a call event and applies a stub; here the
- *                   transfer is real and goes back to the dispatch loop.
+ *                   transfer is real and goes back to the dispatch loop. The
+ *                   generated functions of lifted.dll leave by return instead
+ *                   (live_only.h); this serves the native stand-ins and the
+ *                   atomic forms they hand calls to, shims and guest_call.
  *   lift_stub_insn  a trial writes seed-derived values; here CPUID, RDTSC,
  *                   RDTSCP and XGETBV execute on the host.
  *

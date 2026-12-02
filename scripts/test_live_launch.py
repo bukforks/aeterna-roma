@@ -1679,6 +1679,24 @@ class LiveDepsTest(unittest.TestCase):
         (self.tmp / "core" / "z.h").unlink()
         self.assertEqual(live_deps.Deps(record).reason(source, obj, dirs), ["z.h changed"])
 
+    def test_a_forced_header_counts_as_included_first(self):
+        """A /FI name (build_live.LIVE_ONLY_CFLAGS; Deps' forced): found as a quoted include of the source, its own
+        includes in turn; a change to it, or to what it includes, makes the object stale."""
+        source, obj, dirs = self.tree(time.time() - 100)
+        self.write("inc2/f.h", '#include "x.h"\n#include "g.h"\n', time.time() - 100)
+        self.write("inc2/g.h", "/* g */\n", time.time() - 100)
+        found = sorted(Path(p).relative_to(Path(os.path.normcase(self.tmp))).as_posix()
+                       for p in live_deps.includes(source, dirs, forced=("f.h",)))
+        self.assertEqual(found, ["core/z.h", "inc/x.h", "inc/y.h", "inc2/f.h", "inc2/g.h", "inc2/w.h"])
+        record = self.tmp / "core" / ".live_deps.json"
+        deps = live_deps.Deps(record, forced=("f.h",))
+        self.assertEqual(deps.reason(source, obj, dirs), [])
+        deps.save()
+        self.write("inc2/g.h", "/* g, changed */\n", time.time() - 200)
+        self.assertEqual(live_deps.Deps(record, forced=("f.h",)).reason(source, obj, dirs), ["g.h changed"])
+        self.write("inc2/f.h", '#include "g.h"\n', time.time() - 200)
+        self.assertEqual(live_deps.Deps(record, forced=("f.h",)).reason(source, obj, dirs), ["f.h changed", "g.h changed"])
+
     def test_without_a_record_a_newer_header_makes_the_object_stale(self):
         source, obj, dirs = self.tree(time.time() - 100)
         os.utime(self.tmp / "inc2" / "w.h")

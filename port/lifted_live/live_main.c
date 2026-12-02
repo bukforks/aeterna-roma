@@ -5419,8 +5419,15 @@ static int run(uint32_t ceil) {
         ++g_entered[fn];
         c->cov = g_cov + g_cov_off[fn];
         g_core->fns[fn].fn(c);
-        stop("lifted function %08x returned to the dispatcher", g_core->fns[fn].entry);
-        goto done;
+        /* A lifted function leaves by returning (live_only.h), and the loop goes on at c->eip. A native stand-in, a
+         * shim and the levels of guest_call still leave through lift_leave, to the setjmp above. */
+        if (g_profile_top != 0u) {
+            uint64_t delta = c->steps - last_steps;
+            if (delta != 0ull) {
+                _InterlockedExchangeAdd64(&g_fn_steps[fn], (LONG64)delta);
+            }
+            last_fn = -1;
+        }
     }
 done:
     g_level = level.outer;

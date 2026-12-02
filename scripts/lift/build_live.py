@@ -249,6 +249,12 @@ def write_extra(functions, extras, atomic, hot_set, probes=()) -> tuple[list[int
             name = f"{prefix}_{fn.addr:08x}"
         elif lifted.unsupported:
             bad.append(fn.addr)
+        if fn.addr in live_ops.NATIVE:
+            # A native stand-in hands calls to this form and is not returned to (live_native.c): the form leaves through
+            # lift_leave itself, called as (lift_leave)(c), which live_only.h's macro does not take.
+            if text.count(LEAVE) != 1:
+                raise toolchain.BuildError(f"atomic_{fn.addr:08x}: not one '{LEAVE!r}' to keep for live_native.c")
+            text = text.replace(LEAVE, LEAVE.replace("lift_leave(c)", "(lift_leave)(c)"))
         thunks.update(lifted.thunks)
         if fn.addr in probed:
             probe_code.append(text)
@@ -308,10 +314,16 @@ def write_extra(functions, extras, atomic, hot_set, probes=()) -> tuple[list[int
 
 COLD_INC = (toolchain.RUNTIME_DIR, LIVE_DIR)  # a core object's /I directories, in cl's order
 HOT_INC = (FAST_INC, *COLD_INC)
+# Both compiles of compile_core, and only those (not LIVE_GEN_CFLAGS or toolchain.GENERATED_CFLAGS, which the ledgers
+# key): port/lifted_live/live_only.h, found through the /I path, makes a lifted function leave by return.
+LIVE_ONLY = "live_only.h"
+LIVE_ONLY_CFLAGS = [f"/FI{LIVE_ONLY}"]
+LEAVE = "\nleave:\n    lift_leave(c);\n"  # where every generated function leaves (lifter.py)
 
 
 def _core_cflags_stamp() -> str:
-    return f"hot={' '.join(LIVE_GEN_CFLAGS)}\ncold={' '.join(toolchain.GENERATED_CFLAGS)}\n"
+    return (f"hot={' '.join([*LIVE_GEN_CFLAGS, *LIVE_ONLY_CFLAGS])}\n"
+            f"cold={' '.join([*toolchain.GENERATED_CFLAGS, *LIVE_ONLY_CFLAGS])}\n")
 
 
 def compile_core(adopt_headers: bool = False) -> list[Path]:
@@ -325,7 +337,7 @@ def compile_core(adopt_headers: bool = False) -> list[Path]:
     cur_lines = dict(line.split("=", 1) for line in stamp.splitlines() if "=" in line)
     force_hot = old_lines.get("hot") != cur_lines.get("hot")
     force_cold = old_lines.get("cold") != cur_lines.get("cold")
-    deps = live_deps.Deps(CORE / ".live_deps.json")
+    deps = live_deps.Deps(CORE / ".live_deps.json", forced=(LIVE_ONLY,))
     deps.forget_missing(s.name for s in sources)
     include = lambda s: HOT_INC if s.name.startswith("live_hot_") else COLD_INC  # noqa: E731
     stale, for_headers, n_headers = [], collections.Counter(), 0
@@ -349,14 +361,14 @@ def compile_core(adopt_headers: bool = False) -> list[Path]:
         if stale_cold:
             mp = ["/MP"] if len(stale_cold) > 4 else []
             toolchain.run_tool(
-                ["cl", *toolchain.GENERATED_CFLAGS, *mp, "/c", *[f"/I{d}" for d in COLD_INC],
+                ["cl", *toolchain.GENERATED_CFLAGS, *LIVE_ONLY_CFLAGS, *mp, "/c", *[f"/I{d}" for d in COLD_INC],
                  *[s.name for s in stale_cold]],
                 cwd=CORE,
             )
         if stale_hot:
             mp = ["/MP"] if len(stale_hot) > 4 else []
             toolchain.run_tool(
-                ["cl", *LIVE_GEN_CFLAGS, *mp, "/c", *[f"/I{d}" for d in HOT_INC],
+                ["cl", *LIVE_GEN_CFLAGS, *LIVE_ONLY_CFLAGS, *mp, "/c", *[f"/I{d}" for d in HOT_INC],
                  *[s.name for s in stale_hot]],
                 cwd=CORE,
             )
