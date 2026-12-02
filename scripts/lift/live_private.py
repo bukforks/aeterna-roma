@@ -23,7 +23,7 @@ import toolchain
 from image import ROOT
 
 LIVE_DIR = ROOT / "port" / "lifted_live"
-RUNNER_OWN = ("live_main.c", "live_rt.c", "live.h", "live_sync.c", "live_input.c")  # taken from <root>
+RUNNER_OWN = ("live_main.c", "live_rt.c", "live.h", "live_sync.c", "live_input.c", "live_heap.c")  # taken from <root>
 RUN_PARTS = ("lifted.dll", "image.bin")
 STACK = 64 << 20
 

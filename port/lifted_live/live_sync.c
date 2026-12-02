@@ -15,6 +15,7 @@
  *   TLS_SLOTS, g_tls         slot count, and the calling thread's slot values (thread-local)
  *   g_tls_next               the next slot TlsAlloc hands out
  *   g_stopping, g_stop_event set when the run stops; every wait here ends when they are
+ *   stop(fmt, ...)           ends the run with a message: a call the shims cannot answer faithfully
  */
 
 /* Thread-local and fiber-local slots share one index space; the values are per guest thread. An FLS slot's
@@ -135,19 +136,19 @@ SHIM(WakeConditionVariable) {
     }
     return 0u;
 }
-SHIM(SleepConditionVariableCS) {
-    volatile long *cv = (volatile long *)GP(a[0]);
-    long mine = _InterlockedIncrement(cv), now;
+/* The sleep of a thread that has joined cv's waiters (mine: what its increment left) and let go of its lock: until a
+ * wake, the time-out ms or the run's stop. Returns whether a wake ended it; leaves the waiters. */
+static uint32_t cv_wait(volatile long *cv, long mine, uint32_t ms) {
+    long now;
     uint32_t woke = 1u;
-    ULONGLONG deadline = a[2] == INFINITE ? ~0ull : GetTickCount64() + a[2];
-    cs_leave(a[1]);
+    ULONGLONG deadline = ms == INFINITE ? ~0ull : GetTickCount64() + ms;
     while ((((now = *cv) ^ mine) >> 16) == 0) { /* no wake since this thread joined */
         DWORD slice = 50u;
         if (g_stopping != 0) {
             woke = 0u;
             break;
         }
-        if (a[2] != INFINITE) {
+        if (ms != INFINITE) {
             ULONGLONG t = GetTickCount64();
             if (t >= deadline) {
                 woke = 0u;
@@ -165,13 +166,22 @@ SHIM(SleepConditionVariableCS) {
     do { /* one waiter fewer; the last one clears the sequence */
         now = *cv;
     } while (_InterlockedCompareExchange(cv, ((now - 1) & 0xffff) != 0 ? now - 1 : 0, now) != now);
+    return woke;
+}
+SHIM(SleepConditionVariableCS) {
+    volatile long *cv = (volatile long *)GP(a[0]);
+    long mine = _InterlockedIncrement(cv);
+    uint32_t woke;
+    cs_leave(a[1]);
+    woke = cv_wait(cv, mine, a[2]);
     cs_enter(a[1]);
     if (!woke) {
         wr32(FS_BASE + TEB_LAST_ERROR, ERROR_TIMEOUT);
     }
     return woke;
 }
-/* A slim lock held exclusively is 1, as on Windows; shared acquisition has no shim yet. */
+/* A slim lock held exclusively is 1, as on Windows; shared acquisition has no shim (the image neither imports nor
+ * names AcquireSRWLockShared). */
 SHIM(AcquireSRWLock) {
     volatile long *lock = (volatile long *)GP(a[0]);
     long seen;
@@ -187,6 +197,34 @@ SHIM(ReleaseSRWLock) {
     _InterlockedExchange((volatile long *)GP(a[0]), 0);
     WakeByAddressAll(GP(a[0]));
     return 0u;
+}
+/* TryAcquireSRWLockExclusive: a BOOLEAN, TRUE when the lock was free and is now this thread's, FALSE when it is held,
+ * by this thread too (a slim lock is not recursive). */
+SHIM(TryAcquireSRWLockExclusive) { return _InterlockedCompareExchange((volatile long *)GP(a[0]), 1, 0) == 0; }
+/* SleepConditionVariableSRW(cv, lock, ms, flags) with the lock held exclusively (flags 0): let go of it, sleep as
+ * SleepConditionVariableCS does, take it again, FALSE and ERROR_TIMEOUT when no wake came. Flags other than 0 and
+ * CONDITION_VARIABLE_LOCKMODE_SHARED are refused as on Windows, before anything else. Shared mode needs a lock held
+ * shared, which no shim gives: it stops the run. */
+SHIM(SleepConditionVariableSRW) {
+    volatile long *cv = (volatile long *)GP(a[0]);
+    long mine;
+    uint32_t woke;
+    if ((a[3] & ~(uint32_t)CONDITION_VARIABLE_LOCKMODE_SHARED) != 0u) {
+        wr32(FS_BASE + TEB_LAST_ERROR, ERROR_INVALID_PARAMETER);
+        return 0u;
+    }
+    if (a[3] != 0u) {
+        stop("SleepConditionVariableSRW in shared mode (flags %08x): the shims hold slim locks only exclusively", a[3]);
+        return 0u;
+    }
+    mine = _InterlockedIncrement(cv);
+    sh_ReleaseSRWLock(c, a + 1);
+    woke = cv_wait(cv, mine, a[2]);
+    sh_AcquireSRWLock(c, a + 1);
+    if (!woke) {
+        wr32(FS_BASE + TEB_LAST_ERROR, ERROR_TIMEOUT);
+    }
+    return woke;
 }
 
 /* Interlocked singly linked lists, 32-bit header: Next, Depth (word), Sequence (word); one 64-bit compare and

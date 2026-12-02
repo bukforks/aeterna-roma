@@ -611,6 +611,47 @@ COUNTERS = {
     "static_imports_with_shim": r"^static imports with a shim:\s+(\d+) of \d+",
     "static_imports": r"^static imports with a shim:\s+\d+ of (\d+)",
 }
+# The memory figures of live.exe's report (live_main.c report_memory): MiB unless the key says otherwise.
+MEMORY = {
+    "guest_reserved_mib": r"^guest virtual memory:\s+(\d+) MiB reserved",
+    "guest_committed_mib": r"^guest virtual memory:\s+\d+ MiB reserved, (\d+) MiB committed",
+    "guest_reserved_peak_mib": r"^guest virtual memory peak:\s+(\d+) MiB reserved",
+    "guest_committed_peak_mib": r"^guest virtual memory peak:\s+\d+ MiB reserved, (\d+) MiB committed",
+    "guest_free_mib": r"^guest address space free:\s+([\d.]+) MiB of",
+    "guest_largest_free_mib": r"^guest address space free:.*, the largest free run ([\d.]+) MiB",
+    "runner_heap_carved_mib": r"^runner heap:\s+([\d.]+) MiB carved",
+    "runner_heap_carved_peak_mib": r"^runner heap:.*; ([\d.]+) MiB carved at most",
+    "runner_heap_held_peak_mib": r"^runner heap:.*, ([\d.]+) MiB at most$",
+    "runner_heap_parked_mib": r"^runner heap free lists:\s+([\d.]+) MiB",
+    "runner_heap_free_pages_mib": r"^runner heap free lists:.*, ([\d.]+) MiB in \d+ runs of pages",
+    "d3d_mirrors_peak_mib": r"^Direct3D shadows:.* mirrors [\d.]+ MiB, at most ([\d.]+) MiB",
+    "d3d_maps_peak_mib": r"^Direct3D shadows:.*maps' own [\d.]+ MiB, at most ([\d.]+) MiB",
+    "file_views": r"^file views:\s+(\d+) mapped",
+    "file_view_copy_ms": r"^file views:.* copied in (\d+) ms",
+    "file_view_shim_ms": r"^file views:.*MapViewOfFile\(Ex\) (\d+) ms in all",
+    "host_committed_peak_mib": r"^host process:.* committed, at most ([\d.]+) MiB",
+}
+# mem_line's "[memory]" lines: at the game's first TIME TO FIRST FRAME line ("menu") and at each probe's first hit.
+MEMORY_AT = re.compile(r"^\[memory\] (menu|probe [0-9a-f]{8})[^:]*: guest ([\d.]+) MiB reserved, ([\d.]+) MiB committed; "
+                       r"([\d.]+) MiB of [\d.]+ MiB free, the largest free run ([\d.]+) MiB; runner heap ([\d.]+) MiB "
+                       r"carved of [\d.]+ MiB \(([\d.]+) MiB at most\), ([\d.]+) MiB held; Direct3D shadows ([\d.]+) MiB; "
+                       r"file views (\d+), ([\d.]+) MiB copied, (\d+) ms in MapViewOfFile\(Ex\) under g_lock$", re.M)
+MEMORY_AT_KEYS = ("reserved_mib", "committed_mib", "free_mib", "largest_free_mib", "heap_carved_mib", "heap_carved_peak_mib",
+                  "heap_held_mib", "d3d_shadows_mib", "file_views", "file_views_copied_mib", "file_view_ms")
+
+
+def memory_status(text: str) -> dict:
+    """The run's memory figures: MEMORY's (None when the log has no such line), and "at": the [memory] lines by where
+    they were printed ("menu", or the probe's address), the first of each."""
+    out = {}
+    for key, pattern in MEMORY.items():
+        hit = re.search(pattern, text, re.M)
+        out[key] = None if hit is None else float(hit.group(1)) if key.endswith("_mib") else int(hit.group(1))
+    out["at"] = {}
+    for hit in MEMORY_AT.finditer(text):
+        out["at"].setdefault(hit.group(1).removeprefix("probe "),
+                             {key: float(v) if key.endswith("_mib") else int(v) for key, v in zip(MEMORY_AT_KEYS, hit.groups()[1:])})
+    return out
 
 
 def run_record(argv: list[str]) -> dict:
@@ -636,6 +677,7 @@ def write_status(text: str, run: dict, record: bool = False, archive: Path = run
         status[key] = int(hit.group(1)) if hit else None
     client = re.search(r"^client area:\s+(\d+x\d+) at the first Present", text, re.M)
     status["client_area"] = client.group(1) if client else None
+    status["memory"] = memory_status(text)
     status.update(run)  # with compat_layer and compat_layer_at_end, display_mode_before and display_mode_after (run_live)
     status["display_mode_changed"] = run_log.display_mode_change(text, run.get("display_mode_before", ""),
                                                                  run.get("display_mode_after", "")) or None

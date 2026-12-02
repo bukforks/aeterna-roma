@@ -460,6 +460,84 @@ class StallTest(unittest.TestCase):
         self.assertEqual((code, out.split()), (0, [str(k) for k in range(8)]))
 
 
+# The memory lines of the gate's battle run at f9c5eb0 (2026-12-01, lane m-mem; its last_run.txt, sha256 d8f21d0d...):
+# the three [memory] lines, then the report's from "guest virtual memory:" to "host process:".
+MEMORY_LOG = "\n".join([
+    "[memory] menu (the game's TIME TO FIRST FRAME line): guest 1144.4 MiB reserved, 1143.2 MiB committed; 2951.5 MiB of "
+    "4095.8 MiB free, the largest free run 1436.9 MiB; runner heap 32.4 MiB carved of 240.0 MiB (32.4 MiB at most), 31.8 MiB "
+    "held; Direct3D shadows 29.4 MiB; file views 27890, 1282.8 MiB copied, 858 ms in MapViewOfFile(Ex) under g_lock",
+    "REACHED: guest address 101857d0, first at 306.390 s, thread 6128",
+    "[memory] probe 101857d0: guest 1309.2 MiB reserved, 1308.0 MiB committed; 2786.7 MiB of 4095.8 MiB free, the largest "
+    "free run 1532.6 MiB; runner heap 90.8 MiB carved of 240.0 MiB (92.8 MiB at most), 89.7 MiB held; Direct3D shadows "
+    "86.5 MiB; file views 40901, 2791.5 MiB copied, 1795 ms in MapViewOfFile(Ex) under g_lock",
+    "REACHED: guest address 1018583f, first at 307.447 s, thread 6128",
+    "[memory] probe 1018583f: guest 1307.8 MiB reserved, 1306.6 MiB committed; 2788.0 MiB of 4095.8 MiB free, the largest "
+    "free run 1532.6 MiB; runner heap 91.0 MiB carved of 240.0 MiB (92.8 MiB at most), 89.9 MiB held; Direct3D shadows "
+    "86.5 MiB; file views 40930, 2793.1 MiB copied, 1800 ms in MapViewOfFile(Ex) under g_lock",
+    "guest virtual memory:         1305 MiB reserved, 1304 MiB committed",
+    "guest virtual memory peak:    1524 MiB reserved, 1320 MiB committed (the most at any time)",
+    "guest address space free:     2790.2 MiB of 4095.8 MiB (00010000-fffe0000), the largest free run 1532.6 MiB",
+    "runner heap:                  92.1 MiB carved of 240.0 MiB (60000000-6f000000): 2.4 MiB in classes from the bottom, "
+    "89.7 MiB in whole pages from the top; 94.0 MiB carved at most, 146.0 MiB never carved; 90.9 MiB held at the end, "
+    "92.9 MiB at most",
+    "runner heap pages:            57 blocks in use 89.5 MiB, 2 free runs 0.2 MiB (blocks over 65536 bytes with the header)",
+    "runner heap blocks:           2^4 6624 in use, 1 free; 2^5 1040 in use, 2 free; 2^6 114 in use, 1 free; 2^7 39 in "
+    "use, 1 free; 2^8 20 in use, 3 free; 2^9 4 in use, 1 free; 2^10 36 in use, 4 free; 2^11 16 in use, 2 free; 2^12 5 in "
+    "use, 2 free; 2^13 10 in use, 1 free; 2^14 94 in use, 2 free; 2^15 13 in use, 2 free; 2^16 0 in use, 1 free",
+    "runner heap free lists:       0.2 MiB in 23 blocks of the classes, 0.2 MiB in 2 runs of pages",
+    "Direct3D shadows:             203 mirrors 87.5 MiB, at most 87.5 MiB; maps' own 0.0 MiB, at most 18.0 MiB",
+    "file views:                   41009 mapped, 2796.5 MiB copied in 1682 ms; MapViewOfFile(Ex) 1815 ms in all, under "
+    "g_lock; 0.0 MiB mapped at the end, 11.8 MiB at most",
+    "host process:                 3895.5 MiB committed, at most 3958.6 MiB; working set at most 1750.9 MiB",
+]) + "\n"
+
+
+class MemoryStatusTest(unittest.TestCase):
+    """build_live.py's status.json "memory": the report's memory figures and the [memory] lines by where they were
+    printed, read from MEMORY_LOG."""
+
+    def setUp(self):
+        try:
+            import build_live
+        except ImportError as error:  # the lifter's packages (capstone) are not installed
+            self.skipTest(f"build_live does not import: {error}")
+        self.build_live = build_live
+
+    def test_the_report_figures(self):
+        memory = self.build_live.memory_status(MEMORY_LOG)
+        self.assertEqual({key: value for key, value in memory.items() if key != "at"}, {
+            "guest_reserved_mib": 1305.0, "guest_committed_mib": 1304.0, "guest_reserved_peak_mib": 1524.0,
+            "guest_committed_peak_mib": 1320.0, "guest_free_mib": 2790.2, "guest_largest_free_mib": 1532.6,
+            "runner_heap_carved_mib": 92.1, "runner_heap_carved_peak_mib": 94.0, "runner_heap_held_peak_mib": 92.9,
+            "runner_heap_parked_mib": 0.2, "runner_heap_free_pages_mib": 0.2, "d3d_mirrors_peak_mib": 87.5,
+            "d3d_maps_peak_mib": 18.0, "file_views": 41009, "file_view_copy_ms": 1682, "file_view_shim_ms": 1815,
+            "host_committed_peak_mib": 3958.6})
+
+    def test_the_memory_lines_by_place(self):
+        at = self.build_live.memory_status(MEMORY_LOG)["at"]
+        self.assertEqual(list(at), ["menu", "101857d0", "1018583f"])
+        self.assertEqual(at["1018583f"], {
+            "reserved_mib": 1307.8, "committed_mib": 1306.6, "free_mib": 2788.0, "largest_free_mib": 1532.6,
+            "heap_carved_mib": 91.0, "heap_carved_peak_mib": 92.8, "heap_held_mib": 89.9, "d3d_shadows_mib": 86.5,
+            "file_views": 40930, "file_views_copied_mib": 2793.1, "file_view_ms": 1800})
+        self.assertEqual((at["menu"]["heap_carved_mib"], at["101857d0"]["free_mib"]), (32.4, 2786.7))
+
+    def test_a_log_without_them(self):
+        memory = self.build_live.memory_status("REACHED: DLL entry returned 1\n")
+        self.assertEqual(memory.pop("at"), {})
+        self.assertEqual(set(memory.values()), {None})
+
+    def test_write_status_keeps_them(self):
+        out = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, out, ignore_errors=True)
+        with mock.patch.object(self.build_live, "OUT", out):
+            self.build_live.write_status(MEMORY_LOG, {"display_mode_before": DESKTOP, "display_mode_after": DESKTOP})
+        status = json.loads(read(out / "status.json"))
+        self.assertEqual(status["memory"], self.build_live.memory_status(MEMORY_LOG))
+        self.assertEqual(status["reached"], ["guest address 101857d0, first at 306.390 s, thread 6128",
+                                             "guest address 1018583f, first at 307.447 s, thread 6128"])
+
+
 class LockWaitOptionTest(unittest.TestCase):
     """--lock-wait: build_live.py and gate.py hand the limit to the locks and exit 3 when it passes."""
 

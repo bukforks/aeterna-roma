@@ -61,6 +61,17 @@ static uint32_t g_tls_next = 1u;
 static volatile long g_stopping;
 static HANDLE g_stop_event;
 
+/* live_main.c's ends the run; here it is a failure: no scenario asks for what the shims cannot do */
+static void stop(const char *fmt, ...) {
+    va_list ap;
+    printf("FAILED   stop: ");
+    va_start(ap, fmt);
+    vprintf(fmt, ap);
+    va_end(ap);
+    printf("\n");
+    exit(1);
+}
+
 static uint32_t galloc(uint32_t size);
 static __declspec(thread) uint32_t t_teb, t_scratch;
 static uint32_t teb(void) { /* this thread's block */
@@ -160,6 +171,9 @@ typedef struct ops {
     int (*release_sem)(uint32_t h, int32_t n, uint32_t *prev); /* *prev keeps its value unless written */
     uint32_t (*wait1)(uint32_t h, uint32_t ms, int alertable);
     uint32_t (*waitn)(uint32_t n, const uint32_t *hs, int all, uint32_t ms, int alertable);
+    /* the two the CRT's table of newer Windows functions looks up by GetProcAddress */
+    int (*srw_try)(obj l);
+    int (*cv_sleep_srw)(obj cv, obj l, uint32_t ms, uint32_t flags);
 } ops;
 
 /* Windows */
@@ -272,12 +286,17 @@ static uint32_t w_waitn(uint32_t n, const uint32_t *hs, int all, uint32_t ms, in
     }
     return alertable ? WaitForMultipleObjectsEx(n, h, all, ms, TRUE) : WaitForMultipleObjects(n, h, all, ms);
 }
+static int w_srw_try(obj l) { return TryAcquireSRWLockExclusive((SRWLOCK *)l) != 0; }
+static int w_cv_sleep_srw(obj cv, obj l, uint32_t ms, uint32_t flags) {
+    return SleepConditionVariableSRW((CONDITION_VARIABLE *)cv, (SRWLOCK *)l, ms, flags) != 0;
+}
 static const ops WINDOWS = {
     "Windows", w_get_error, w_set_error, w_cs_new, w_cs_enter, w_cs_leave, w_cs_try, w_cs_fields, w_cv_new,
     w_cv_wake, w_cv_wake_all, w_cv_sleep, w_srw_new, w_srw_acquire, w_srw_release, w_word, w_long_new, w_inc,
     w_dec, w_xchg, w_xadd, w_cmpxchg, w_sl_new, w_sl_entry, w_sl_push, w_sl_pop, w_sl_flush, w_sl_next,
     w_sl_index, w_sl_depth, w_tls_alloc, w_tls_set, w_tls_get, w_fls_alloc, w_fls_set, w_fls_get, w_event_new,
     w_mutex_new, w_sem_new, w_set_event, w_reset_event, w_release_mutex, w_release_sem, w_wait1, w_waitn,
+    w_srw_try, w_cv_sleep_srw,
 };
 
 /* The shims, called as a guest call reaches them: the dwords the caller pushed, its thread block for the last
@@ -402,12 +421,17 @@ static uint32_t s_waitn(uint32_t n, const uint32_t *hs, int all, uint32_t ms, in
     return alertable ? sh_WaitForMultipleObjectsEx(NULL, A(n, arr, (uint32_t)all, ms, 1u))
                      : sh_WaitForMultipleObjects(NULL, A(n, arr, (uint32_t)all, ms));
 }
+static int s_srw_try(obj l) { return sh_TryAcquireSRWLockExclusive(NULL, A((uint32_t)l)) != 0u; }
+static int s_cv_sleep_srw(obj cv, obj l, uint32_t ms, uint32_t flags) {
+    return sh_SleepConditionVariableSRW(NULL, A((uint32_t)cv, (uint32_t)l, ms, flags)) != 0u;
+}
 static const ops SHIMS = {
     "shims", s_get_error, s_set_error, s_cs_new, s_cs_enter, s_cs_leave, s_cs_try, s_cs_fields, s_cv_new,
     s_cv_wake, s_cv_wake, s_cv_sleep, s_srw_new, s_srw_acquire, s_srw_release, s_word, s_long_new, s_inc,
     s_dec, s_xchg, s_xadd, s_cmpxchg, s_sl_new, s_sl_entry, s_sl_push, s_sl_pop, s_sl_flush, s_sl_next,
     s_sl_index, s_sl_depth, s_tls_alloc, s_tls_set, s_tls_get, s_fls_alloc, s_fls_set, s_fls_get, s_event_new,
     s_mutex_new, s_sem_new, s_set_event, s_reset_event, s_release_mutex, s_release_sem, s_wait1, s_waitn,
+    s_srw_try, s_cv_sleep_srw,
 };
 
 /* ---- recording, threads, time ------------------------------------------------------------------------------ */
@@ -661,6 +685,7 @@ static struct {
     volatile long queue[4], head, tail, count, produced, consumed;
     volatile long long sum;
     int iters;
+    int srw; /* the queue's condition variables are slept on with the slim lock S.lock, not the section S.cs */
 } S;
 
 static DWORD WINAPI cs_stress_thread(void *p) {
@@ -717,12 +742,19 @@ static void sc_cs_stress(void) {
     check("at most 1 in 1000 entries took over 45 ms", S.slow + S.slow_try <= (long)STRESS_THREADS * S.iters / 1000);
 }
 
-/* Waiters queued on a held section (kind 0) or slim lock (1), or asleep on a condition variable (2): once the
- * owner leaves, or wakes them all, every one of them gets it in turn. A wake-up the shims lost would show as a
- * waiter that sleeps out its 50 ms WaitOnAddress slice, so a round that takes 20 ms or more is slow. */
+/* Waiters queued on a held section (kind 0) or slim lock (1), or asleep on a condition variable with a section (2)
+ * or a slim lock (3): once the owner leaves, or wakes them all, every one of them gets it in turn. A wake-up the
+ * shims lost would show as a waiter that sleeps out its 50 ms WaitOnAddress slice, so a round that takes 20 ms or
+ * more is slow. */
 static DWORD WINAPI queue_thread(void *p) {
     int kind = (int)(intptr_t)p;
-    if (kind == 2) {
+    if (kind == 3) {
+        O->srw_acquire(S.lock);
+        _InterlockedIncrement(&S.arrived);
+        while (!S.done) {
+            O->cv_sleep_srw(S.cv[0], S.lock, INFINITE, 0u);
+        }
+    } else if (kind == 2) {
         O->cs_enter(S.cs);
         _InterlockedIncrement(&S.arrived);
         while (!S.done) {
@@ -737,7 +769,7 @@ static DWORD WINAPI queue_thread(void *p) {
         }
     }
     S.counter = S.counter + 1;
-    if (kind == 1) {
+    if (kind == 1 || kind == 3) {
         O->srw_release(S.lock);
     } else {
         O->cs_leave(S.cs);
@@ -749,10 +781,12 @@ static void handoff(int kind) {
     int round, i, rounds = 20 * g_scale, slow = 0;
     double worst = 0.0, best = 1e9;
     memset(&S, 0, sizeof S);
-    if (kind == 1) {
+    if (kind == 1 || kind == 3) {
         S.lock = O->srw_new();
     } else {
         S.cs = O->cs_new(0, 0u, 0u);
+    }
+    if (kind >= 2) {
         S.cv[0] = O->cv_new();
     }
     for (round = 0; round < rounds; ++round) {
@@ -778,9 +812,15 @@ static void handoff(int kind) {
         }
         if (kind == 2) {
             O->cs_enter(S.cs); /* every sleeper has left the section for its sleep */
+        } else if (kind == 3) {
+            O->srw_acquire(S.lock); /* every sleeper has let go of the lock for its sleep */
         }
         t0 = now_ms();
-        if (kind == 1) {
+        if (kind == 3) {
+            S.done = 1;
+            O->cv_wake_all(S.cv[0]);
+            O->srw_release(S.lock);
+        } else if (kind == 1) {
             O->srw_release(S.lock);
         } else {
             if (kind == 2) {
@@ -801,6 +841,9 @@ static void handoff(int kind) {
     } else {
         put("after: word", O->word(kind == 1 ? S.lock : S.cv[0]));
     }
+    if (kind == 3) {
+        put("after: lock word", O->word(S.lock));
+    }
     info("%d rounds of %d queued waiters: %.1f-%.1f ms a round, %d took 20 ms or more", rounds, STRESS_THREADS, best,
          worst, slow);
     check("at most 1 in 4 rounds took 20 ms or more", slow * 4 <= rounds);
@@ -808,6 +851,7 @@ static void handoff(int kind) {
 static void sc_cs_handoff(void) { handoff(0); }
 static void sc_srw_handoff(void) { handoff(1); }
 static void sc_cv_handoff(void) { handoff(2); }
+static void sc_cv_srw_handoff(void) { handoff(3); }
 
 /* ---- condition variables ------------------------------------------------------------------------------------ */
 
@@ -919,9 +963,27 @@ static void sc_cv_recursive(void) {
 
 /* A bounded queue, four producers and four consumers, one section and two condition variables. A sleep that a
  * lost wake-up leaves to its 50 ms WaitOnAddress slice takes over 45 ms. */
+static void q_enter(void) {
+    if (S.srw) {
+        O->srw_acquire(S.lock);
+    } else {
+        O->cs_enter(S.cs);
+    }
+}
+static void q_leave(void) {
+    if (S.srw) {
+        O->srw_release(S.lock);
+    } else {
+        O->cs_leave(S.cs);
+    }
+}
 static void cv_sleep_timed(obj cv) {
     double t0 = now_ms();
-    O->cv_sleep(cv, S.cs, INFINITE);
+    if (S.srw) {
+        O->cv_sleep_srw(cv, S.lock, INFINITE, 0u);
+    } else {
+        O->cv_sleep(cv, S.cs, INFINITE);
+    }
     if (now_ms() - t0 > 45.0) {
         _InterlockedIncrement(&S.slow);
     }
@@ -929,7 +991,7 @@ static void cv_sleep_timed(obj cv) {
 static DWORD WINAPI cv_producer_thread(void *p) {
     int i, base = (int)(intptr_t)p * S.iters;
     for (i = 0; i < S.iters; ++i) {
-        O->cs_enter(S.cs);
+        q_enter();
         while (S.count == 4) {
             cv_sleep_timed(S.cv[1]);
         }
@@ -938,19 +1000,19 @@ static DWORD WINAPI cv_producer_thread(void *p) {
         S.count = S.count + 1;
         S.produced = S.produced + 1;
         O->cv_wake(S.cv[0]);
-        O->cs_leave(S.cs);
+        q_leave();
     }
     return 0;
 }
 static DWORD WINAPI cv_consumer_thread(void *p) {
     (void)p;
     for (;;) {
-        O->cs_enter(S.cs);
+        q_enter();
         while (S.count == 0 && !S.done) {
             cv_sleep_timed(S.cv[0]);
         }
         if (S.count == 0) {
-            O->cs_leave(S.cs);
+            q_leave();
             return 0;
         }
         S.sum = S.sum + S.queue[S.head];
@@ -958,16 +1020,22 @@ static DWORD WINAPI cv_consumer_thread(void *p) {
         S.count = S.count - 1;
         S.consumed = S.consumed + 1;
         O->cv_wake(S.cv[1]);
-        O->cs_leave(S.cs);
+        q_leave();
     }
 }
-static void sc_cv_queue(void) {
+/* srw: the slim lock (SleepConditionVariableSRW) in place of the section */
+static void cv_queue(int srw) {
     HANDLE prod[4], cons[4];
     long long n;
     int i;
     memset(&S, 0, sizeof S);
     S.iters = 5000 * g_scale;
-    S.cs = O->cs_new(1, 4000u, 0u);
+    S.srw = srw;
+    if (srw) {
+        S.lock = O->srw_new();
+    } else {
+        S.cs = O->cs_new(1, 4000u, 0u);
+    }
     S.cv[0] = O->cv_new();
     S.cv[1] = O->cv_new();
     for (i = 0; i < 4; ++i) {
@@ -975,10 +1043,10 @@ static void sc_cv_queue(void) {
         prod[i] = spawn(cv_producer_thread, (void *)(intptr_t)i);
     }
     join_all(prod, 4);
-    O->cs_enter(S.cs);
+    q_enter();
     S.done = 1;
     O->cv_wake_all(S.cv[0]);
-    O->cs_leave(S.cs);
+    q_leave();
     join_all(cons, 4);
     n = 4LL * S.iters;
     check("every item consumed", S.consumed == n && S.produced == n);
@@ -987,8 +1055,14 @@ static void sc_cv_queue(void) {
     check("at most 1 in 1000 items had a sleep over 45 ms", S.slow <= n / 1000);
     put("not-empty word when nobody waits", O->word(S.cv[0]));
     put("not-full word when nobody waits", O->word(S.cv[1]));
-    put_fields_waited(S.cs, "the section after");
+    if (srw) {
+        put("the lock word after", O->word(S.lock));
+    } else {
+        put_fields_waited(S.cs, "the section after");
+    }
 }
+static void sc_cv_queue(void) { cv_queue(0); }
+static void sc_cv_srw_queue(void) { cv_queue(1); }
 
 /* ---- slim locks --------------------------------------------------------------------------------------------- */
 
@@ -1038,6 +1112,141 @@ static void sc_srw(void) {
     l = O->srw_new();
     join(spawn(srw_exit_thread, (void *)l));
     put("its owner ended holding it: word", O->word(l));
+}
+
+/* TryAcquireSRWLockExclusive: free, held by the caller (a slim lock is not recursive), held by another thread; then
+ * many threads, some taking the lock only by trying. */
+typedef struct srw_x {
+    obj l, cv;
+    HANDLE held, go;
+    volatile long ready, returns, quit;
+} srw_x;
+static DWORD WINAPI srw_holder_thread(void *p) {
+    srw_x *x = p;
+    O->srw_acquire(x->l);
+    SetEvent(x->held);
+    WaitForSingleObject(x->go, INFINITE);
+    O->srw_release(x->l);
+    return 0;
+}
+static DWORD WINAPI srw_try_stress_thread(void *p) {
+    int i;
+    (void)p;
+    for (i = 0; i < S.iters; ++i) {
+        if (i % 3 == 0) {
+            while (!O->srw_try(S.lock)) {
+                SwitchToThread();
+            }
+        } else {
+            O->srw_acquire(S.lock);
+        }
+        if (_InterlockedIncrement(&S.inside) != 1) {
+            _InterlockedIncrement(&S.violations);
+        }
+        S.counter = S.counter + 1;
+        _InterlockedDecrement(&S.inside);
+        O->srw_release(S.lock);
+    }
+    return 0;
+}
+static void sc_srw_try(void) {
+    HANDLE t[STRESS_THREADS];
+    srw_x x = {0};
+    int i;
+    x.l = O->srw_new();
+    put("TryAcquire of a free lock", (uint32_t)O->srw_try(x.l));
+    put("  word", O->word(x.l));
+    put("TryAcquire by its owner", (uint32_t)O->srw_try(x.l));
+    put("  word", O->word(x.l));
+    O->srw_release(x.l);
+    put("released: word", O->word(x.l));
+    x.held = CreateEventW(NULL, FALSE, FALSE, NULL);
+    x.go = CreateEventW(NULL, FALSE, FALSE, NULL);
+    t[0] = spawn(srw_holder_thread, &x);
+    WaitForSingleObject(x.held, INFINITE);
+    put("TryAcquire while another thread holds it", (uint32_t)O->srw_try(x.l));
+    put("  word", O->word(x.l));
+    SetEvent(x.go);
+    join(t[0]);
+    put("TryAcquire once it let go", (uint32_t)O->srw_try(x.l));
+    O->srw_release(x.l);
+    CloseHandle(x.held);
+    CloseHandle(x.go);
+    memset(&S, 0, sizeof S);
+    S.iters = 20000 * g_scale;
+    S.lock = O->srw_new();
+    for (i = 0; i < STRESS_THREADS; ++i) {
+        t[i] = spawn(srw_try_stress_thread, NULL);
+    }
+    join_all(t, STRESS_THREADS);
+    check("every acquisition counted", S.counter == (long)STRESS_THREADS * S.iters);
+    check("never two owners", S.violations == 0);
+    put("after the stress: word", O->word(S.lock));
+}
+
+/* SleepConditionVariableSRW with the lock held exclusively: time-outs, its last error and the lock taken again,
+ * flags it refuses, and the waiters each wake releases. */
+static void sc_cv_srw_basic(void) {
+    obj l = O->srw_new(), cv = O->cv_new();
+    O->srw_acquire(l);
+    O->set_error(0u);
+    put("SleepConditionVariableSRW(0 ms)", (uint32_t)O->cv_sleep_srw(cv, l, 0u, 0u));
+    put("  last error", O->get_error());
+    put("  the lock is held again: word", O->word(l));
+    O->set_error(0u);
+    put("SleepConditionVariableSRW(20 ms)", (uint32_t)O->cv_sleep_srw(cv, l, 20u, 0u));
+    put("  last error", O->get_error());
+    put("  the lock is held again: word", O->word(l));
+    put("  condition word", O->word(cv));
+    O->set_error(0u);
+    put("flags 2", (uint32_t)O->cv_sleep_srw(cv, l, 20u, 2u));
+    put("  last error", O->get_error());
+    put("  the lock word", O->word(l));
+    put("  condition word", O->word(cv));
+    O->srw_release(l);
+    put("released: word", O->word(l));
+    O->cv_wake(cv);
+    O->cv_wake_all(cv);
+    O->srw_acquire(l);
+    put("a wake-up with nobody waiting is not kept", (uint32_t)O->cv_sleep_srw(cv, l, 10u, 0u));
+    O->srw_release(l);
+}
+static DWORD WINAPI cv_srw_waiter_thread(void *p) {
+    srw_x *x = p;
+    O->srw_acquire(x->l);
+    _InterlockedIncrement(&x->ready);
+    while (!x->quit) {
+        O->cv_sleep_srw(x->cv, x->l, INFINITE, 0u);
+        _InterlockedIncrement(&x->returns);
+    }
+    O->srw_release(x->l);
+    return 0;
+}
+static void sc_cv_srw_wake_counts(void) {
+    srw_x x = {0};
+    HANDLE t[4];
+    int i;
+    x.l = O->srw_new();
+    x.cv = O->cv_new();
+    for (i = 0; i < 4; ++i) {
+        t[i] = spawn(cv_srw_waiter_thread, &x);
+    }
+    reach(&x.ready, 4, 5000u);
+    O->srw_acquire(x.l); /* every waiter has let go of the lock for its sleep */
+    O->cv_wake(x.cv);
+    O->srw_release(x.l);
+    reach(&x.returns, 1, 5000u);
+    Sleep(50);
+    note("sleeps that returned after one WakeConditionVariable", (uint32_t)x.returns,
+         "the shim wakes every waiter, which the interface allows: a waiter rechecks its condition");
+    O->srw_acquire(x.l);
+    x.quit = 1;
+    O->cv_wake_all(x.cv);
+    O->srw_release(x.l);
+    join_all(t, 4);
+    check("every waiter returned after WakeAllConditionVariable", x.returns >= 4);
+    put("condition word when nobody waits", O->word(x.cv));
+    put("lock word", O->word(x.l));
 }
 
 /* ---- interlocked operations ------------------------------------------------------------------------------- */
@@ -1801,18 +2010,20 @@ static DWORD WINAPI stopped_thread(void *p) {
     case 4: O->cs_enter(x->o); x->r = 0u; break;
     case 5: O->cs_enter(x->cs); x->r = (uint32_t)O->cv_sleep(x->o, x->cs, INFINITE); break;
     case 6: O->srw_acquire(x->o); x->r = 0u; break;
+    case 8: O->srw_acquire(x->cs); x->r = (uint32_t)O->cv_sleep_srw(x->o, x->cs, INFINITE, 0u); break;
     default: x->r = O->wait1(x->hs[0], INFINITE, 1); break;
     }
     x->back = 1;
     return 0;
 }
 static int shim_stop_check(void) {
-    static const char *const what[8] = {"WaitForSingleObject", "WaitForMultipleObjects, any of 2",
+    static const char *const what[9] = {"WaitForSingleObject", "WaitForMultipleObjects, any of 2",
                                         "WaitForMultipleObjects, all of 2", "WaitForMultipleObjects, any of 64",
                                         "EnterCriticalSection of a held section", "SleepConditionVariableCS",
-                                        "AcquireSRWLockExclusive of a held lock", "WaitForSingleObjectEx, alertable"};
-    stop_x x[8];
-    HANDLE t[8];
+                                        "AcquireSRWLockExclusive of a held lock", "WaitForSingleObjectEx, alertable",
+                                        "SleepConditionVariableSRW"};
+    stop_x x[9];
+    HANDLE t[9];
     obj held_cs, held_lock;
     uint32_t i, k, bad = 0u;
     double t0;
@@ -1822,20 +2033,20 @@ static int shim_stop_check(void) {
     held_lock = O->srw_new();
     O->cs_enter(held_cs);
     O->srw_acquire(held_lock);
-    for (k = 0u; k < 8u; ++k) {
+    for (k = 0u; k < 9u; ++k) {
         x[k].kind = (int)k;
         for (i = 0u; i < 64u; ++i) {
             x[k].hs[i] = O->event_new(1, 0, NULL);
         }
         x[k].o = k == 4u ? held_cs : k == 6u ? held_lock : O->cv_new();
-        x[k].cs = O->cs_new(0, 0u, 0u);
+        x[k].cs = k == 8u ? O->srw_new() : O->cs_new(0, 0u, 0u); /* the slim lock it sleeps with */
         t[k] = spawn(stopped_thread, &x[k]);
     }
     Sleep(100);
     t0 = now_ms();
     _InterlockedExchange(&g_stopping, 1);
     SetEvent(g_stop_event);
-    for (k = 0u; k < 8u; ++k) {
+    for (k = 0u; k < 9u; ++k) {
         DWORD w = WaitForSingleObject(t[k], 3000u);
         printf("%s %-41s returned %08x after the stop\n", w == WAIT_OBJECT_0 ? "ok      " : "FAILED  ", what[k], x[k].r);
         bad += w != WAIT_OBJECT_0;
@@ -1863,6 +2074,11 @@ static const struct {
     {"condition variable sleepers woken", sc_cv_handoff},
     {"slim lock", sc_srw},
     {"slim lock queued waiters", sc_srw_handoff},
+    {"slim lock TryAcquire", sc_srw_try},
+    {"condition variable with a slim lock", sc_cv_srw_basic},
+    {"condition variable with a slim lock, wake counts", sc_cv_srw_wake_counts},
+    {"condition variable with a slim lock, queue stress", sc_cv_srw_queue},
+    {"condition variable with a slim lock, sleepers woken", sc_cv_srw_handoff},
     {"interlocked", sc_interlocked},
     {"interlocked list", sc_slist},
     {"thread-local slots", sc_tls},
